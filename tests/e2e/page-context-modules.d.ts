@@ -29,10 +29,10 @@ interface ImportMeta {
   ): Record<string, () => Promise<T>>;
 }
 
-type PageUiStoreModule = typeof import("../packages/client/src/stores/ui.store");
-type PageChatStoreModule = typeof import("../packages/client/src/stores/chat.store");
-type PageAgentStoreModule = typeof import("../packages/client/src/stores/agent.store");
-type PageAppDialogsModule = typeof import("../packages/client/src/lib/app-dialogs");
-type PageI18nModule = typeof import("../packages/client/src/localization/i18n");
-type PageChatHtmlModule = typeof import("../packages/client/src/lib/chat-html");
-type PageSlashCommandsModule = typeof import("../packages/client/src/lib/slash-commands");
+type PageUiStoreModule = typeof import("../../packages/client/src/stores/ui.store");
+type PageChatStoreModule = typeof import("../../packages/client/src/stores/chat.store");
+type PageAgentStoreModule = typeof import("../../packages/client/src/stores/agent.store");
+type PageAppDialogsModule = typeof import("../../packages/client/src/lib/app-dialogs");
+type PageI18nModule = typeof import("../../packages/client/src/localization/i18n");
+type PageChatHtmlModule = typeof import("../../packages/client/src/lib/chat-html");
+type PageSlashCommandsModule = typeof import("../../packages/client/src/lib/slash-commands");

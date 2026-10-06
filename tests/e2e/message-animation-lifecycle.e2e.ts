@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 test("message entrance releases rendering hints while long replies keep growing", async ({ page }) => {
-  const css = readFileSync(new URL("../packages/client/src/styles/globals.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../../packages/client/src/styles/globals.css", import.meta.url), "utf8");
   const entranceCss = css.slice(css.indexOf("@keyframes message-in {"), css.indexOf("@keyframes slide-in-left {"));
   expect(entranceCss).toContain(".animate-message-in");
   await page.setContent(`

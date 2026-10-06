@@ -10,6 +10,7 @@ type AppDialogCommon = {
   tone?: AppDialogTone;
   /** Optional data-testid applied to the modal panel rendering this dialog. */
   testId?: string;
+  chatStyle?: boolean;
 };
 
 export type AlertDialogState = AppDialogCommon & {
@@ -46,11 +47,7 @@ export type ScenarioDialogState = AppDialogCommon & {
 };
 
 export type AppDialogState =
-  | AlertDialogState
-  | ConfirmDialogState
-  | PromptDialogState
-  | ChoiceDialogState
-  | ScenarioDialogState;
+  AlertDialogState | ConfirmDialogState | PromptDialogState | ChoiceDialogState | ScenarioDialogState;
 
 interface DialogStoreState {
   dialog: AppDialogState | null;

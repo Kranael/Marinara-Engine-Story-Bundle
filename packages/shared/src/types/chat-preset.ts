@@ -75,6 +75,8 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "autonomousUnreadCharacterIds",
   "autonomousUnreadAt",
   "sceneOriginChatId",
+  "scenePackageOrigin",
+  "scenePackageData",
   "sceneInitiatorCharId",
   "sceneDescription",
   "sceneScenario",
@@ -123,6 +125,8 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "gameCharacterCards",
   "gameWidgetState",
   "gameMorale",
+  "gameInventoryTurn",
+  "gameInventedItems",
   "lastMapPosition",
   // Engine-owned per-chat write ordinals (#5406). They index one chat's counter space, so saving
   // them into a reusable profile would stamp every chat the profile is applied to with another
