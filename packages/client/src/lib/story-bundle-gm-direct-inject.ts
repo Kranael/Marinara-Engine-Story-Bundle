@@ -49,7 +49,8 @@ export function buildGameSetupConfigFromBundle(bundle: StoryBundle, personaId: s
     rating: gameConfig?.rating ?? "sfw",
     combatStyle: gameConfig?.combatStyle,
     gameWorldMapMode: gameConfig?.gameWorldMapMode,
-    language: gameConfig?.language,
+    // Blank means "no preference" — the game setup default (English) applies.
+    language: gameConfig?.language?.trim() || undefined,
     enableCustomWidgets: gameConfig?.enableCustomWidgets,
     enableSpriteGeneration: gameConfig?.enableSpriteGeneration,
     enableGameSoundEffects: gameConfig?.enableGameSoundEffects,

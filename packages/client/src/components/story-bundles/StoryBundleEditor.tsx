@@ -234,22 +234,28 @@ export function StoryBundleEditor() {
     setAvatarCrop((bundle.avatarCrop as unknown as Record<string, unknown>) ?? null);
   }, [bundle?.imagePath, bundle?.avatarCrop]);
 
-  /** Sets one genre/setting/tone field, filling in the schema-required remaining
+  /** Sets one gameConfig field, filling in the schema-required remaining
    * gameConfig fields with the same defaults DirectInject already falls back to
    * (Normal / standalone / sfw) the first time a creator touches this form. */
-  const updateGameConfigField = useCallback((field: "genre" | "setting" | "tone", value: string) => {
-    setGameConfig((prev) => ({
-      genre: "",
-      setting: "",
-      tone: "",
-      difficulty: "Normal",
-      playerGoals: "",
-      gmMode: "standalone",
-      rating: "sfw",
-      ...prev,
-      [field]: value,
-    }));
-  }, []);
+  const updateGameConfigField = useCallback(
+    <K extends "genre" | "setting" | "tone" | "rating" | "language">(field: K, value: StoryBundleGameConfig[K]) => {
+      setGameConfig(
+        (prev) =>
+          ({
+            genre: "",
+            setting: "",
+            tone: "",
+            difficulty: "Normal",
+            playerGoals: "",
+            gmMode: "standalone",
+            rating: "sfw",
+            ...prev,
+            [field]: value,
+          }) as StoryBundleGameConfig,
+      );
+    },
+    [],
+  );
 
   const assignedCharactersForGeneration = useMemo(
     () => characters.filter((c) => characterIds.includes(c.id)).map((c) => ({ id: c.id, data: c.data as unknown })),
@@ -740,6 +746,10 @@ export function StoryBundleEditor() {
                   onSettingChange={(value) => updateGameConfigField("setting", value)}
                   tone={gameConfig?.tone ?? ""}
                   onToneChange={(value) => updateGameConfigField("tone", value)}
+                  rating={gameConfig?.rating ?? "sfw"}
+                  onRatingChange={(value) => updateGameConfigField("rating", value)}
+                  language={gameConfig?.language ?? ""}
+                  onLanguageChange={(value) => updateGameConfigField("language", value)}
                   characters={assignedCharactersForGeneration}
                   lorebookEntries={gameConfigGenerationEntries}
                   connectionId={gameConfigGenerationConnectionId}

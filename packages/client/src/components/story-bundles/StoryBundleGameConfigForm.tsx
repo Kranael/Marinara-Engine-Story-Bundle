@@ -14,6 +14,7 @@ import {
   type GameConfigSourceLorebookEntry,
 } from "../../lib/story-bundle-game-config-generation";
 import { HOME_CHAT_MODE_ACCENTS } from "../../lib/home-chat-mode-style";
+import { cn } from "../../lib/utils";
 
 export interface StoryBundleGameConfigFormProps {
   genre: string;
@@ -22,6 +23,12 @@ export interface StoryBundleGameConfigFormProps {
   onSettingChange: (value: string) => void;
   tone: string;
   onToneChange: (value: string) => void;
+  /** Content rating frozen into the bundle; end-users can still override it at game setup. */
+  rating: "sfw" | "nsfw";
+  onRatingChange: (value: "sfw" | "nsfw") => void;
+  /** Starting language frozen into the bundle; empty means the game setup default. */
+  language: string;
+  onLanguageChange: (value: string) => void;
   /** The bundle's currently assigned characters, sampled for "Generate from Lore". */
   characters: GameConfigSourceCharacter[];
   /** The bundle's currently assigned lorebooks' entries, sampled for "Generate from Lore". */
@@ -44,6 +51,10 @@ export function StoryBundleGameConfigForm({
   onSettingChange,
   tone,
   onToneChange,
+  rating,
+  onRatingChange,
+  language,
+  onLanguageChange,
   characters,
   lorebookEntries,
   connectionId,
@@ -143,6 +154,53 @@ export function StoryBundleGameConfigForm({
           value={tone}
           onChange={(e) => onToneChange(e.target.value)}
           placeholder={t("storyBundles.gameConfig.tonePlaceholder", "e.g. Heroic and hopeful")}
+          className={FIELD_INPUT_CLASS}
+        />
+      </label>
+
+      <div className="space-y-1.5">
+        <FieldLabel>{t("storyBundles.gameConfig.rating", "Content Rating")}</FieldLabel>
+        <div className="flex gap-1.5">
+          {(["sfw", "nsfw"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              data-testid={`story-bundle-editor-gameconfig-rating-${value}`}
+              onClick={() => onRatingChange(value)}
+              aria-pressed={rating === value}
+              className={cn(
+                "rounded-md px-3 py-1 text-xs transition-colors",
+                rating === value
+                  ? "bg-[var(--primary)]/20 text-[var(--primary)] ring-1 ring-[var(--primary)]/40"
+                  : "bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+              )}
+            >
+              {value === "sfw"
+                ? t("storyBundles.gameConfig.ratingSfw", "SFW")
+                : t("storyBundles.gameConfig.ratingNsfw", "NSFW")}
+            </button>
+          ))}
+        </div>
+        <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
+          {rating === "nsfw"
+            ? t(
+                "storyBundles.gameConfig.ratingNsfwHint",
+                "Anything goes. Violence, dark themes, and explicit content are unrestricted.",
+              )
+            : t(
+                "storyBundles.gameConfig.ratingSfwHint",
+                "Dark themes and profanity allowed, but explicit scenes cut to black.",
+              )}
+        </p>
+      </div>
+
+      <label className="space-y-1.5">
+        <FieldLabel>{t("storyBundles.gameConfig.language", "Language")}</FieldLabel>
+        <input
+          data-testid="story-bundle-editor-gameconfig-language-input"
+          value={language}
+          onChange={(e) => onLanguageChange(e.target.value)}
+          placeholder={t("storyBundles.gameConfig.languagePlaceholder", "e.g. English")}
           className={FIELD_INPUT_CLASS}
         />
       </label>

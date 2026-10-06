@@ -5,6 +5,7 @@ This file is the release-notes source of truth for Marinara Engine. Reuse these 
 ## [Unreleased]
 
 - Story Bundle line: merged upstream v2.5.0 and adapted the Story Bundle suite to the new top bar overflow menu on phones, the one-time chat introduction modal, and the Drawer-based chat settings sections; the bundle's metadata editor labels are now part of the English localization catalog.
+- Story Bundles: the GM Settings form in the bundle editor now includes the Content Rating (SFW/NSFW) toggle and the starting Language field from the native Game Setup, so creators can freeze both into a bundle; playing the bundle passes them to game creation (blank language keeps the game default).
 
 ## [2.5.0]
 

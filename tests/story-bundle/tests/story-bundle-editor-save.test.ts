@@ -68,4 +68,51 @@ test.describe("Story Bundle Editor Save — Positive", () => {
       await page.request.delete(`/api/story-bundles/${bundle.id}`);
     }
   });
+
+  test("save persists game config rating and language", async ({ page }) => {
+    const base = new BasePage(page);
+    const home = new HomePage(page);
+    const panel = new StoryBundlesPanelPage(page);
+
+    const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title);
+
+    try {
+      await base.goto();
+      await home.openStoryBundlesPanel();
+      await panel.waitFor();
+
+      await panel.clickRow(bundle.name);
+
+      const editor = new StoryBundleEditorPage(page);
+      await editor.waitFor();
+
+      await editor.switchToMetadata();
+
+      const metadataTab = new StoryBundleMetadataTabPage(page);
+      await metadataTab.waitFor();
+
+      // A bundle without a gameConfig gets one with the documented defaults
+      // the moment a creator touches the GM Settings form.
+      const nsfwButton = page.getByTestId("story-bundle-editor-gameconfig-rating-nsfw");
+      await nsfwButton.click();
+      await expect(nsfwButton).toHaveAttribute("aria-pressed", "true");
+
+      const languageInput = page.getByTestId("story-bundle-editor-gameconfig-language-input");
+      await languageInput.fill("German");
+
+      await expect(editor.saveButton).toBeEnabled();
+      await editor.saveButton.click();
+      await expect(page.getByText("Story bundle saved.")).toBeVisible({ timeout: 10_000 });
+
+      const response = await page.request.get(`/api/story-bundles/${bundle.id}`);
+      expect(response.ok()).toBe(true);
+      const saved = (await response.json()) as { gameConfig?: { rating?: string; language?: string } | null };
+      expect(saved.gameConfig?.rating).toBe("nsfw");
+      expect(saved.gameConfig?.language).toBe("German");
+
+      await expect(editor.saveButton).toBeDisabled({ timeout: 10_000 });
+    } finally {
+      await page.request.delete(`/api/story-bundles/${bundle.id}`);
+    }
+  });
 });
