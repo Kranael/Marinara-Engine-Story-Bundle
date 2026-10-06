@@ -39,6 +39,12 @@ export async function prepareFreshClient(page: Page) {
             hasCompletedOnboarding: true,
             rightPanelOpen: false,
             sidebarOpen: false,
+            // The one-time chat introduction modal overlays a freshly opened
+            // chat and intercepts clicks on the auto-opened settings drawer.
+            chatWindowIntroDismissed: true,
+            // Keep the chibi Professor Mari visit out of unrelated proofs,
+            // mirroring the upstream e2e ui-state fixture.
+            chibiProfessorMariEnabled: false,
             // The Music DJ "download to configure" banner floats over the top
             // bar and intercepts clicks on editor action buttons; e2e runs do
             // not exercise the music player, so keep it off.

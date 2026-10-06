@@ -2,6 +2,7 @@
  * Home Page Object — top bar navigation and main content area.
  */
 import { type Locator, type Page } from "@playwright/test";
+import { clickTopbarPanel } from "../e2e/topbar-navigation.js";
 
 export class HomePage {
   readonly page: Page;
@@ -12,8 +13,8 @@ export class HomePage {
     this.storyBundlesButton = page.locator('[data-tour="panel-story-bundles"]');
   }
 
-  /** Click the Story Bundles button in the top bar to open the right panel. */
+  /** Open the Story Bundles panel — direct top bar button on desktop, More menu on phone. */
   async openStoryBundlesPanel(): Promise<void> {
-    await this.storyBundlesButton.click();
+    await clickTopbarPanel(this.page, "story-bundles");
   }
 }

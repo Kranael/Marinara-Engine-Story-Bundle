@@ -242,6 +242,9 @@ test.describe("Story Bundle Play — Sidebar Image", () => {
   });
 
   test("a roleplay started without a story bundle keeps its default sidebar avatar", async ({ page }) => {
+    // The API-only cleanup in `finally` shares the test's time budget; under
+    // full-suite parallelism the sidebar round trip alone can eat most of it.
+    test.setTimeout(90_000);
     const base = new BasePage(page);
 
     // A plain roleplay chat that never came from a story bundle.
@@ -254,19 +257,30 @@ test.describe("Story Bundle Play — Sidebar Image", () => {
     try {
       await base.goto();
 
-      // Open the chat sidebar via the UI store (same pattern as core-flows)
-      // and switch to the Roleplay tab.
-      await page.evaluate(async () => {
-        const { useUIStore } = await import("/src/stores/ui.store.ts");
-        useUIStore.getState().setSidebarOpen(true);
-      });
-      const sidebar = page.locator('[data-component="ChatSidebar"]');
-      await expect(sidebar).toBeVisible();
+      // Open the chat sidebar through the real top bar toggle — poking the UI
+      // store directly races the shell's mobile overlay, which mounts the chat
+      // list under a different host than the desktop sidebar slot. Self-heal:
+      // under full-suite load the click can land before hydration binds the
+      // handler, so keep clicking while the toggle reports not-pressed.
+      const sidebarToggle = page.locator('[data-tour="sidebar-toggle"]');
+      await expect
+        .poll(
+          async () => {
+            if ((await sidebarToggle.getAttribute("aria-pressed")) !== "true") {
+              await sidebarToggle.click();
+            }
+            return sidebarToggle.getAttribute("aria-pressed");
+          },
+          { timeout: 15_000 },
+        )
+        .toBe("true");
+      const sidebar = page.locator('[data-component="ChatSidebar"], [data-component="ChatSidebarPanel"]');
+      await expect(sidebar.first()).toBeVisible();
       const roleplayTab = page.locator('[data-chat-mode-tab="roleplay"]');
       await expect(roleplayTab).toBeInViewport();
       await roleplayTab.click();
 
-      const chatRow = sidebar.locator(`[data-chat-id="${chat.id}"]`);
+      const chatRow = page.locator(`[data-chat-id="${chat.id}"]`);
       await expect(chatRow).toBeVisible();
       // No story bundle picture — the row keeps the plain mode icon fallback.
       await expect(chatRow.locator('img[src*="story-bundles"]')).toHaveCount(0);

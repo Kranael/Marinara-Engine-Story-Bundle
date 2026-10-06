@@ -4,6 +4,8 @@ This file is the release-notes source of truth for Marinara Engine. Reuse these 
 
 ## [Unreleased]
 
+- Story Bundle line: merged upstream v2.5.0 and adapted the Story Bundle suite to the new top bar overflow menu on phones, the one-time chat introduction modal, and the Drawer-based chat settings sections; the bundle's metadata editor labels are now part of the English localization catalog.
+
 ## [2.5.0]
 
 - Release notes too long for a GitHub release are trimmed at a whole entry and end with a link to the full changelog, so publishing a large release such as this one no longer fails (#7146).

@@ -77,6 +77,24 @@ async function findConvoChatByName(page: Page, name: string): Promise<CreatedCha
   return chats.find((chat) => chat.name === name && chat.mode === "conversation") ?? null;
 }
 
+/**
+ * The chat row exists as soon as chat creation resolves, but the story-bundle
+ * metadata is tagged in a follow-up PATCH — poll until both landed.
+ */
+async function findConvoChatWithBundleTag(page: Page, name: string): Promise<CreatedChat | null> {
+  let found: CreatedChat | null = null;
+  await expect
+    .poll(
+      async () => {
+        found = await findConvoChatByName(page, name);
+        return found?.metadata?.storyBundleId ?? null;
+      },
+      { timeout: 10_000 },
+    )
+    .not.toBeNull();
+  return found;
+}
+
 test.describe("Story Bundle CONVO — Positive", () => {
   test("CONVO button is visible and enabled in the gallery detail card", async ({ page }) => {
     const api = new StoryBundleAPI(page);
@@ -135,7 +153,7 @@ test.describe("Story Bundle CONVO — Positive", () => {
       // The single bundle character is pre-selected; confirm to start.
       await picker.confirm();
 
-      const chat = await findConvoChatByName(page, bundle.name);
+      const chat = await findConvoChatWithBundleTag(page, bundle.name);
       expect(chat).not.toBeNull();
       chatId = chat!.id;
       expect(chat!.characterIds).toEqual([onlyCharacter.id]);
@@ -179,7 +197,7 @@ test.describe("Story Bundle CONVO — Positive", () => {
       await picker.toggleCharacter(second.id);
       await picker.confirm();
 
-      const chat = await findConvoChatByName(page, bundle.name);
+      const chat = await findConvoChatWithBundleTag(page, bundle.name);
       expect(chat).not.toBeNull();
       chatId = chat!.id;
 
