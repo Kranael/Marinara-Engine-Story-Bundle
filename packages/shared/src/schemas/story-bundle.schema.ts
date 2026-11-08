@@ -2,6 +2,7 @@
 // Story Bundle Schemas (Zod)
 // ──────────────────────────────────────────────
 import { z } from "zod";
+import { GAME_COMBAT_STYLE_ID_PATTERN } from "../types/game.js";
 
 const nonEmptyIdSchema = z.string().min(1);
 const storyBundleNameSchema = z.string().trim().min(1, "Title is required").max(200);
@@ -26,7 +27,8 @@ export const storyBundleGameConfigSchema = z.object({
   playerGoals: z.string(),
   gmMode: z.enum(["standalone", "character"]),
   rating: z.enum(["sfw", "nsfw"]),
-  combatStyle: z.enum(["classic", "tactical"]).optional(),
+  // Built-in or client-registered combat style id (see GameCombatStyle).
+  combatStyle: z.string().regex(GAME_COMBAT_STYLE_ID_PATTERN).optional(),
   gameWorldMapMode: z.enum(["standard", "hierarchical"]).optional(),
   language: z.string().optional(),
   enableCustomWidgets: z.boolean().optional(),

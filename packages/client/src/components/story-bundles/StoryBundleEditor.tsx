@@ -556,8 +556,10 @@ export function StoryBundleEditor() {
         // Navigate into the chat only once the first message (static or
         // AI-generated) is ready — entering earlier is what left mobile on an
         // empty RP screen while the message was still in flight.
+        // Like the Conversation and Game starts: leave the editor without
+        // reopening the Story Bundles panel over the new chat on phones.
+        useUIStore.getState().closeAllDetails();
         useChatStore.getState().setActiveChatId(chat.id);
-        closeStoryBundleDetail();
         toast.success(t("storyBundles.playStarted", "Roleplay started!"));
       } catch (err) {
         console.error("[playStoryBundle]", err);
@@ -568,7 +570,7 @@ export function StoryBundleEditor() {
         setPendingPlayDraft(null);
       }
     },
-    [pendingPlayDraft, connections, createChat, updateChatMetadata, generate, qc, closeStoryBundleDetail, t],
+    [pendingPlayDraft, connections, createChat, updateChatMetadata, generate, qc, t],
   );
 
   // Start a Conversation chat from this bundle's current draft: persona,

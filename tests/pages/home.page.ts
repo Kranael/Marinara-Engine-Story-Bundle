@@ -2,7 +2,7 @@
  * Home Page Object — top bar navigation and main content area.
  */
 import { type Locator, type Page } from "@playwright/test";
-import { clickTopbarPanel } from "../e2e/topbar-navigation.js";
+import { clickTopbarPanel } from "../../e2e/topbar-navigation.js";
 
 export class HomePage {
   readonly page: Page;

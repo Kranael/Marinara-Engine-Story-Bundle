@@ -96,39 +96,23 @@ for pkg_name in git; do
     fi
 done
 
-# ── Fix platform detection for native binaries ──
-# Node.js 24+ on Termux reports process.platform = "android", but Termux uses
-# the Linux kernel and Linux ARM64 native binaries work perfectly. Tell pnpm to
-# install both android AND linux optional dependencies so build tools like
-# rollup, lightningcss, and tailwindcss oxide resolve correctly.
-# Run early so the auto-update's pnpm install also benefits.
-NODE_PLAT=$(node -e "process.stdout.write(process.platform)" 2>/dev/null || echo "")
-if [ "$NODE_PLAT" = "android" ]; then
-    NPMRC_MARKER="# termux-supported-architectures"
-    if ! grep -q "$NPMRC_MARKER" .npmrc 2>/dev/null; then
-        NODE_ARCH=$(node -e "process.stdout.write(process.arch)" 2>/dev/null || echo "")
-        echo "  [OK] Detected Android/Termux (${NODE_ARCH:-unknown}) — enabling Linux binaries"
-        {
-            echo "$NPMRC_MARKER"
-            echo "supportedArchitectures.os[]=current"
-            echo "supportedArchitectures.os[]=linux"
-            echo "supportedArchitectures.cpu[]=current"
-            [ -n "$NODE_ARCH" ] && echo "supportedArchitectures.cpu[]=$NODE_ARCH"
-        } >> .npmrc
-        # Force pnpm to re-resolve optional deps on next install
-        TERMUX_FORCE_INSTALL=1
-    fi
-    # Ensure wasm32 is supported (required for sharp fallback on some Android devices)
-    if ! grep -q "supportedArchitectures.cpu\[\]=wasm32" .npmrc 2>/dev/null; then
-        echo "supportedArchitectures.cpu[]=wasm32" >> .npmrc
-        TERMUX_FORCE_INSTALL=1
-    fi
-fi
-
 # ── Check Node.js ──
 if ! command -v node &> /dev/null || ! node -v &> /dev/null; then
     echo "  [..] Node.js not found or broken — installing via pkg..."
     pkg install -y -o Dpkg::Options::="--force-confold" nodejs-lts
+fi
+
+# Termux does not support partial upgrades: a nodejs-lts newer than the rest of
+# Termux (such as its libc++) cannot start ("CANNOT LINK EXECUTABLE"), and
+# reinstalling it does not help. Upgrading every package repairs it.
+if ! node -v &> /dev/null; then
+    echo "  [..] Node.js cannot start — upgrading all Termux packages..."
+    pkg upgrade -y -o Dpkg::Options::="--force-confold" || true
+    if ! node -v &> /dev/null; then
+        echo "  [ERR] Node.js could not start in Termux."
+        echo "        Try:  pkg upgrade && pkg install nodejs-lts"
+        exit 1
+    fi
 fi
 
 if ! NODE_VERSION=$(node -v 2>/dev/null | cut -d'.' -f1 | tr -d 'v'); then
@@ -250,7 +234,7 @@ load_launcher_setting() {
 # Read only settings used by this launcher. The server loads every other .env
 # value itself. Node parses these as inert dotenv data; no shell code is sourced.
 if [ -f .env ]; then
-    for setting_name in AUTO_UPDATE_ENABLED PORT HOST SSL_CERT SSL_KEY AUTO_OPEN_BROWSER DATA_DIR MARINARA_MAX_RESIDENT_CHATS; do
+    for setting_name in AUTO_UPDATE_ENABLED PORT HOST SSL_CERT SSL_KEY AUTO_OPEN_BROWSER DATA_DIR MARINARA_MAX_RESIDENT_CHATS LOG_FORMAT; do
         load_launcher_setting "$setting_name"
     done
 fi
@@ -302,6 +286,13 @@ prune_pnpm_store() {
     # Old releases otherwise accumulate there indefinitely and can consume several
     # gigabytes even though the built application itself is comparatively small.
     echo "  [..] Reclaiming dependency cache space from older releases..."
+    # The pinned pnpm 12 never reads the pnpm 10 store and its prune cannot see it. Drop it before the
+    # install so both stores never have to fit at once (the install relinks node_modules anyway).
+    # ponytail: only the v10 layout; delete once no supported update starts from a pnpm 10 install.
+    # Under set -e a bare rm that fails (read-only file, busy mount) would end startup; it only costs space.
+    if ! rm -rf .pnpm-store/v10; then
+        echo "  [WARN] Could not remove the pnpm 10 dependency cache (.pnpm-store/v10); continuing with it in place."
+    fi
     if ! run_pnpm store prune >/dev/null 2>&1; then
         echo "  [WARN] Could not prune the pnpm store; continuing without removing cached packages."
     fi
@@ -310,6 +301,8 @@ prune_pnpm_store() {
 install_workspace_dependencies() {
     # Avoid --force here. On constrained Android devices it recreates the entire
     # virtual store and may download optional binaries for platforms we cannot run.
+    # pnpm's default target (android/<arch>) is the right one: the native build
+    # tools ship Android builds, and nothing loads Linux binaries on Android.
     # Termux provides a global libvips but no Android NDK; Sharp must use its
     # supported WebAssembly fallback rather than attempting a native source build.
     SHARP_IGNORE_GLOBAL_LIBVIPS=1 run_pnpm install --frozen-lockfile --prefer-offline
@@ -581,9 +574,9 @@ if [ -f "packages/shared/dist/constants/defaults.js" ]; then
 fi
 
 # ── Install dependencies ──
-if [ ! -d "node_modules" ] || [ "$TERMUX_FORCE_INSTALL" = "1" ] || ! node scripts/check-workspace-install.mjs >/dev/null 2>&1; then
+if [ ! -d "node_modules" ] || ! node scripts/check-workspace-install.mjs >/dev/null 2>&1; then
     echo ""
-    echo "  [..] Installing dependencies${TERMUX_FORCE_INSTALL:+ (refreshing for platform fix)}..."
+    echo "  [..] Installing dependencies..."
     echo "       This may take several minutes on mobile."
     echo ""
     prune_pnpm_store
@@ -615,6 +608,9 @@ fi
 export NODE_ENV=production
 export PORT=${PORT:-7860}
 export HOST=${HOST:-0.0.0.0}
+# The server's output reaches Termux through tee, so it cannot see a terminal and would print
+# JSON lines. Ask for readable ones, so debug mode's prompts keep their line breaks.
+export LOG_FORMAT=${LOG_FORMAT:-pretty}
 
 if [ -n "$SSL_CERT" ] && [ -n "$SSL_KEY" ]; then
   PROTOCOL=https
@@ -660,9 +656,10 @@ echo "    Press Ctrl+C to stop"
 echo "  ══════════════════════════════════════════"
 echo ""
 
-# Open in Termux browser if available (no-op if not)
+# Keep the authenticated Android entry path, opening only after server readiness.
+BROWSER_ARGS=()
 if [ "$AUTO_OPEN_BROWSER_ENABLED" = "1" ] && command -v termux-open-url &> /dev/null; then
-    (sleep 3 && termux-open-url "${PROTOCOL}://${BROWSER_HOST}:${PORT}${LOCAL_BROWSER_PATH}") &
+    BROWSER_ARGS=(--open-browser "${PROTOCOL}://${BROWSER_HOST}:${PORT}${LOCAL_BROWSER_PATH}")
 elif [ "$AUTO_OPEN_BROWSER_ENABLED" != "1" ]; then
     echo "  [OK] Auto-open disabled (AUTO_OPEN_BROWSER=${AUTO_OPEN_BROWSER_VALUE})"
 fi
@@ -718,7 +715,7 @@ cd packages/server
 # Preserve Node's real exit status. The launcher's session-wide tee has already
 # made update, build, and server output durable for the next support report.
 set +e
-node ../../scripts/run-server.mjs dist/index.js
+node ../../scripts/run-server.mjs dist/index.js "${BROWSER_ARGS[@]}"
 MARINARA_SERVER_STATUS=$?
 set -e
 if [ "$MARINARA_SERVER_STATUS" -ne 0 ]; then

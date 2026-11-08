@@ -56,12 +56,10 @@ pr-evidence/
 # Temporary tests
 *.test.ts
 *.spec.ts
-*.e2e.ts
 
 # Permanent tests under tests/ are tracked
 !tests/**/*.test.ts
 !tests/**/*.spec.ts
-!tests/**/*.e2e.ts
 
 # Test Data
 tests/data/
@@ -91,3 +89,4 @@ docker-compose.override.yaml
 .playwright-mcp
 # Dev MCP local state (journal, logs, lock)
 .dev-mcp/
+__pycache__/

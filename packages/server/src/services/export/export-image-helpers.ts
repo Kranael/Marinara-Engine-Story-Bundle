@@ -13,6 +13,7 @@ import { MAX_FILE_SIZES } from "@marinara-engine/shared";
 import { assertInsideDir, isAllowedImageBuffer } from "../../utils/security.js";
 import { resolveStoredGalleryFile } from "../image/gallery-file-lifecycle.js";
 import { embeddedSpriteSizesAreWithinLimits, MAX_EMBEDDED_SPRITE_COUNT } from "../import/marinara.importer.js";
+import { spriteDirectory } from "../sprites/sprite-catalog.js";
 
 /**
  * Read an image file and return it as a base64 data URL, or null if the file
@@ -62,7 +63,7 @@ export async function readSpritesForId(
   id: string,
   enforcePortableLimits = false,
 ): Promise<Array<{ filename: string; data: string }> | null> {
-  const dir = join(DATA_DIR, "sprites", id);
+  const dir = spriteDirectory(id);
   if (!existsSync(dir)) return [];
   let entries: string[];
   try {
