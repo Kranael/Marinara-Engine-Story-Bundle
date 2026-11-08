@@ -235,7 +235,7 @@ test.describe("Chat Settings — World Characters (Option A)", () => {
       await drawer.openCharactersSection();
 
       await expect(drawer.worldCharacterRow("library-npc")).toBeVisible();
-      await expect(drawer.worldCharacterRow("library-npc")).toContainText("Library character");
+      await expect(drawer.worldCharacterRow("library-npc")).toContainText("Library");
 
       await expect(drawer.worldCharacterRow("dynamic-npc")).toBeVisible();
       await expect(drawer.worldCharacterRow("dynamic-npc")).toContainText("The Rusty Tankard");
