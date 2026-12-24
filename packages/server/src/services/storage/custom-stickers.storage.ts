@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Storage: Custom Stickers
-// ──────────────────────────────────────────────
 import { eq, asc } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
 import { customStickers } from "../../db/schema/index.js";
@@ -33,6 +30,7 @@ export function createCustomStickersStorage(db: DB) {
         filePath: input.filePath,
         width: input.width ?? null,
         height: input.height ?? null,
+        description: input.description ?? null,
         createdAt: timestamp,
         updatedAt: timestamp,
       });

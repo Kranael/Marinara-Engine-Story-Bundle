@@ -13,7 +13,7 @@ Sections on this page:
 - [Weapons in a fight](#weapons-in-a-fight)
 - [Armor and worn effects in a fight](#armor-and-worn-effects-in-a-fight)
 - [Using items in a fight](#using-items-in-a-fight)
-- [Items in Classic and Tactical battles](#items-in-classic-and-tactical-battles)
+- [Items in Turn-Based and Tactical battles](#items-in-turn-based-and-tactical-battles)
 - [Loot](#loot)
 - [Money](#money)
 - [Starting gear](#starting-gear)
@@ -102,6 +102,9 @@ The block goes in `items` at the top level of the file. This is Ember Roads', a 
 - `native`: `true` by default. `false` turns off Game Mode's own untyped items in your ruleset's games (see **What reads items**). The Game Master can still invent items, written in your ruleset's words.
 - `freeform`: what an item the player types in becomes. `"plain"` (the default) keeps it as an item with no rules, as today. `"refuse"` allows only items of your ruleset.
 - `lootTables` (Capability API 1.63): optional, up to 24. What a won fight's creatures and the Game Master's `[loot:]` drop (see Loot, below).
+- `gathering` (Capability API 1.870): optional, up to 40. Which loot table a gathering spot on the world map rolls (see Gathering and recipes, below).
+- `recipes` (Capability API 1.870): optional, up to 64. What the party can make at a camp or a workshop (see Gathering and recipes, below).
+- `supplies` (Capability API 1.873): optional, up to 12. What the party carries and uses up out on the land: food and water, light, tents, a vehicle's upkeep (see Supplies, below).
 
 ## An item
 
@@ -154,7 +157,7 @@ Everything above is checked when the ruleset is imported, and your catalogs of i
 - **Names find your items.** A name the player types, or one the Game Master writes in `[inventory: action="add"]`, that is the `label` of one of your items, in any case, adds that item. When two items share a label, the one your catalogs list first is the one a name finds.
 - **`stack`** is kept: adding, setting, merging or giving past it fills the stack and starts a new one.
 - **`freeform: "refuse"`** leaves the player only your items: the picker, and names that are your items.
-- **`native: false`** leaves the Game Master only your items and the ones it invents: a name that is neither is refused (`not-ruleset-item`), while more of something already held can still be added, and its instructions say so. A fight no longer asks a model what the inventory's items do, so only your items fight: in a ruleset fight your held weapons and your items' uses (see Weapons in a fight, below), and in a Classic or Tactical battle your items with a `use` (see Items in Classic and Tactical battles, below). What the player types in still follows `freeform`, and what the party carried comes back in a new session either way.
+- **`native: false`** leaves the Game Master only your items and the ones it invents: a name that is neither is refused (`not-ruleset-item`), while more of something already held can still be added, and its instructions say so. A fight no longer asks a model what the inventory's items do, so only your items fight: in a ruleset fight your held weapons and your items' uses (see Weapons in a fight, below), and in a Turn-Based or Tactical battle your items with a `use` (see Items in Turn-Based and Tactical battles, below). What the player types in still follows `freeform`, and what the party carried comes back in a new session either way.
 - **What an item is** shows on the selected stack: its category, rarity and tags by their labels, the stats it gives, its summary and how many one stack holds. The picker also shows its `cost`. The Game Master sees each of your items it holds with its category, rarity, tags and the stats you left `promptVisible`, such as `Hand axe [Weapon, Common, Thrown; Damage 1d6, Reach close]`.
 
 - **`slots`**: an item that takes slots can be equipped by whoever carries it, while they have those slots free, and one item of a larger stack is taken into its own stack to be worn. The inventory shows each slot in use per character.
@@ -167,7 +170,7 @@ Everything above is checked when the ruleset is imported, and your catalogs of i
 - **What a weapon does** shows the same way ("Attack (Action): Brawn to hit, 1d6 + Brawn cut damage"), and a fight offers it while it is held (see Weapons in a fight, below).
 - **What using an item does** shows the same way ("Use (Action): heals 1d4 + 1, range 0 paces, used up"), with the charges it has left. A fight offers it, and so do the inventory's **Use** button and the Game Master's `[inventory: action="use"]` (see Using items in a fight and Using items outside a fight, below).
 
-In a Classic or Tactical battle, each of your items with a `use` does what it says there, and one without is not offered (see Items in Classic and Tactical battles, below). Whatever `native` says, the sheet can read your items (below), a held weapon is an attack in a ruleset fight, shooting what it draws from the bag, what an item does while worn or carried counts in one (see Armor and worn effects in a fight, below), and an item with a `use` is used by its own rules, in a fight and outside one (see Using items in a fight and Using items outside a fight, below), and your `currencies` are the party's money (see Money, below).
+In a Turn-Based or Tactical battle, each of your items with a `use` does what it says there, and one without is not offered (see Items in Turn-Based and Tactical battles, below). Whatever `native` says, the sheet can read your items (below), a held weapon is an attack in a ruleset fight, shooting what it draws from the bag, what an item does while worn or carried counts in one (see Armor and worn effects in a fight, below), and an item with a `use` is used by its own rules, in a fight and outside one (see Using items in a fight and Using items outside a fight, below), and your `currencies` are the party's money (see Money, below).
 
 ## Items on the sheet
 
@@ -441,9 +444,9 @@ An item may be used in a fight (Capability API 1.59): a poultice pressed on a cu
 
 What a fight uses up and the charges it leaves are written to the inventory as each step is taken, as a weapon's shots are, and the journal says what was used. The fight log says each use ("Poultice: 1 of 2 left.", "Dawn bell: 2 of 3 left."). A party member the Engine plays uses a heal only on somebody hurt, and nobody uses an item to strike at somebody walking away. The item's details and the Game Master's line say what using it does: "Use (Action): heals 1d4 + 1, range 0 paces, used up" and `use (Act): Steel 7 save negates it, Rattled, 1 of 3 charges`, and the details show the charges left. An item the Game Master invents `like=` one of yours is used as that one is, charges and all.
 
-## Items in Classic and Tactical battles
+## Items in Turn-Based and Tactical battles
 
-A ruleset that does not resolve its own fights leaves them to Game Mode's own Classic and Tactical battles, where a model is asked what the inventory's items do when a fight begins. Your items are not guessed at: each one with a `use` does what that says, on the Engine's own numbers, and the Game Master's guess is asked only for the items that are not yours (and for none with `native: false`).
+A ruleset that does not resolve its own fights leaves them to Game Mode's own Turn-Based and Tactical battles, where a model is asked what the inventory's items do when a fight begins. Your items are not guessed at: each one with a `use` does what that says, on the Engine's own numbers, and the Game Master's guess is asked only for the items that are not yours (and for none with `native: false`).
 
 - A `heal` heals and an `attack` harms by a share of the target's maximum health, from the average of its `amount`: an average of 7, a basic weapon's `1d8+3`, is a little over a fifth of it, never less than a twentieth and at most all of it. That is the scale the combat bridge reads a catalog entry's numbers on. The `damageType` is the element.
 - The first condition in `applies` goes on as a status by its own name, for its `rounds` (2 without them), and a `buff` or `debuff` is that status alone, which raises or lowers defense as the Engine's own statuses do.
@@ -485,6 +488,71 @@ A won fight drops loot in every Game Mode game, once, into the party's bags. Wit
 - A bestiary creature names the table it carries with `loot` (see [Creatures](ruleset-combat.md#creatures-a-bestiary-a-fight-reads)). A won ruleset fight rolls the table of each creature defeated, and a fight the Engine does not resolve by your rules has no bestiary creatures, so it drops nothing.
 - What drops goes into the shared view as an add does, the player's bag asked first, and what nobody can carry is left behind. The recap the Game Master gets says what dropped and that it is already in the bags, the journal says so, and a notification shows it.
 - The Game Master rolls a table in the story with `[loot: table="grave_goods" who="Ada"]` (`who=` for one character's bag), measured from where the turn began like its inventory tags, so a regenerated reply drops once. Each item that drops is answered as an add, and its instructions list your tables.
+
+## Gathering and recipes
+
+Game Mode's world map is getting gathering spots (herbs, ore, timber, salvage and fishing spots) and a way for the party to make things at a camp out on the land or at a town's workshop, without asking the model for each action. That is planned, separate work: Capability API 1.870 adds the declarations it will read, `gathering` and `recipes` in the `items` block, so your ruleset's games can use your own items there. Until the world map reads them, they are checked on import and nothing else uses them:
+
+```json
+"gathering": [
+  { "table": "grave_herbs", "habitats": ["swamp", "forest"], "kinds": ["herb"] },
+  { "table": "grave_goods", "habitats": ["ruins", "underground"] }
+],
+"recipes": [
+  {
+    "id": "tonic",
+    "label": "Brew a warming tonic",
+    "station": "camp",
+    "inputs": [{ "item": "kit/bitter-root", "count": 2 }],
+    "output": { "item": "kit/warming-tonic" },
+    "minutes": 30
+  }
+]
+```
+
+- A gathering line names one of your `lootTables`, the lands it applies to with `habitats` (the world map's land names: `grassland`, `forest`, `desert`, `snow`, `swamp`, `mountain`, `coast`, `ruins`, `underground`, `urban`, the same names a creature's `habitats` use), and optionally the kinds of spot with `kinds` (`herb`, `ore`, `timber`, `salvage`, `fish`). Once the world map reads them, a spot takes the first line that fits it and rolls that table, so weights, counts and dice will work as they do for loot, and a spot no line fits will give Game Mode's own plain things.
+- A recipe has an `id`, an optional `label`, a `station` (`camp` or `workshop`), up to six `inputs` and one `output`, each one of your items as `<catalog>/<entry>` with a `count` (1 by default), and optionally the game `minutes` it takes.
+- What a gathered or made thing does is its item's own `use` (see Using items outside a fight). A raw root that sickens whoever eats it and the tonic brewed from it that warms and heals are two items: the root's `use` harms or puts on a condition, the tonic's heals.
+
+The Engine refuses a line whose table you do not declare, a recipe item your catalogs do not have, and two recipes with one id. An item in a catalog that is borrowed from another ruleset or kept in its own file is checked only for its catalog on import, as starting gear is, so whatever makes the recipe must still find the item before it changes the bags. A package that ships either key declares Capability API 1.870.
+
+## Supplies
+
+Some games keep the party counting rations, torches and fodder. Capability API 1.873 adds `supplies` to the `items` block: which of your items the party uses up out on the land, how fast, and what running out does. Like gathering and recipes, they are for Game Mode's world map, which is planned, separate work. Until it reads them, they are checked on import and nothing else uses them:
+
+```json
+"supplies": [
+  {
+    "id": "rations",
+    "label": "Food and water",
+    "items": ["kit/trail-ration", "kit/waterskin"],
+    "use": "day",
+    "harsh": { "habitats": ["desert"] },
+    "out": { "effects": ["no-recovery"], "puts": "exhausted", "after": 2 }
+  },
+  { "id": "tent", "items": ["kit/tent"], "use": "rest", "per": "party", "kept": true, "out": { "effects": ["half-rest"] } },
+  { "id": "light", "items": ["kit/torch"], "use": "dark", "per": "party", "every": 1, "out": { "effects": ["short-sight", "more-ambush"] } },
+  {
+    "id": "fodder",
+    "items": ["kit/fodder"],
+    "use": "distance",
+    "per": "vehicle",
+    "every": 10,
+    "vehicles": ["horse", "wagon"],
+    "out": { "effects": ["no-travel"] }
+  }
+]
+```
+
+- `items` lists up to eight of your items as `<catalog>/<entry>`; holding any of them counts as holding the supply, one each.
+- `use` says when it goes: `day` (each day the party spends away from a town or a home, walking or camped), `rest` (each rest taken out on the land), `dark` (each `every` hours spent in the dark: a dungeon, a cave, a night road) or `distance` (each `every` map cells a vehicle goes). `every` is 1 when left out and means nothing for `day` and `rest`.
+- `per` says who it is counted for: `member` (the default; every member of the party), `party`, or `vehicle` (every vehicle the party travels in). A vehicle's supply is used by `distance` and names the travel means it feeds with `vehicles`, words their names hold whole (`horse`, `car`, `ship`).
+- `count` is how many go each time, 1 by default.
+- `harsh` makes it go faster on some lands: `times` as many (2 by default) on its `habitats`, the world map's land names. Food and water in a desert, for instance.
+- `kept: true` is for a supply that is held, never used up, such as a tent: a `rest` out needs `count` of it, and a rest without them plays `out`.
+- `out` is what running short does: `effects` from a fixed menu the Engine knows how to play (`no-recovery`: rests out restore nothing; `half-rest`: they restore half; `short-sight`: the party sees less far around it; `more-ambush`: ambushes come more often; `no-travel`: the vehicle cannot be used), and optionally one of your sheet's live conditions it `puts` on once `after` more uses (0 by default) have gone short. Having the supply again takes the effects off; the condition stays until something clears it, a rest for instance.
+
+Your recipes can make supplies: a camp recipe that cooks rations from what the party gathered, a workshop one that makes torches. The Engine refuses a supply item your catalogs do not have, a condition your sheet does not declare, a vehicle's supply without `vehicles` or used other than by `distance`, `vehicles` on any other supply, `kept` on a supply that is not a rest's, an `out` that does nothing, and two supplies with one id. A package that ships `supplies` declares Capability API 1.873.
 
 ## Money
 
@@ -532,7 +600,7 @@ Your `currencies` are the party's money. A coin is an item in the bags, a stack 
 - `group`: the gear a character takes once of each group (a class's and a background's). Taking the same group again is a choice the player makes in the dialog, and adds to what is already in the bag. Gear with no group is its own group, never the same as a group of the same name.
 - `fits` reads the sheet without its live state, as carrying does. It only orders the list.
 - Taking is all or nothing: gear too heavy for its bearer is refused whole, and the dialog says what it weighs against what they can still carry. An item a layer takes out of the game is left out and named, and so is a list all of whose items it takes out; coins of a coin a layer takes out are paid in the largest coin left of the same worth, and the dialog shows them that way. Gear of which nothing is left is refused, so it is never marked as taken for nothing. A service is never offered from a list.
-- The import checks every item (in an inline catalog; a catalog in its own file is checked when the gear is taken), coin, plain item and `fits` reference, refuses a service, and refuses a count that would need more stacks than a bag takes at once.
+- The import checks every item (one in a catalog file of its own when the package installs or its package file is imported), coin, plain item and `fits` reference, refuses a service, and refuses a count that would need more stacks than a bag takes at once.
 
 ## Markets
 

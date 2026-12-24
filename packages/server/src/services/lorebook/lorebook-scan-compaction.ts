@@ -1,3 +1,4 @@
+import { isRecord } from "../../utils/large-json.js";
 /**
  * Every generated message records the lorebook scan that built its prompt (`extra.lorebookScan`), and that scan
  * carries the full resolved text of every activated entry. With large lorebooks that is hundreds of KB per message,
@@ -13,8 +14,14 @@
 
 export const COMPACT_LOREBOOK_SCAN_MARKER = "contentStripped";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+/** Id prefix of a provider entry a package sent inline: it has no stored row, so its text is kept in the scan (1.850). */
+export const INLINE_PROVIDER_ENTRY_ID_PREFIX = "capability:";
+
+/** The one copy of an inline provider entry's resolved text a compacted scan keeps, on `providerEntry`. */
+export function inlineProviderScanContent(row: Record<string, unknown>): string | undefined {
+  return isRecord(row.providerEntry) && typeof row.providerEntry.content === "string"
+    ? row.providerEntry.content
+    : undefined;
 }
 
 /** True when a stored scan still carries entry text. */
@@ -29,8 +36,19 @@ export function compactLorebookScan<T>(scan: T): T {
   return {
     ...scan,
     activatedEntries: scan.activatedEntries.map((entry) => {
-      if (!isRecord(entry) || !("content" in entry)) return entry;
+      if (!isRecord(entry)) return entry;
       const { content: _content, ...rest } = entry;
+      // A provider entry with a stored row is read back from that row, like any other entry. An inline one has no row,
+      // so its `providerEntry` text stays as the scan's single copy.
+      const { providerEntry } = rest;
+      if (
+        isRecord(providerEntry) &&
+        typeof entry.id === "string" &&
+        !entry.id.startsWith(INLINE_PROVIDER_ENTRY_ID_PREFIX)
+      ) {
+        const { content: _providerContent, ...providerRest } = providerEntry;
+        return { ...rest, providerEntry: providerRest };
+      }
       return rest;
     }),
     [COMPACT_LOREBOOK_SCAN_MARKER]: true,
@@ -58,6 +76,7 @@ export async function storedContentForTextlessScanEntries(
   if (!isRecord(scan) || !Array.isArray(scan.activatedEntries)) return contentById;
   for (const entry of scan.activatedEntries) {
     if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.content === "string") continue;
+    if (inlineProviderScanContent(entry) !== undefined) continue;
     if (contentById.has(entry.id)) continue;
     const stored = await getEntry(entry.id).catch(() => null);
     if (isRecord(stored) && typeof stored.content === "string") contentById.set(entry.id, stored.content);

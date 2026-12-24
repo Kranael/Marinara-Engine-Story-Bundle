@@ -1,10 +1,8 @@
-// ──────────────────────────────────────────────
 // Avatar agents: streaming emotion classifier (lane: director)
-// ──────────────────────────────────────────────
 // Roleplay's expression source while a reply streams. Two tiers (AVATAR_CLASSIFIER_TIERS):
 //   - keywords: the shared expression keyword list (classifyExpressionKeywords), instant and always there;
-//   - local-model: a small multilingual emotion model (classifier/local-emotion-model.ts), run in a worker thread.
-//     It downloads and loads only through prepareAvatarEmotionModel(), which the classify route calls for a
+//   - local-model: a small multilingual emotion model (platform/local-models/local-emotion-model.ts), run in a worker
+//     thread. It downloads and loads only through prepareAvatarEmotionModel(), which the classify route calls for a
 //     Roleplay chat that has 2D or 3D Avatars turned on; a classify request never downloads or loads anything, it
 //     uses the model only once it is ready. It unloads after ten idle minutes and loads again from disk on the next
 //     prepare. Lite installs, servers without onnxruntime-node's native binding (Termux) and machines with less than
@@ -16,7 +14,6 @@
 // Never an LLM, never LLM-written tags, never a Decision model: those run after generation and cannot follow the
 // stream. Game mode uses the Game Master's per-line expressions and does not call this.
 // User text is logged at debug level only; debug mode and DEBUG_AGENTS show counts, tiers and timings.
-import { createHash } from "node:crypto";
 import {
   AVATAR_EMOTIONS,
   AVATAR_FEELING_EMOTIONS,
@@ -31,6 +28,8 @@ import {
   type AvatarFeeling,
 } from "@marinara-engine/shared";
 import { isDebugAgentsEnabled } from "../../config/runtime-config.js";
+import { sha256Base64Url } from "../../utils/sha256.js";
+import { getHostCapabilities } from "../../platform/host.js";
 import { logDebugOverride, logger } from "../../lib/logger.js";
 import {
   AVATAR_EMOTION_MODEL_BYTES,
@@ -38,11 +37,12 @@ import {
   downloadLocalEmotionModel,
   isLocalEmotionModelDownloaded,
   localEmotionModelUnsupportedReason,
+  removeLocalEmotionModel,
   startLocalEmotionModel,
   type AvatarEmotionModel,
-} from "./classifier/local-emotion-model.js";
+} from "../../platform/local-models/local-emotion-model.js";
 
-export { AVATAR_EMOTION_MODEL_ID, type AvatarEmotionModel };
+export { AVATAR_EMOTION_MODEL_ID };
 
 const IDLE_UNLOAD_MS = 10 * 60_000;
 const LOAD_RETRY_MS = 10 * 60_000;
@@ -137,7 +137,7 @@ async function downloadAndStartLocalModel(onProgress: (downloadedBytes: number) 
 
 function unsupportedReason(): AvatarEmotionModelStatus["unsupported"] {
   if (!testLoader) return localEmotionModelUnsupportedReason();
-  return process.env.MARINARA_LITE === "true" || process.env.MARINARA_LITE === "1" ? "lite" : null;
+  return getHostCapabilities().localModels ? null : "lite";
 }
 
 /** Whether this server can run the local model at all (it may still need downloading or loading). */
@@ -173,16 +173,17 @@ function scheduleIdleUnload() {
 }
 
 /** Downloads the local model when it is missing, starts it in its worker, and resolves once it is ready (or null
- *  when this server cannot run it, or a failed attempt is waiting to retry). Only the classify route's prepare
- *  request calls this, for a Roleplay chat with an avatar agent on, so nothing else downloads the model. */
-export function prepareAvatarEmotionModel(): Promise<AvatarEmotionModel | null> {
+ *  when this server cannot run it, or a failed attempt is waiting to retry). The classify route's prepare request
+ *  calls this for a Roleplay chat with an avatar agent on, and the Built-in model (emotions) page when the user
+ *  presses Download; a classify request itself never does. `force` retries a failed attempt at once. */
+export function prepareAvatarEmotionModel(force = false): Promise<AvatarEmotionModel | null> {
   if (!isAvatarEmotionModelSupported()) return Promise.resolve(null);
   if (modelState.status === "ready") {
     scheduleIdleUnload();
     return Promise.resolve(modelState.model);
   }
   if (modelState.status === "loading") return modelState.promise;
-  if (modelState.status === "failed" && Date.now() < modelState.retryAt) return Promise.resolve(null);
+  if (modelState.status === "failed" && !force && Date.now() < modelState.retryAt) return Promise.resolve(null);
   const startedAt = Date.now();
   logger.info("[avatar-classify] Preparing the local emotion model %s", AVATAR_EMOTION_MODEL_ID);
   // A load that was reset meanwhile (setAvatarEmotionModelLoaderForTests) must not overwrite the newer state.
@@ -270,7 +271,7 @@ export function blendAvatarEmotion(
 }
 
 function cacheKey(tier: AvatarClassifierTier, text: string): string {
-  return `${tier}:${createHash("sha1").update(text).digest("base64url")}`;
+  return `${tier}:${sha256Base64Url(text)}`;
 }
 
 function remember(key: string, result: AvatarClassification) {
@@ -355,6 +356,29 @@ export async function classifyAvatarEmotions(
   );
   logger.debug({ texts: request.texts }, "[avatar-classify] Classified texts");
   return { results, tier, model: model ? AVATAR_EMOTION_MODEL_ID : null, latencyMs };
+}
+
+/** True while the model downloads or starts: its files are being written or read. */
+export function isAvatarEmotionModelLoading(): boolean {
+  return modelState.status === "loading";
+}
+
+/**
+ * Unloads the model and deletes its files; avatars use keywords until it is downloaded again.
+ * Refused while a download or load is running (the route answers 409): nothing stops that
+ * download, and it would write the files back after they were deleted.
+ */
+export async function removeAvatarEmotionModel(): Promise<void> {
+  if (isAvatarEmotionModelLoading()) throw new Error("The emotion model is downloading or starting");
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = null;
+  const ready = modelState.status === "ready" ? modelState.model : null;
+  modelState = { status: "idle" };
+  loadAttempt += 1;
+  downloading = false;
+  downloadedBytes = 0;
+  if (ready) await ready.dispose().catch(() => {});
+  if (!testLoader) removeLocalEmotionModel();
 }
 
 /** Regression hook: swaps the model loader (null restores the real one) and forgets the loaded model and cache. */

@@ -1,6 +1,4 @@
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
+import { isRecord } from "../../utils/large-json.js";
 
 function normalizeStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -14,10 +12,6 @@ function normalizeStringArray(value: unknown): string[] {
     out.push(trimmed);
   }
   return out;
-}
-
-function hasOwn(source: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(source, key);
 }
 
 function readKnowledgeAgentSourceSettings(
@@ -43,11 +37,34 @@ export function applyKnowledgeAgentChatSettings(
   if (typeof override.useChatActiveLorebooks === "boolean") {
     next.useChatActiveLorebooks = override.useChatActiveLorebooks;
   }
-  if (hasOwn(override, "sourceLorebookIds")) {
+  if (Object.hasOwn(override, "sourceLorebookIds")) {
     next.sourceLorebookIds = normalizeStringArray(override.sourceLorebookIds);
   }
-  if (agentType === "knowledge-retrieval" && hasOwn(override, "sourceFileIds")) {
+  if (agentType === "knowledge-retrieval" && Object.hasOwn(override, "sourceFileIds")) {
     next.sourceFileIds = normalizeStringArray(override.sourceFileIds);
   }
+  if (agentType === "knowledge-retrieval" && typeof override.searchFilesByPage === "boolean") {
+    next.searchFilesByPage = override.searchFilesByPage;
+  }
   return next;
+}
+
+export function resolveKnowledgeSourceLorebookIds(args: {
+  settings: Record<string, unknown> | null | undefined;
+  chatActiveLorebookIds: unknown;
+}): { sourceLorebookIds: string[]; source: "manual" | "chat_active" | "none" } {
+  const manualIds = normalizeStringArray(args.settings?.sourceLorebookIds);
+  if (manualIds.length > 0) {
+    return { sourceLorebookIds: manualIds, source: "manual" };
+  }
+
+  if (args.settings?.useChatActiveLorebooks === false) {
+    return { sourceLorebookIds: [], source: "none" };
+  }
+
+  const chatActiveIds = normalizeStringArray(args.chatActiveLorebookIds);
+  return {
+    sourceLorebookIds: chatActiveIds,
+    source: chatActiveIds.length > 0 ? "chat_active" : "none",
+  };
 }

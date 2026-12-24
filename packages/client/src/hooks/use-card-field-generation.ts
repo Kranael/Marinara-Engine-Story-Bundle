@@ -3,8 +3,26 @@ import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { CardFieldGenerationDraft, CardFieldGenerationKey, CardFieldKey } from "@marinara-engine/shared";
-import { api } from "../lib/api-client";
+import { api, ApiError } from "../lib/api-client";
+import { toastError } from "../lib/error-text";
 import { useUIStore } from "../stores/ui.store";
+
+/** Display names for card fields, shared by the editors and the Chat Settings alternative picker. */
+export function useCardFieldLabels(): Record<CardFieldGenerationKey, string> {
+  const { t } = useTranslation();
+  return {
+    summary: t("ui.characters.summary.label"),
+    description: t("chat.settings.inlineEditor.fields.description"),
+    personality: t("chat.settings.inlineEditor.fields.personality"),
+    backstory: t("chat.settings.inlineEditor.fields.backstory"),
+    appearance: t("chat.settings.inlineEditor.fields.appearance"),
+    scenario: t("chat.settings.inlineEditor.fields.scenario"),
+    publicFace: t("chat.settings.inlineEditor.fields.publicFace"),
+    mes_example: t("chat.settings.inlineEditor.fields.exampleDialogue"),
+    first_mes: t("ui.characters.dialoguetab.firstMessage"),
+    imageAppearance: t("ui.cards.appearanceImageTags.imageTags"),
+  };
+}
 
 /** Generates into a draft only; a late response must never replace newer authoring. */
 export function useCardFieldGeneration<Field extends CardFieldGenerationKey = CardFieldKey>(
@@ -14,16 +32,7 @@ export function useCardFieldGeneration<Field extends CardFieldGenerationKey = Ca
   onApply: (field: Field, text: string) => void,
 ) {
   const { t } = useTranslation();
-  const labels = {
-    summary: t("ui.characters.summary.label"),
-    description: t("chat.settings.inlineEditor.fields.description"),
-    personality: t("chat.settings.inlineEditor.fields.personality"),
-    backstory: t("chat.settings.inlineEditor.fields.backstory"),
-    appearance: t("chat.settings.inlineEditor.fields.appearance"),
-    scenario: t("chat.settings.inlineEditor.fields.scenario"),
-    mes_example: t("chat.settings.inlineEditor.fields.exampleDialogue"),
-    first_mes: t("ui.characters.dialoguetab.firstMessage"),
-  };
+  const labels = useCardFieldLabels();
   const identity = `${kind}:${id}`;
   const latest = useRef({ identity, card, onApply });
   useLayoutEffect(() => {
@@ -84,7 +93,10 @@ export function useCardFieldGeneration<Field extends CardFieldGenerationKey = Ca
       latest.current.onApply(field, result.text);
       toast.success(t("ui.cardFields.generated", { field: labels[field] }));
     } catch (error) {
-      if (stillHere()) toast.error(error instanceof Error ? error.message : t("ui.cardFields.failed"));
+      if (!stillHere()) return;
+      const code = error instanceof ApiError ? (error.payload as { code?: unknown } | undefined)?.code : undefined;
+      if (code === "outputLimit") toast.error(t("ui.cardFields.outputLimit"));
+      else toastError(error, t("ui.cardFields.failed"));
     } finally {
       if (active.current?.controller === controller) {
         active.current = null;

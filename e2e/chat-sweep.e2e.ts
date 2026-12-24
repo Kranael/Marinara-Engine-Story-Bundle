@@ -3,6 +3,8 @@ import { prepareViteFixtureDependencies } from "./vite-fixture-dependencies.js";
 import { test, expect, type Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture";
+import { chooseOption } from "./select-field";
+import { createChat as createApiChat } from "./chat-fixture.js";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -228,7 +230,7 @@ test("Personas are chosen per chat and Conversation names match that choice", as
     expect.soft(globalControls).toBe(0);
     expect.soft(activeBadges).toBe(0);
     expect(renderedGreeting).toContain("Hello Alice Persona. I am Bob Character.");
-    await library.getByTitle("Close library").click();
+    await library.getByRole("button", { name: /^Back to/ }).click();
     if (await aliceRow.isVisible()) await clickTopbarPanel(page, "personas");
     const composer = page.locator("textarea[data-chat-composer]");
     await expect(composer).toBeVisible();
@@ -522,9 +524,7 @@ test("Translator defaults wait for edits, survive reload, and apply only to futu
     return typeof chat.metadata === "string" ? JSON.parse(chat.metadata) : chat.metadata;
   };
   const createChat = async (mode: "conversation" | "roleplay" | "game", name: string) => {
-    const response = await request.post("/api/chats", { data: { name, mode, characterIds: [] } });
-    expect(response.ok()).toBeTruthy();
-    const chat = await response.json();
+    const chat = await createApiChat(request, { name, mode });
     chatIds.push(chat.id);
     return chat;
   };
@@ -668,7 +668,7 @@ test("Translator defaults wait for edits, survive reload, and apply only to futu
     await page.reload();
     await openSettings(origin.id);
     await expect(forget).toBeEnabled();
-    await expect(section.getByRole("combobox").first()).toHaveValue("ai");
+    await expect(section.getByRole("combobox").first()).toHaveAttribute("data-value", "ai");
     await expect(section.locator("[data-connection-value]")).toHaveAttribute("data-connection-value", connectionId);
     await expect(incomingPrompt).toHaveValue(expected.translationOutputPrompt);
     const inheritedChatIds: string[] = [];
@@ -714,10 +714,14 @@ test("Translator defaults wait for edits, survive reload, and apply only to futu
     const laterFailedPrompt = "A later incoming prompt that cannot be saved.";
     const firstFailureGate = new Promise<void>((resolve) => (releaseFirstPromptFailure = resolve));
     const failureGate = new Promise<void>((resolve) => (releasePromptFailure = resolve));
-    await page.route(`**${settingsPath}`, async (route) => {
-      if (route.request().method() === "PUT") defaultsWrites++;
-      await route.continue();
-    });
+    // Save sends ?fromChatId= so the server keeps the chat's stored DeepL key; match the path alone.
+    await page.route(
+      (url) => url.pathname === settingsPath,
+      async (route) => {
+        if (route.request().method() === "PUT") defaultsWrites++;
+        await route.continue();
+      },
+    );
     await page.route(`**/api/chats/${origin.id}/metadata`, async (route) => {
       if (
         route.request().method() === "PATCH" &&
@@ -781,7 +785,10 @@ test("Translator defaults wait for edits, survive reload, and apply only to futu
   }
 });
 
-test("Game translation follows changed narration and remains manually accessible", async ({ page, request }) => {
+test("Game translation follows changed narration and remains manually accessible @desktop-only", async ({
+  page,
+  request,
+}) => {
   page.setDefaultTimeout(10_000);
   const chat = await (
     await request.post("/api/chats", { data: { name: "Translation sweep", mode: "game", characterIds: [] } })
@@ -958,7 +965,10 @@ test("Game translation follows changed narration and remains manually accessible
 });
 
 for (const mode of ["conversation", "roleplay", "game"] as const) {
-  test(`${mode} server translations survive navigation and evicted chat settings`, async ({ page, request }) => {
+  test(`${mode} server translations survive navigation and evicted chat settings @desktop-only`, async ({
+    page,
+    request,
+  }) => {
     const chat = await (
       await request.post("/api/chats", { data: { name: "Background translation fixture", mode, characterIds: [] } })
     ).json();
@@ -1236,15 +1246,14 @@ test("Notification position is selectable, moves errors, and survives reload", a
   await page.addInitScript((version) => localStorage.setItem("marinara:whats-new:seen-version", version), version);
   await page.goto("/");
   const selector = page.getByRole("combobox", { name: /Notification position/ });
-  await page.getByPlaceholder("Search settings").fill("notification position");
-  await page
-    .locator(".mari-settings-search-header button")
-    .filter({ hasText: "Notification position" })
-    .first()
-    .click();
+  const openNotificationPosition = async () => {
+    await page.getByRole("searchbox", { name: "Search all settings", exact: true }).fill("notification position");
+    await page.locator("#settings-search-results button").filter({ hasText: "Notification position" }).first().click();
+  };
+  await openNotificationPosition();
   await expect(selector).toBeFocused();
-  await expect(selector).toHaveValue("top");
-  await selector.selectOption("bottom");
+  await expect(selector).toHaveAttribute("data-value", "top");
+  await chooseOption(page, selector, "Bottom");
   const error = async () => {
     await prepareViteFixtureDependencies(page, "/src/App.tsx");
     await page.evaluate(async () => {
@@ -1257,10 +1266,18 @@ test("Notification position is selectable, moves errors, and survives reload", a
     "Notification position fixture",
   );
   await page.reload();
-  await expect(selector).toHaveValue("bottom");
+  await openNotificationPosition();
+  await expect(selector).toHaveAttribute("data-value", "bottom");
+  // Like a native select, the keys start from the current choice, and Back closes the list, not the panel.
+  await selector.click();
+  const list = page.getByRole("dialog", { name: "Notification position", exact: true });
+  await expect(list.locator("[data-pick-row][data-active='true']")).toHaveText("Bottom");
+  await page.goBack();
+  await expect(list).toHaveCount(0);
+  await expect(selector).toBeVisible();
   await error();
   await expect(page.locator('[data-sonner-toaster][data-y-position="bottom"] [data-sonner-toast]')).toBeVisible();
-  await selector.selectOption("top");
+  await chooseOption(page, selector, "Top");
   await expect(page.locator('[data-sonner-toaster][data-y-position="top"] [data-sonner-toast]')).toBeVisible();
 });
 
@@ -1366,4 +1383,38 @@ test("Conversation reactions stay beside their message when actions reveal", asy
     if (chatId) await request.delete(`/api/chats/${chatId}`).catch(() => undefined);
     if (characterId) await request.delete(`/api/characters/${characterId}`).catch(() => undefined);
   }
+});
+
+test("a long Select opens on its picked row", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "The popover path; phones get a sheet.");
+  page.setDefaultTimeout(10_000);
+  await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
+  await seedUIState(page, {
+    hasCompletedOnboarding: true,
+    chibiProfessorMariEnabled: false,
+    sidebarOpen: false,
+    rightPanelOpen: true,
+    rightPanel: "settings",
+    settingsTab: "appearance",
+  });
+  await page.addInitScript((version) => localStorage.setItem("marinara:whats-new:seen-version", version), version);
+  await page.goto("/");
+  // Settings opens on its topics (#10553); the UI Editor is under App Style.
+  await page.locator("#settings-topic-app-style").click();
+  const field = page.getByRole("combobox", { name: "What to change", exact: true }).first();
+  await field.scrollIntoViewIfNeeded();
+  await field.click();
+  const list = page.getByRole("dialog", { name: "What to change", exact: true });
+  const last = list.locator("[data-pick-row]").last();
+  const lastLabel = (await last.textContent())!.trim();
+  await last.click();
+  await expect(list).toHaveCount(0);
+  // The list only gets its height once the popover is placed, so the scroll to the picked row must wait for that.
+  await field.click();
+  const picked = list.locator('[data-pick-row][aria-current="true"]');
+  await expect(picked).toHaveText(lastLabel);
+  await expect(picked).toBeInViewport();
+  await expect(picked).toHaveAttribute("data-active", "true");
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
 });

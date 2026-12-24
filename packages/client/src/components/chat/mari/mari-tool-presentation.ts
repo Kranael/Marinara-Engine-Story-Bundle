@@ -1,8 +1,10 @@
 // How one of Mari's tool calls reads in her timeline: its title, detail and tone, from the raw call.
 import {
+  compactMariTraceStatus,
   isDryRunOutput,
   latestMariTodos,
   mergeMariActionResults,
+  recordOrNull as asRecord,
   type MariTodoItem,
   type MariWorkspaceActionResult,
   type MariWorkspaceTraceItem,
@@ -11,10 +13,11 @@ import {
 
 import { isWorkspaceTraceItem } from "../../../lib/mari-referenced-resources";
 import { isLookStep } from "../../../lib/mari-work-timeline";
+import { translate } from "../../../localization/i18n";
 import { toMessageExtra } from "./mari-chat-helpers";
 
 /**
- * Slice 72: a failed step she did not work around (a write, a command) fails the run; a missed read does not.
+ * A failed step she did not work around (a write, a command) fails the run; a missed read does not.
  * A failed write she retried and finished later in the run (`later`: same call on the same record) is worked around too.
  */
 export function isHardStepFailure(tool: WorkspaceToolCall, later: readonly WorkspaceToolCall[] = []) {
@@ -69,9 +72,7 @@ type ToolPresentation = {
   tone: ToolTone;
 };
 
-export function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
+export { asRecord };
 
 export function previewValue(value: unknown, limit = 180): string | null {
   if (value == null) return null;
@@ -133,7 +134,7 @@ export function getMessageWorkspaceTrace(message: Message): MariWorkspaceTraceIt
   return items.length > 0 ? items : null;
 }
 
-/** R14: why this turn failed (`mariRunError`); null when it did not, or once you dismissed it. */
+/** Why this turn failed (`mariRunError`); null when it did not, or once you dismissed it. */
 /** The run's start or end on the server clock (ms), saved on the request and reply messages; null for older messages. */
 export function getMessageRunTime(message: Message, key: "mariRunStartedAt" | "mariRunFinishedAt"): number | null {
   const value = asRecord(toMessageExtra(message))?.[key];
@@ -151,7 +152,7 @@ export function getMessageRunError(
 }
 
 /**
- * Your saved question for `text`, if the server has it. F3: when a later round failed, the newest message
+ * Your saved question for `text`, if the server has it. When a later round failed, the newest message
  * is her partial reply (mariRunError set), not your question, so look past it.
  */
 export function findSavedUserMessage(messages: Message[] | undefined, text: string) {
@@ -181,7 +182,7 @@ export function isMariWorkspaceActionResult(value: unknown): value is MariWorksp
   );
 }
 
-/** Slice 74: a receipt excerpt the card can draw; anything else is dropped, never rendered half. */
+/** A receipt excerpt the card can draw; anything else is dropped, never rendered half. */
 function isMariChangeExcerpt(value: unknown): boolean {
   const change = asRecord(value);
   if (typeof change?.field !== "string") return false;
@@ -228,7 +229,7 @@ export type WorkspaceTimelineItem =
   | { id: string; type: "text"; content: string; narration?: boolean }
   | { id: string; type: "thinking"; content: string; startedAt?: number; updatedAt?: number }
   | { id: string; type: "tool"; tool: WorkspaceToolCall }
-  | { id: string; type: "status"; content: string };
+  | { id: string; type: "status" | "blocked_draft"; content: string };
 
 function timelineId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -238,7 +239,7 @@ export function timelineItemsFromTrace(trace: MariWorkspaceTraceItem[], message:
   const items = trace.map((item, index): WorkspaceTimelineItem => {
     if (item.type === "tool") {
       return {
-        id: `${message.id}-tool-${item.tool.id || index}`,
+        id: item.tool.id ? `tool-${item.tool.id}` : `${message.id}-tool-${index}`,
         type: "tool",
         tool: {
           id: item.tool.id || `${message.id}-${index}`,
@@ -271,23 +272,68 @@ export function timelineItemsFromTrace(trace: MariWorkspaceTraceItem[], message:
     return { id: `${message.id}-${item.type}-${index}`, type: item.type, content: item.content };
   });
 
-  if (!items.some((item) => item.type === "text") && message.content.trim()) {
-    items.push({ id: `${message.id}-text-fallback`, type: "text", content: message.content });
+  const lastTextIndex = items.findLastIndex((item) => item.type === "text");
+  const lastText = items[lastTextIndex];
+  const savedText = message.content.trimEnd();
+  if (lastText?.type !== "text") {
+    if (savedText.trim()) items.push({ id: `${message.id}-text-fallback`, type: "text", content: message.content });
+    return markReplayedNarration(items);
   }
-  return items;
+
+  const answer = lastText.content.trimEnd();
+  const endsWithAnswer = (text: string) => text === answer || text.endsWith(`\n\n${answer}`);
+  if (endsWithAnswer(savedText)) return markReplayedNarration(items);
+
+  // Terminal notes were also sent as text. Match them against the saved ending to leave retry status hidden.
+  let beforeNotes = savedText;
+  const trailingItems = items.slice(lastTextIndex + 1);
+  for (const item of [...trailingItems].reverse()) {
+    if (item.type !== "status") continue;
+    const prefix = item.content.endsWith("…") ? item.content.slice(0, -1) : item.content;
+    const noteStart = beforeNotes.lastIndexOf(`\n\n${prefix}`);
+    if (noteStart !== -1 && compactMariTraceStatus(beforeNotes.slice(noteStart + 2)) === item.content) {
+      beforeNotes = beforeNotes.slice(0, noteStart);
+    } else if (compactMariTraceStatus(beforeNotes) === item.content) {
+      beforeNotes = "";
+    }
+  }
+  if (beforeNotes !== savedText) {
+    const notes = savedText.slice(beforeNotes.length).trimStart();
+    if (endsWithAnswer(beforeNotes) && !trailingItems.some((item) => item.type === "tool")) {
+      lastText.content = `${answer}\n\n${notes}`;
+    } else {
+      items.push({ id: `${message.id}-terminal-notes`, type: "text", content: notes });
+    }
+  }
+  return markReplayedNarration(items);
+}
+
+/**
+ * #9394: the saved trace has no narration mark, only the order. A round's words are stored right after its steps,
+ * which is exactly when the live run marks them, so a text that follows a step is that round's caption.
+ * Her last words stay unmarked: they end the run, so they are her answer. Without this a reloaded run showed each
+ * round's words under the next step ("Let me see what image models…" under the image it generated).
+ */
+export function markReplayedNarration(items: WorkspaceTimelineItem[]): WorkspaceTimelineItem[] {
+  const answer = items.findLastIndex((item) => item.type === "text");
+  return items.map((item, index) => {
+    if (item.type !== "text" || index === answer) return item;
+    const previous = items.slice(0, index).findLast((before) => before.type !== "status");
+    return previous?.type === "tool" ? { ...item, narration: true } : item;
+  });
 }
 
 export function appendTextTimeline(current: WorkspaceTimelineItem[], delta: string): WorkspaceTimelineItem[] {
   if (!delta) return current;
   const last = current[current.length - 1];
-  // A round's narration is closed when the server marks it (slice 72); her next words are a new item.
+  // A round's narration is closed when the server marks it; her next words are a new item.
   if (last?.type === "text" && !last.narration) {
     return [...current.slice(0, -1), { ...last, content: `${last.content}${delta}` }];
   }
   return [...current, { id: timelineId("text"), type: "text", content: delta }];
 }
 
-/** Slice 72: the words just sent belong to the round whose steps came before them. */
+/** The words just sent belong to the round whose steps came before them. */
 export function markNarrationTimeline(current: WorkspaceTimelineItem[]): WorkspaceTimelineItem[] {
   const last = current.at(-1);
   return last?.type === "text" ? [...current.slice(0, -1), { ...last, narration: true }] : current;
@@ -301,6 +347,10 @@ export function appendThinkingTimeline(current: WorkspaceTimelineItem[], delta: 
     return [...current.slice(0, -1), { ...last, content: `${last.content}${delta}`, updatedAt: now }];
   }
   return [...current, { id: timelineId("thinking"), type: "thinking", content: delta, startedAt: now, updatedAt: now }];
+}
+
+export function appendBlockedDraftTimeline(current: WorkspaceTimelineItem[], content: string): WorkspaceTimelineItem[] {
+  return [...current, { id: timelineId("blocked-draft"), type: "blocked_draft", content }];
 }
 
 export function appendStatusTimeline(current: WorkspaceTimelineItem[], content: string): WorkspaceTimelineItem[] {
@@ -414,6 +464,22 @@ function firstCommandValue(tokens: string[], start = 0) {
   for (let index = start; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (!token || token === "--" || token.startsWith("-") || token.includes("=")) continue;
+    return token;
+  }
+  return null;
+}
+
+/** Flags of `mari images look` that take a value (without `--target`, the only path that reads a bare ref). */
+const LOOK_VALUE_FLAGS = new Set(["--detail", "--source", "--asset", "--id"]);
+
+/** `mari images look` refs: the first bare value, skipping the values of {@link LOOK_VALUE_FLAGS}. */
+function firstLookRef(tokens: string[]) {
+  for (let index = 3; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (token.startsWith("-")) {
+      if (LOOK_VALUE_FLAGS.has(token)) index += 1;
+      continue;
+    }
     return token;
   }
   return null;
@@ -587,7 +653,9 @@ function extractMariImagesCommand(command: string) {
   const action = looksLikeHelpToken(tokens[2]) ? "help" : (tokens[2] ?? "help");
   return {
     action,
-    target: tokenFlagValue(tokens, "--target") ?? firstCommandValue(tokens, 3),
+    target:
+      tokenFlagValue(tokens, "--target") ??
+      (action === "look" || action === "view" ? firstLookRef(tokens) : firstCommandValue(tokens, 3)),
     asset: tokenFlagValue(tokens, "--asset") ?? tokenFlagValue(tokens, "--id"),
     prompt: tokenFlagValue(tokens, "--prompt"),
     source: tokenFlagValue(tokens, "--source"),
@@ -603,6 +671,9 @@ function mariImagesTitle(info: NonNullable<ReturnType<typeof extractMariImagesCo
       return info.edit ? "Finding edit-capable image connections" : "Checking image connections";
     case "capabilities":
       return info.edit ? "Checking image edit capabilities" : "Checking image capabilities";
+    case "styles":
+    case "style":
+      return info.target ? "Reading image style profile" : "Listing image style profiles";
     case "preview":
       return "Preparing image preview";
     case "generate":
@@ -621,6 +692,9 @@ function mariImagesTitle(info: NonNullable<ReturnType<typeof extractMariImagesCo
       return `Listing ${humanizeIdentifier(info.target)}`;
     case "get":
       return "Reading image asset";
+    case "look":
+    case "view":
+      return "Looking at image";
     case "help":
       return "Opening image command help";
     default:
@@ -629,6 +703,8 @@ function mariImagesTitle(info: NonNullable<ReturnType<typeof extractMariImagesCo
 }
 
 function mariImagesDetail(info: NonNullable<ReturnType<typeof extractMariImagesCommand>>) {
+  // `look` names what she looks at as its first value: an asset id, app URL or file, not a target kind.
+  if ((info.action === "look" || info.action === "view") && info.target) return compactCommand(info.target, 70);
   if (info.target && !["list", "get"].includes(info.action)) return humanizeIdentifier(info.target);
   if (info.asset) return compactCommand(info.asset, 70);
   if (info.source) return compactCommand(info.source, 70);
@@ -771,8 +847,12 @@ function summarizeShellCommand(command: string) {
  * different name first.
  */
 function appDataSubject(tool: WorkspaceToolCall, input: Record<string, unknown> | null): string | null {
-  // A list's first record is not its subject; a list or search is only "about" what she searched for.
-  const single = typeof input?.action === "string" && /\.get(Entry)?$/u.test(input.action);
+  // A list's first record is not its subject; a list or search is only "about" what she searched for. A read of
+  // part of a card (character.wardrobe.get, character.alternatives.get) lists outfits or chats, not the card, so
+  // only a read of a whole record (character.get, lorebook.getEntry or its aliases lorebook.entry.get and
+  // lorebook.entries.get) takes its name from the output.
+  const single =
+    typeof input?.action === "string" && /^[^.]+\.(?:get|getEntry|entry\.get|entries\.get)$/u.test(input.action);
   const named = single && tool.output?.match(/"(?:name|title)"\s*:\s*"((?:[^"\\]|\\.){1,80})"/u)?.[1];
   if (named) return named.replace(/\\(.)/gu, "$1");
   const asked = input?.query ?? input?.name ?? input?.search;
@@ -869,8 +949,10 @@ export function inferToolPresentation(tool: WorkspaceToolCall): ToolPresentation
   if (appDataAction && /app[ _-]?data/i.test(name)) {
     const actionTitles: Record<string, string> = {
       "chat.get": "Reading chat",
-      // UX-17: was the raw action, "Read chat diagnose".
+      // Was the raw action, "Read chat diagnose".
       "chat.diagnose": "Checking the last reply",
+      // #10220: was the raw action, "Reading chat effective".
+      "chat.effective": translate("mari.workCard.step.chatEffective"),
       "chat.messages": "Reading recent messages",
       "chat.updateMessage": "Fixing a reply",
       "character.get": "Reading character",
@@ -918,7 +1000,7 @@ export function inferToolPresentation(tool: WorkspaceToolCall): ToolPresentation
     input?.path ?? input?.pattern ?? input?.query ?? input?.url ?? input?.command ?? tool.detail,
     90,
   );
-  // Slice 72: her help docs are not "files" to the user.
+  // Her help docs are not "files" to the user.
   if (name === "docs search") return { eyebrow: "Help", title: "Searching help for", detail, tone: "search" };
   if (name === "docs read") return { eyebrow: "Help", title: "Reading help page", detail, tone: "file" };
   if (/grep|find|search/i.test(name)) {

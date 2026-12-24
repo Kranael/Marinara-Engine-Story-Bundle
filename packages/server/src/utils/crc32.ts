@@ -1,3 +1,5 @@
+import { nativeCrc32 } from "../platform/zlib.js";
+
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let index = 0; index < 256; index++) {
@@ -10,7 +12,9 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
+// The native CRC-32 takes and returns finished values, so convert from and back to the running state.
 export function updateCrc32State(state: number, chunk: Uint8Array): number {
+  if (nativeCrc32) return (nativeCrc32(chunk, (state ^ 0xffffffff) >>> 0) ^ 0xffffffff) >>> 0;
   let crc = state >>> 0;
   for (const byte of chunk) {
     crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);

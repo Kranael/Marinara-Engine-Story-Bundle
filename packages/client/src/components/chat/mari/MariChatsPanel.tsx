@@ -1,4 +1,4 @@
-import { Plus, Loader2, Check, Square, EllipsisVertical, Pencil, Trash2 } from "lucide-react";
+import { Plus, Check, Square, EllipsisVertical, Pencil, Trash2 } from "lucide-react";
 import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import { readMariThread } from "../../../lib/mari-arrival";
@@ -8,6 +8,7 @@ import { MariPanelSortMode } from "../../../stores/ui.store";
 import { ResultTypeIcon } from "../../command-center/ResultTypeIcon";
 import { MariSidePanelHeader, MariSideSearch, MariPanelSortSelect } from "../MariPanelControls";
 import { ProfessorMariChatSummary, isProfessorMariChatActive } from "./mari-chat-helpers";
+import { Spinner } from "../../ui/Spinner";
 
 /** The Chats side panel: her past conversations, with search, sort, rename, delete and bulk delete. */
 type MariChatsPanelProps = {
@@ -133,7 +134,7 @@ export function MariChatsPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
         {chatHistoryLoading ? (
           <div className="flex h-full items-center justify-center text-xs text-[var(--muted-foreground)]">
-            <Loader2 size="0.875rem" className="mr-2 animate-spin" />
+            <Spinner size="sm" className="mr-2" />
             {localizeUi("ui.chat.homeprofessormarichat.loadingChats")}
           </div>
         ) : (
@@ -189,11 +190,6 @@ export function MariChatsPanel({
                         </form>
                       ) : (
                         <>
-                          {chatHistorySelectionMode && (
-                            <span className="shrink-0 text-[var(--primary)]" aria-hidden="true">
-                              {selected ? <Check size="0.875rem" /> : <Square size="0.875rem" />}
-                            </span>
-                          )}
                           <button
                             type="button"
                             onClick={() =>
@@ -205,7 +201,13 @@ export function MariChatsPanel({
                             aria-pressed={chatHistorySelectionMode ? selected : undefined}
                             className="mari-row__toggle disabled:cursor-not-allowed disabled:opacity-60"
                           >
-                            {/* Q6 / R10: the slot says it is a Mari chat; the fact says what it is about. */}
+                            {/* #10396: inside the button, so a click on the checkbox selects the chat too. */}
+                            {chatHistorySelectionMode && (
+                              <span className="shrink-0 text-[var(--primary)]" aria-hidden="true">
+                                {selected ? <Check size="0.875rem" /> : <Square size="0.875rem" />}
+                              </span>
+                            )}
+                            {/* The slot says it is a Mari chat; the fact says what it is about. */}
                             <span className="mari-row__slot" aria-hidden="true">
                               <ResultTypeIcon type="mari-chat" glyph />
                             </span>
@@ -215,7 +217,7 @@ export function MariChatsPanel({
                               </span>
                               <span className="mari-row__fact">
                                 {[
-                                  // R7: what the thread is about ("Zylo's chat · 2 days ago · 4 messages").
+                                  // What the thread is about ("Zylo's chat · 2 days ago · 4 messages").
                                   thread.contextLabel || localizeUi("ui.chat.homeprofessormarichat.generalThread"),
                                   formatRelativeContact(item.lastMessageAt ?? item.updatedAt),
                                   localizeUi("ui.chat.homeprofessormarichat.messageCount", {
@@ -247,7 +249,7 @@ export function MariChatsPanel({
                               {menuOpen ? (
                                 <div
                                   ref={chatRowPopoverRef}
-                                  className="mari-omnibar-header-menu__popover"
+                                  className="mari-menu mari-omnibar-header-menu__popover"
                                   onKeyDown={onChatRowMenuKeyDown}
                                 >
                                   <button

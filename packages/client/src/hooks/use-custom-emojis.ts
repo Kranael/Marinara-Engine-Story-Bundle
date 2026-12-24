@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Hooks: Custom Emojis (global pool, managed in the emoji picker)
-// ──────────────────────────────────────────────
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api-client";
 
@@ -10,13 +8,14 @@ export interface CustomEmoji {
   filePath: string;
   width: number | null;
   height: number | null;
+  description?: string | null;
   createdAt: string;
   updatedAt: string;
   /** Served image URL (computed by the route). */
   url: string;
 }
 
-const customEmojiKeys = {
+export const customEmojiKeys = {
   all: ["custom-emojis"] as const,
 };
 

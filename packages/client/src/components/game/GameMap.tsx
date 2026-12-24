@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Game: Map Wrapper (switches between grid and node)
-// ──────────────────────────────────────────────
 import { useState, useCallback, useEffect, useRef, type FocusEvent, type PointerEvent, type RefObject } from "react";
 import { motion } from "framer-motion";
 import type { GameMap, GameActiveState, SpatialContextResponse } from "@marinara-engine/shared";
@@ -29,8 +26,10 @@ import { getChatToolbarButtonClass } from "../chat/ChatToolbarControls";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { FloatingWindow, PHONE_SHEET_CLASS } from "../ui/FloatingWindow";
 import { NEUTRAL_SURFACE_VARIABLES } from "../ui/neutral-surface-styles";
-import { useMatchMedia } from "../../hooks/use-match-media";
-import { PHONE_LAYOUT_QUERY, useFloatingWindowStore } from "../../stores/floating-window.store";
+import { PHONE_LAYOUT_QUERY, useMatchMedia } from "../../hooks/use-match-media";
+import { useFloatingWindowStore } from "../../stores/floating-window.store";
+import { getMapId } from "../../stores/game-mode.store";
+import { Select } from "../ui/Select";
 import type { WindowBounds, WindowLayout } from "../../lib/floating-window-layout";
 
 export const MOBILE_MAP_WINDOW_ID = "control:map";
@@ -323,6 +322,8 @@ function DayTimeIndicator({
     (event: FocusEvent<HTMLDivElement>) => {
       const nextTarget = event.relatedTarget;
       if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return;
+      // The time field's picker is portaled out of the editor; moving into it is not leaving the edit.
+      if (nextTarget instanceof Element && nextTarget.closest("[data-chat-floating-panel], [role='dialog']")) return;
       commit();
     },
     [commit],
@@ -363,30 +364,24 @@ function DayTimeIndicator({
           aria-label={localizeUi("ui.game.daytimeindicator.editGameDay")}
         />
         <span className={dividerClassName} aria-hidden="true" />
-        <select
-          value={editableTimeValue}
-          onChange={(event) => {
-            const next = event.target.value as EditableTimePhase;
-            if (next) onTimeChange?.(next);
-          }}
+        <span
+          className="contents"
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
-          className={cn(
-            "h-full rounded-r-lg border-0 bg-transparent px-1 text-[0.625rem] font-semibold capitalize text-[var(--marinara-chat-chrome-panel-title)] outline-none",
-            size === "mobile" ? "w-[5.4rem]" : "w-[4.8rem]",
-          )}
-          aria-label={localizeUi("ui.game.daytimeindicator.editGameTimeOfDay")}
         >
-          <option value="" disabled>
-            {localizeUi("ui.game.daytimeindicator.time")}
-          </option>
-          {EDITABLE_TIME_PHASES.map((phase) => (
-            <option key={phase} value={phase}>
-              {getTimePhaseLabel(phase)}
-            </option>
-          ))}
-        </select>
+          <Select
+            label={localizeUi("ui.game.daytimeindicator.editGameTimeOfDay")}
+            value={editableTimeValue || null}
+            placeholder={localizeUi("ui.game.daytimeindicator.time")}
+            onChange={(next) => onTimeChange?.(next as EditableTimePhase)}
+            className={cn(
+              "h-full rounded-r-lg border-0 bg-transparent px-1 text-[0.625rem] font-semibold capitalize text-[var(--marinara-chat-chrome-panel-title)] outline-none",
+              size === "mobile" ? "w-[5.4rem]" : "w-[4.8rem]",
+            )}
+            options={EDITABLE_TIME_PHASES.map((phase) => ({ value: phase, label: getTimePhaseLabel(phase) }))}
+          />
+        </span>
       </div>
     );
   }
@@ -419,21 +414,6 @@ function DayTimeIndicator({
       <TimeOfDayIndicator timeOfDay={timeOfDay} size={size} className={timeClassName} />
     </button>
   );
-}
-
-function slugifyMapId(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-}
-
-function getMapId(map: GameMap | null | undefined, fallbackIndex = 0): string | null {
-  if (!map) return null;
-  const explicit = map.id?.trim();
-  if (explicit) return explicit;
-  return slugifyMapId(map.name || "") || `map-${fallbackIndex + 1}`;
 }
 
 function buildMapOptions(map: GameMap | null, maps?: GameMap[]): GameMap[] {
@@ -670,7 +650,7 @@ export function GameMapPanel({
 
   if (!map && !hasWorldMap) {
     // Nothing to show and nothing worth making mid-fight: the box would only lie over the fight
-    // board's top-left squares (playtest 2026-10-24).
+    // board's top-left squares.
     if (inFight) return null;
     return (
       <div
@@ -787,22 +767,20 @@ export function GameMapPanel({
       {!collapsed && hasWorldMap && <GameMapViewTabs value={effectiveMapView} onChange={setMapViewMode} />}
       {!collapsed && effectiveMapView === "local" && mapOptions.length > 1 && (
         <div className="flex items-center gap-1">
-          <select
-            value={selectedMapId ?? ""}
-            onChange={(event) => onViewedMapChange?.(event.target.value)}
+          <Select
+            label={localizeUi("ui.game.gamemappanel.viewMap")}
+            value={selectedMapId ?? null}
+            onChange={(next) => onViewedMapChange?.(next)}
             className={cn(GAME_MAP_FIELD_CLASS, "min-w-0 flex-1 px-1.5 py-1 text-[0.625rem]")}
             title={localizeUi("ui.game.gamemappanel.viewMap")}
-          >
-            {mapOptions.map((option, index) => {
+            options={mapOptions.map((option, index) => {
               const id = getMapId(option, index) ?? `map-${index + 1}`;
-              return (
-                <option key={id} value={id}>
-                  {option.name || `Map ${index + 1}`}
-                  {id === activeMapId ? localizeUi("ui.game.gamemappanel.current") : ""}
-                </option>
-              );
+              return {
+                value: id,
+                label: `${option.name || `Map ${index + 1}`}${id === activeMapId ? localizeUi("ui.game.gamemappanel.current") : ""}`,
+              };
             })}
-          </select>
+          />
         </div>
       )}
       {!collapsed &&
@@ -870,7 +848,7 @@ export function GameMapPanel({
   );
 }
 
-// ── Mobile Map: separate movable button + shared sheet ──
+// Mobile Map: separate movable button + shared sheet
 
 interface MobileMapButtonProps {
   chatId: string;
@@ -1063,25 +1041,23 @@ export function MobileMapButton({
               </p>
             ) : null}
             {effectiveMapView === "local" && mapOptions.length > 1 && (
-              <select
-                value={selectedMapId ?? ""}
-                onChange={(event) => {
-                  onViewedMapChange?.(event.target.value);
+              <Select
+                label={localizeUi("ui.game.gamemappanel.viewMap")}
+                value={selectedMapId ?? null}
+                onChange={(next) => {
+                  onViewedMapChange?.(next);
                   setSelectedNode(null);
                 }}
                 className={cn(GAME_MAP_FIELD_CLASS, "mt-1 w-full px-1.5 py-1 text-[0.625rem]")}
                 title={localizeUi("ui.game.gamemappanel.viewMap")}
-              >
-                {mapOptions.map((option, index) => {
+                options={mapOptions.map((option, index) => {
                   const id = getMapId(option, index) ?? `map-${index + 1}`;
-                  return (
-                    <option key={id} value={id}>
-                      {option.name || `Map ${index + 1}`}
-                      {id === activeMapId ? localizeUi("ui.game.gamemappanel.current") : ""}
-                    </option>
-                  );
+                  return {
+                    value: id,
+                    label: `${option.name || `Map ${index + 1}`}${id === activeMapId ? localizeUi("ui.game.gamemappanel.current") : ""}`,
+                  };
                 })}
-              </select>
+              />
             )}
           </div>
           {hasWorldMap && (

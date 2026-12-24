@@ -1,10 +1,8 @@
-// ──────────────────────────────────────────────
-// Storage: Prompt Presets, Groups, Sections & Choices
-// ──────────────────────────────────────────────
 import { and, eq, desc, asc } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
 import { promptPresets, promptGroups, promptSections, choiceBlocks } from "../../db/schema/index.js";
 import { newId, now } from "../../utils/id-generator.js";
+import { estimateEnabledStaticPresetTokens } from "@marinara-engine/shared";
 import type {
   CreatePromptPresetInput,
   UpdatePromptPresetInput,
@@ -18,11 +16,14 @@ import type {
 import {
   DEFAULT_GENERATION_PARAMS,
   isStockMarinaraUniversalPreset,
+  parseGamePresetStorySettings,
   resolveScopedRegexMode,
+  serializeGamePresetStorySettings,
   withoutPresetTokenLimits,
 } from "@marinara-engine/shared";
 import { normalizeTimestampOverrides, type TimestampOverrides } from "../import/import-timestamps.js";
 import { createLibraryFoldersStorage } from "./library-folders.storage.js";
+import { parseJsonRecord } from "../../utils/large-json.js";
 
 function resolveTimestamps(overrides?: TimestampOverrides | null) {
   const normalized = normalizeTimestampOverrides(overrides);
@@ -31,19 +32,6 @@ function resolveTimestamps(overrides?: TimestampOverrides | null) {
     createdAt,
     updatedAt: normalized?.updatedAt ?? createdAt,
   };
-}
-
-function parseJsonRecord(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
-  }
-  return typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 }
 
 function parseGenerationParameters(raw: unknown): Record<string, unknown> {
@@ -65,12 +53,35 @@ function parseDefaultChoices(raw: unknown): Record<string, string | string[]> {
 
 export function createPromptsStorage(db: DB) {
   return {
-    // ═══════════════════════════════════════════
-    //  Presets
-    // ═══════════════════════════════════════════
+    // Presets
 
     async list() {
       return db.select().from(promptPresets).orderBy(desc(promptPresets.updatedAt));
+    },
+
+    /** The preset list with each preset's size: enabled static sections only, read in one query for all presets. */
+    async listWithTokenEstimates() {
+      const [presets, sections] = await Promise.all([
+        db.select().from(promptPresets).orderBy(desc(promptPresets.updatedAt)),
+        db
+          .select({
+            presetId: promptSections.presetId,
+            content: promptSections.content,
+            enabled: promptSections.enabled,
+            isMarker: promptSections.isMarker,
+          })
+          .from(promptSections),
+      ]);
+      const sectionsByPreset = new Map<string, Array<(typeof sections)[number]>>();
+      for (const section of sections) {
+        const list = sectionsByPreset.get(section.presetId) ?? [];
+        list.push(section);
+        sectionsByPreset.set(section.presetId, list);
+      }
+      return presets.map((preset) => ({
+        ...preset,
+        tokenEstimate: estimateEnabledStaticPresetTokens(sectionsByPreset.get(preset.id) ?? []),
+      }));
     },
 
     async getById(id: string) {
@@ -93,6 +104,7 @@ export function createPromptsStorage(db: DB) {
         imagePath: input.imagePath ?? null,
         conversationPrompt: input.conversationPrompt ?? "",
         gamePrompt: input.gamePrompt ?? "",
+        gameStorySettings: serializeGamePresetStorySettings(input.gameStorySettings),
         sectionOrder: JSON.stringify([]),
         groupOrder: JSON.stringify([]),
         variableGroups: JSON.stringify(input.variableGroups ?? []),
@@ -116,6 +128,8 @@ export function createPromptsStorage(db: DB) {
       if (data.imagePath !== undefined) updateFields.imagePath = data.imagePath;
       if (data.conversationPrompt !== undefined) updateFields.conversationPrompt = data.conversationPrompt;
       if (data.gamePrompt !== undefined) updateFields.gamePrompt = data.gamePrompt;
+      if (data.gameStorySettings !== undefined)
+        updateFields.gameStorySettings = serializeGamePresetStorySettings(data.gameStorySettings);
       if (data.sectionOrder !== undefined) updateFields.sectionOrder = JSON.stringify(data.sectionOrder);
       if (data.groupOrder !== undefined) updateFields.groupOrder = JSON.stringify(data.groupOrder);
       if (data.variableGroups !== undefined) updateFields.variableGroups = JSON.stringify(data.variableGroups);
@@ -174,6 +188,7 @@ export function createPromptsStorage(db: DB) {
         imagePath: preset.imagePath,
         conversationPrompt: preset.conversationPrompt,
         gamePrompt: preset.gamePrompt,
+        gameStorySettings: parseGamePresetStorySettings(preset.gameStorySettings),
         variableGroups: JSON.parse(preset.variableGroups as string),
         variableValues: JSON.parse(preset.variableValues as string),
         parameters: JSON.parse(preset.parameters as string),
@@ -257,9 +272,7 @@ export function createPromptsStorage(db: DB) {
       return this.getById(newPreset.id);
     },
 
-    // ═══════════════════════════════════════════
-    //  Groups
-    // ═══════════════════════════════════════════
+    // Groups
 
     async listGroups(presetId: string) {
       return db.select().from(promptGroups).where(eq(promptGroups.presetId, presetId)).orderBy(promptGroups.order);
@@ -339,9 +352,7 @@ export function createPromptsStorage(db: DB) {
       }
     },
 
-    // ═══════════════════════════════════════════
-    //  Sections
-    // ═══════════════════════════════════════════
+    // Sections
 
     async listSections(presetId: string) {
       return db
@@ -425,9 +436,7 @@ export function createPromptsStorage(db: DB) {
       }
     },
 
-    // ═══════════════════════════════════════════
-    //  Choice Blocks (Preset Variables)
-    // ═══════════════════════════════════════════
+    // Choice Blocks (Preset Variables)
 
     async listChoiceBlocksForPreset(presetId: string) {
       return db

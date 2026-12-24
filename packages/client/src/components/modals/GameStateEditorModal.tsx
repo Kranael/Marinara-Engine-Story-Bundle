@@ -1,9 +1,7 @@
-// ──────────────────────────────────────────────
 // Game State Editor — the State Editor opened on a roleplay chat's current
 // game state (what the tracker agents read back as <current_game_state>).
-// ──────────────────────────────────────────────
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, History, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, History, RefreshCw } from "lucide-react";
 import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -22,6 +20,8 @@ import type { StateEditorChange } from "../../lib/state-editor/state-editor.type
 import { chatKeys } from "../../hooks/use-chats";
 import { useChatStore } from "../../stores/chat.store";
 import { useGameStateStore } from "../../stores/game-state.store";
+import { Spinner } from "../ui/Spinner";
+import { agentKeys } from "../../hooks/use-agents";
 
 interface GameStateEditorModalProps {
   open: boolean;
@@ -233,7 +233,7 @@ export function GameStateEditorModal({ open, onClose, chatId, initialSectionId }
       });
       const saved = await api.get<GameState | null>(`/chats/${chatId}/game-state`);
       qc.setQueryData(queryKey, saved);
-      void qc.invalidateQueries({ queryKey: ["agent-suite", "game-state", chatId] });
+      void qc.invalidateQueries({ queryKey: agentKeys.suiteGameState(chatId) });
       if (useChatStore.getState().activeChatId === chatId) useGameStateStore.getState().setGameState(saved);
       toast.success(localizeUi("ui.stateEditor.gameState.saved"));
     },
@@ -252,7 +252,7 @@ export function GameStateEditorModal({ open, onClose, chatId, initialSectionId }
     >
       {gameStateQuery.isPending ? (
         <div className="flex flex-1 items-center justify-center gap-2 py-16 text-sm text-[var(--muted-foreground)]">
-          <Loader2 size="1rem" className="animate-spin" />
+          <Spinner size="md" />
           {localizeUi("ui.stateEditor.gameState.loading")}
         </div>
       ) : gameStateQuery.isError ? (

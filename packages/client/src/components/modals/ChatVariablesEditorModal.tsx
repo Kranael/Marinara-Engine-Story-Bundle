@@ -1,9 +1,7 @@
-// ──────────────────────────────────────────────
 // Chat Variables Editor — the State Editor opened on a chat's `{{name}}`
 // variables, for searching and bulk-editing them as one JSON map.
-// ──────────────────────────────────────────────
 import { useCallback, useMemo, useRef } from "react";
-import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -21,6 +19,8 @@ import {
 } from "../../lib/state-editor/chat-variables-editor-source";
 import type { StateEditorChange } from "../../lib/state-editor/state-editor.types";
 import { chatKeys } from "../../hooks/use-chats";
+import { Spinner } from "../ui/Spinner";
+import { formatNumber } from "../../lib/format";
 
 interface ChatVariablesEditorModalProps {
   open: boolean;
@@ -87,7 +87,7 @@ export function ChatVariablesEditorModal({ open, onClose, chatId }: ChatVariable
         case "tooLong":
           return localizeUi("ui.stateEditor.chatVariables.errors.tooLong", {
             name: issue.name,
-            max: MAX_CHAT_VARIABLE_VALUE_LENGTH.toLocaleString(),
+            max: formatNumber(MAX_CHAT_VARIABLE_VALUE_LENGTH),
           });
         case "tooMany":
           return localizeUi("ui.stateEditor.chatVariables.errors.tooMany", { max: MAX_CHAT_VARIABLES });
@@ -133,7 +133,7 @@ export function ChatVariablesEditorModal({ open, onClose, chatId }: ChatVariable
     >
       {variablesQuery.isPending ? (
         <div className="flex flex-1 items-center justify-center gap-2 py-16 text-sm text-[var(--muted-foreground)]">
-          <Loader2 size="1rem" className="animate-spin" />
+          <Spinner size="md" />
           {localizeUi("ui.stateEditor.chatVariables.loading")}
         </div>
       ) : variablesQuery.isError || !variables ? (

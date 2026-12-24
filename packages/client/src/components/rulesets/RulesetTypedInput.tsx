@@ -6,21 +6,20 @@ import {
   type RulesetField,
   type RulesetListColumn,
   type RulesetSheetBuild,
+  clamp,
 } from "@marinara-engine/shared";
 import { DraftNumberInput } from "../ui/DraftNumberInput";
 import { DraftTextarea } from "../ui/DraftTextarea";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { useRulesetText } from "../../lib/ruleset-text";
+import { Checkbox } from "../ui/Checkbox";
+import { Select } from "../ui/Select";
 
 export type Scalar = number | string | boolean;
 
 export const inputClass =
   "w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--input)] px-2 py-1 text-xs text-[var(--foreground)]";
 export const labelClass = "text-[0.6875rem] font-medium text-[var(--muted-foreground)]";
-
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
 
 /** How many of a text field's suggestions its holder picks (1.797), as the sheet reads now. */
 export function rulesetPickCount(
@@ -84,7 +83,7 @@ export function TypedInput({
       className: `${inputClass} text-center`,
     };
     // A cell nobody filled in, with no default, shows empty rather than its lowest allowed number
-    // (Ruleset 2026-10-25: an unrolled hit-point row read "1"), and stays empty until one is typed.
+    // (an unrolled hit-point row read "1"), and stays empty until one is typed.
     if (shown === undefined)
       return (
         <DraftNumberInput
@@ -103,8 +102,7 @@ export function TypedInput({
   }
   if (spec.type === "boolean") {
     return (
-      <input
-        type="checkbox"
+      <Checkbox
         checked={value === true}
         onChange={(event) => onChange(event.target.checked)}
         disabled={disabled}
@@ -122,21 +120,16 @@ export function TypedInput({
     // untouched until the user picks a value.
     const current = typeof value === "string" && spec.values.includes(value) ? value : (spec.default ?? spec.values[0]);
     return (
-      <select
+      <Select
         value={current}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(next) => onChange(next)}
         disabled={disabled}
         title={title}
-        aria-label={ariaLabel}
+        label={ariaLabel}
         aria-describedby={describedBy}
         className={inputClass}
-      >
-        {spec.values.map((option) => (
-          <option key={option} value={option}>
-            {rt(spec.valueLabels?.[option] ?? option)}
-          </option>
-        ))}
-      </select>
+        options={spec.values.map((option) => ({ value: option, label: rt(spec.valueLabels?.[option] ?? option) }))}
+      />
     );
   }
   if (spec.type === "longtext") {
@@ -174,7 +167,7 @@ export function TypedInput({
 
 /** A text field offering words to pick (1.796): a chip adds its word to what is written, and takes it
  *  out again. With a count to pick (1.797) it says how many, and offers no more once they are in
- *  (laptop class builds 2026-10-24: a ranger's favored enemies showed no count); typing is never
+ *  (a ranger's favored enemies showed no count); typing is never
  *  refused. */
 function SuggestedText({
   spec,

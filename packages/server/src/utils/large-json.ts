@@ -1,3 +1,5 @@
+import { isJsonRecord as isRecord, trimmedStringOrEmpty, trimmedStringOrNull } from "@marinara-engine/shared";
+
 // A native export streams its gallery into one JSON file (#7115), so the file can be larger than
 // the biggest string JavaScript can hold (about 512 MiB) even though every value inside it is small.
 
@@ -71,4 +73,39 @@ function parseRange(bytes: Buffer, start: number, end: number, maxPieceBytes: nu
     });
   }
   return result;
+}
+
+// The client and shared code use these too, so packages/shared holds them; server files keep importing them from here.
+export { isRecord, trimmedStringOrEmpty, trimmedStringOrNull };
+
+/** Reads a stored JSON object: an object passes through, JSON text is parsed, anything else becomes `{}`. */
+export function parseJsonRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "string") return isRecord(value) ? value : {};
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Reads a stored JSON array: an array passes through, JSON text is parsed, anything else becomes `[]`. */
+export function parseJsonArray(value: unknown): unknown[] {
+  if (typeof value !== "string") return Array.isArray(value) ? value : [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Parses JSON text; a value that is not a string passes through, and text that is not JSON becomes `null`. */
+export function parseJsonOrNull(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
 }

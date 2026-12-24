@@ -15,6 +15,8 @@ Save a chat to a file, share it as a readable story, or load a chat file from Ma
 
 A **JSONL** file leaves out a few addresses saved with the chat: the Discord mirror webhook, the DeepLX address, the DeepL key and the Intiface address. Importing never brings them in either. Enter them again in the imported chat's **Chat Settings** if you use them.
 
+A whole-chat **JSONL** file also keeps the chat's memory: the Memory Recall memories of any chat, and in a Roleplay chat its Advanced Memory scene summaries, recollections and settings. An imported chat keeps them on this install or another one. Its characters are matched by id first, then by name. The file has no search vectors, so your embedding source rebuilds them in the background after the import. Advanced Memory recalls its scenes from the first reply, and Memory Recall memories are recalled once their vectors are built. A range export leaves the memory out.
+
 ## Export a single chat
 
 1. Open the chat.
@@ -36,7 +38,7 @@ Marinara exports every message from the first to the last one you picked. Click 
 
 ## Export several chats at once
 
-1. In the left sidebar, click the tab for the mode you want: **CONVO**, **RP** or **GM**. Each tab exports only its own chats.
+1. In **Chats**, click the tab for the mode you want: **CONVO**, **RP** or **GM**. Each tab exports only its own chats.
 2. Click **Select chats** at the top of the list.
 3. Click each chat you want. A bar at the bottom shows the count, such as "3 selected".
 4. Click **Export** in the bar.
@@ -47,7 +49,7 @@ Your browser downloads a `.zip` file with one JSONL transcript per chat. Bulk ex
 
 This makes a new chat from a `.jsonl` file saved by Marinara or exported from SillyTavern.
 
-1. In the left sidebar, click the tab for the mode you want. The imported chat uses the mode of the tab you have open, not the mode in the file.
+1. In **Chats**, click the tab for the mode you want. The imported chat uses the mode of the tab you have open, not the mode in the file.
 2. Click the **Import** button next to the **+** button. Its label is **Import SillyTavern or Marinara chat JSONL**.
 3. Choose your `.jsonl` file.
 

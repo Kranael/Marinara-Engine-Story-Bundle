@@ -1,8 +1,11 @@
 import { z } from "zod";
+import { wardrobeSchema } from "./wardrobe.schema.js";
+import { normalizeWardrobeItems } from "../utils/wardrobe.js";
 import { cardFieldAlternativesSchema } from "./card-field-alternative.schema.js";
 import { storedRulesetSheetsSchema } from "./ruleset.schema.js";
 import { avatarCropSchema } from "./avatar-crop.schema.js";
 import { convoBehaviorInsertionStrategySchema } from "./character.schema.js";
+import { personaStatBarSchema, rpgStatsSchema } from "./persona-stats.schema.js";
 import { normalizeStatIcon, SUPPORTED_STAT_ICONS } from "../constants/stat-icons.js";
 import { normalizeAvatarCrop } from "../utils/avatar-crop.js";
 import type { ConvoBehaviorConfig } from "../types/character.js";
@@ -68,17 +71,6 @@ const trackerPortraitZoomSchema = finiteNumberSchema.transform(
   (value) => Math.round(Math.max(0.75, Math.min(2.35, value)) * 100) / 100,
 );
 
-function validateRpgValueRange(value: { value: number; max: number }, ctx: z.RefinementCtx): void {
-  if (value.max < 1) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["max"], message: "Maximum must be at least 1" });
-  }
-  if (value.value < 0) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["value"], message: "Value cannot be negative" });
-  } else if (value.value > value.max) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["value"], message: "Value cannot exceed maximum" });
-  }
-}
-
 /** Numeric tracker fields legacy clients sometimes serialized as strings. */
 const LEGACY_TRACKER_NUMERIC_FIELDS = [
   "nameColorOpacity",
@@ -107,11 +99,13 @@ function decodeLegacyJson(value: unknown, emptyValue?: unknown): unknown {
 /** The structured Persona fields historical clients serialized as JSON strings. */
 const LEGACY_PERSONA_FIELDS = [
   "cardFieldAlternatives",
+  "wardrobe",
   "avatarCrop",
   "trackerCardColors",
   "personaStats",
   "tags",
   "savedStatusOptions",
+  "nameAliases",
   "convoBehavior",
 ] as const;
 
@@ -173,8 +167,10 @@ function canonicalizeLegacyPersonaField(field: LegacyPersonaField, value: unknow
     case "personaStats":
       return decodeLegacyJson(value, null);
     case "cardFieldAlternatives":
+    case "wardrobe":
     case "tags":
     case "savedStatusOptions":
+    case "nameAliases":
       return decodeLegacyJson(value);
   }
 }
@@ -232,25 +228,6 @@ export const trackerCardColorConfigSchema = z
   .passthrough()
   .transform((value): TrackerCardColorConfig => value);
 
-const personaStatBarSchema = z
-  .object({ name: z.string(), value: finiteNumberSchema, max: finiteNumberSchema, color: z.string() })
-  .passthrough();
-const rpgStatPoolSchema = z
-  .object({ name: z.string(), value: finiteNumberSchema, max: finiteNumberSchema, color: z.string() })
-  .passthrough()
-  .superRefine(validateRpgValueRange);
-const rpgStatsSchema = z
-  .object({
-    enabled: z.boolean(),
-    attributes: z.array(z.object({ name: z.string(), value: finiteNumberSchema }).passthrough()),
-    hp: z
-      .object({ value: finiteNumberSchema, max: finiteNumberSchema })
-      .passthrough()
-      .superRefine(validateRpgValueRange),
-    pools: z.array(rpgStatPoolSchema).optional(),
-  })
-  .passthrough();
-
 const personaStatsSchema = z
   .object({
     enabled: z.boolean(),
@@ -272,6 +249,7 @@ const convoBehaviorSchema = z
 
 const personaFields = {
   cardFieldAlternatives: cardFieldAlternativesSchema.optional(),
+  wardrobe: z.preprocess((value) => ({ items: normalizeWardrobeItems(value) }), wardrobeSchema).optional(),
   name: personaNameSchema,
   comment: z.string().optional(),
   creator: z.string().optional(),
@@ -286,10 +264,13 @@ const personaFields = {
   scenario: z.string().optional(),
   backstory: z.string().optional(),
   appearance: z.string().optional(),
+  publicFace: z.string().optional(),
   /** Marinara Engine: use `imageAppearance` instead of `appearance` in image prompts. */
   imageAppearanceEnabled: z.boolean().optional(),
   /** Marinara Engine: appearance text used for image prompts when the override is enabled. */
   imageAppearance: z.string().optional(),
+  /** Marinara Engine: negative image tags used while the image tags checkmark is on. */
+  imageNegativeTags: z.string().optional(),
   avatarCrop: avatarCropSchema.nullable().optional(),
   nameColor: personaLocalPaintSchema.optional(),
   dialogueColor: personaLocalPaintSchema.optional(),
@@ -298,6 +279,7 @@ const personaFields = {
   personaStats: personaStatsSchema.nullable().optional(),
   tags: z.array(z.string()).optional(),
   savedStatusOptions: z.array(z.string()).optional(),
+  nameAliases: z.array(z.string()).optional(),
   convoDisplayName: z.string().optional(),
   aboutMe: z.string().optional(),
   convoBehavior: convoBehaviorSchema.nullable().optional(),

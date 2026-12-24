@@ -2,7 +2,7 @@ import type { Chat } from "@marinara-engine/shared";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { useOmnibarEntityRows } from "./use-omnibar-entity-rows";
-import { useUIStore } from "../../../stores/ui.store";
+import { useUIStore, type FloatPanelId } from "../../../stores/ui.store";
 import {
   getOmnibarActiveChatContextResultIds,
   resolveOmnibarScreen,
@@ -35,6 +35,8 @@ type OmnibarScreenContextInput = {
   openPersonaId: string | null;
   openPresetId: string | null;
   settingsPanelVisible: boolean;
+  /** The floating panel you are using: it sits in front of an open editor (#10004, #10021). */
+  panelInFront: FloatPanelId | null;
   settingsTab: ReturnType<typeof useUIStore.getState>["settingsTab"];
   settingsTargetControlId: string | null;
   ranking: CommandRankingState;
@@ -64,6 +66,7 @@ export function useOmnibarScreenContext({
   openPersonaId,
   openPresetId,
   settingsPanelVisible,
+  panelInFront,
   settingsTab,
   settingsTargetControlId,
   ranking,
@@ -74,6 +77,7 @@ export function useOmnibarScreenContext({
   const rightPanelOpen = useUIStore((state) => state.rightPanelOpen);
   const rightPanel = useUIStore((state) => state.rightPanel);
   const botBrowserOpen = useUIStore((state) => state.botBrowserOpen);
+  const botBrowserKind = useUIStore((state) => state.botBrowserKind);
   const gameAssetsBrowserOpen = useUIStore((state) => state.gameAssetsBrowserOpen);
   const characterLibraryOpen = useUIStore((state) => state.characterLibraryOpen);
   const cardLibraryKind = useUIStore((state) => state.cardLibraryKind);
@@ -123,6 +127,7 @@ export function useOmnibarScreenContext({
       connectionDetailId: openConnectionId,
       agentDetailId: openAgentId,
       settingsPanelVisible,
+      panelInFront: panelInFront !== null,
       gameAssetsBrowserOpen,
       botBrowserOpen,
       characterLibraryOpen,
@@ -136,19 +141,27 @@ export function useOmnibarScreenContext({
           ? `settings-section:${settingsTab}`
           : "settings"
       : null;
-    const surfaceResultIds = rightPanelOpen
-      ? [rightPanel === "connections" ? "integrations" : rightPanel === "settings" ? "settings" : rightPanel]
-      : botBrowserOpen
-        ? ["card-browser"]
-        : gameAssetsBrowserOpen
-          ? ["game-assets"]
-          : characterLibraryOpen
-            ? [cardLibraryKind === "personas" ? "persona-library" : "character-library"]
-            : agentCatalogOpen
-              ? ["agent-library", "packages"]
-              : activeChatId
-                ? ["chats", `chat:${activeChatId}`]
-                : ["home"];
+    // #10004: a floating panel you are using is on screen without the sidebar, so it wins like it does in
+    // resolveOmnibarScreen.
+    const surfaceResultIds = settingsPanelVisible
+      ? ["settings"]
+      : panelInFront
+        ? [panelInFront]
+        : rightPanelOpen
+          ? [rightPanel === "connections" ? "integrations" : rightPanel === "settings" ? "settings" : rightPanel]
+          : botBrowserOpen
+            ? [botBrowserKind === "lorebooks" ? "lorebook-browser" : "card-browser"]
+            : gameAssetsBrowserOpen
+              ? ["game-assets"]
+              : characterLibraryOpen
+                ? [
+                    `${cardLibraryKind === "characters" ? "character" : cardLibraryKind === "personas" ? "persona" : "lorebook"}-library`,
+                  ]
+                : agentCatalogOpen
+                  ? ["agent-library", "packages"]
+                  : activeChatId
+                    ? ["chats", `chat:${activeChatId}`]
+                    : ["home"];
     const setupResultIds = commands
       .filter(
         (command) =>
@@ -178,6 +191,7 @@ export function useOmnibarScreenContext({
     activeChatId,
     agentCatalogOpen,
     agents.data,
+    botBrowserKind,
     botBrowserOpen,
     cardLibraryKind,
     characterLibraryOpen,
@@ -198,6 +212,7 @@ export function useOmnibarScreenContext({
     settingsTab,
     settingsTargetControlId,
     settingsPanelVisible,
+    panelInFront,
     t,
   ]);
   return omnibarContext;

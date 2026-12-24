@@ -2,9 +2,14 @@
 // Covers the tool-call round trip through WorkspaceCommands, the Permissions Mode floors, abort, the classic
 // default and fallback, the closed tool set, replay metadata, the per-turn review and the real prompt builder.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  getMessageWorkspaceTrace,
+  timelineItemsFromTrace,
+} from "../../../packages/client/src/components/chat/mari/mari-tool-presentation.js";
 import {
   parseTextualToolCalls,
   stripTextualToolCalls,
@@ -45,6 +50,7 @@ try {
     MAX_REPEATED_COMMAND_FAILURES,
     workspaceTextClaimsHeldChange,
     draftVisibleText,
+    capRunImages,
   } = await import("../../../packages/server/src/services/professor-mari/workspace-agent.service.js");
   const { assertClosedToolSet, describeCutReply, outputLimitRepairPrompt, MAX_OUTPUT_LIMIT_REPAIRS } =
     await import("../../../packages/server/src/services/professor-mari/pi-runtime.js");
@@ -172,6 +178,16 @@ try {
     return row
       ? { content: String(row.content), extra: JSON.parse(String(row.extra ?? "{}")) as Record<string, unknown> }
       : null;
+  };
+  const replayedAssistantText = async (chatId: string) => {
+    const row = (await chats.listMessages(chatId)).findLast((message) => message.role === "assistant");
+    assert.ok(row);
+    const message = { ...row, role: "assistant" as const, extra: JSON.parse(String(row.extra)) };
+    const trace = getMessageWorkspaceTrace(message);
+    assert.ok(trace);
+    return timelineItemsFromTrace(trace, message)
+      .filter((item) => item.type === "text")
+      .map((item) => item.content);
   };
   const statusTexts = (events: Array<{ type: string; data?: unknown }>) =>
     events
@@ -341,7 +357,7 @@ try {
       statusTexts(events).some((text) => /Tool round limit reached/u.test(text)),
       atLimit,
     );
-    assert.ok(!statusTexts(events).some((text) => /unsupported completion claim/u.test(text)));
+    assert.ok(!statusTexts(events).some((text) => /withheld the completion claim/u.test(text)));
   }
 
   // #7879 investigation proof: real Pi tool execution against the real store,
@@ -427,7 +443,7 @@ try {
     );
     assert.deepEqual((await lorebooks.getEntry(duke.id))?.keys, keys);
     // A read that still shows Duke cannot prove the model's claim that it deleted him. The run tried no change, so the
-    // words stay, with no hidden repair, and the reply carries the notice flag (#8711).
+    // self-attributed deletion must be withheld without a hidden repair. Keep the audit flag.
     const falseDeletion = await start(
       "unsupported deletion claim",
       [
@@ -451,7 +467,7 @@ try {
     await falseDeletion.done;
     assert.equal(requests.length, 2, "no repair request");
     const deletionReply = await lastAssistant(created.chat.id);
-    assert.equal(deletionReply?.content, "I deleted Duke Gunterlie.");
+    assert.equal(deletionReply?.content, "I can’t verify that I made that change.");
     assert.equal(deletionReply?.extra.mariNothingChanged, true);
     assert.ok(await lorebooks.getEntry(duke.id), "a read-only run never deleted the entry");
     const deleted = await start(
@@ -654,7 +670,7 @@ try {
     const savedAgain = await lastAssistant(held.chat.id);
     assert.equal(savedAgain?.extra.mariDeferredMutations, true);
     assert.match(JSON.stringify(savedAgain?.extra.mariHeldChanges), /armed-b\.txt/u);
-    // An armed run that only CLAIMS it is done, with no call, tried no change: its words stay and the reply carries the
+    // An armed run that only CLAIMS it is done, with no call, tried no change. Withhold the unsupported claim and keep the
     // notice flag (#8711).
     const claim = await start(
       "pi armed claim",
@@ -667,7 +683,7 @@ try {
     armed = false;
     assert.equal(requests.length, 1);
     const armedReply = await lastAssistant(held.chat.id);
-    assert.equal(armedReply?.content, "I have updated armed2.txt for you.");
+    assert.equal(armedReply?.content, "I can’t verify that I made that change.");
     assert.equal(armedReply?.extra.mariNothingChanged, true);
   }
 
@@ -730,7 +746,7 @@ try {
     await readOnly.done;
     assert.equal(requests.length, 2, "no repair request");
     const readOnlyReply = await lastAssistant(readOnly.chat.id);
-    assert.equal(readOnlyReply?.content, "Held for your review — the change card is ready.");
+    assert.equal(readOnlyReply?.content, "I can’t verify that I made that change.");
     assert.equal(readOnlyReply?.extra.mariNothingChanged, true);
   }
 
@@ -756,14 +772,74 @@ try {
     assert.equal((await service.status(null, null)).active, false);
   }
 
-  // (g) #8711: a closing answer of a run that tried no change keeps her words exactly, with no hidden repair. When a
-  // claim check flags them, the reply carries the nothingChanged flag the client shows as its localized note, which is
-  // never her text or her history. Narration beside a command, and a run that tried a change (a shell command, a failed
+  // (d2) #10138: Termux reports "android", where no shell sandbox exists. A shell step refuses before it walks the
+  // workspace, so Stop ends the run at once. The closed gate stands in for a walk that takes minutes on a phone.
+  {
+    mode = "auto";
+    const fsPromises = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const originalReaddir = fsPromises.readdir;
+    const workspacePaths = [workspaceDir, realpathSync(workspaceDir)];
+    let scanned = false;
+    let walkStarted!: () => void;
+    const walking = new Promise<void>((resolve) => (walkStarted = resolve));
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    fsPromises.readdir = (async (...args: Parameters<typeof originalReaddir>) => {
+      if (workspacePaths.some((root) => String(args[0]).startsWith(root))) {
+        scanned = true;
+        walkStarted();
+        await gate;
+      }
+      return originalReaddir(...args);
+    }) as typeof originalReaddir;
+    syncBuiltinESMExports();
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "android" });
+    let asked!: () => void;
+    const askedAgain = new Promise<void>((resolve) => (asked = resolve));
+    const shell = { id: "stop-shell", name: "bash", args: { command: "ls packages/server/data/storage | head -40" } };
+    const { events, done } = await start("pi stop during shell", [
+      reply("", [shell]),
+      (options) => {
+        asked();
+        return new Promise<ChatCompletionResult>((_resolve, reject) => {
+          options.signal?.addEventListener("abort", () => reject(new Error("Request aborted")), { once: true });
+        });
+      },
+      reply("This reply must never be requested."),
+    ]);
+    try {
+      await Promise.race([walking, askedAgain]);
+      await service.abort();
+      const ended = await Promise.race([
+        done.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(resolve, 5_000, false)),
+      ]);
+      assert.equal(ended, true, "Stop ends the run while the shell step is live");
+      assert.equal(scanned, false, "a shell step with no sandbox never walks the workspace");
+      assert.ok(events.some((event) => event.type === "tool_start"));
+      assert.equal(requests.length, 2, "no request after Stop");
+      assert.match(
+        toolMessages(requests[1]!.messages).at(-1)?.content ?? "",
+        /no supported OS sandbox is available on android\. Use Professor Mari's structured read/u,
+      );
+      const status = await service.status(null, null);
+      assert.equal(status.active, false);
+      assert.notEqual(status.latestRun?.outcome, "running");
+    } finally {
+      openGate();
+      fsPromises.readdir = originalReaddir;
+      syncBuiltinESMExports();
+      Object.defineProperty(process, "platform", platform);
+      await done;
+    }
+  }
+
+  // (g) #8711: a flagged closing answer keeps drafts and explanations. Direct false success reports
+  // are corrected without a second model call. The nothingChanged flag remains diagnostic metadata.
+  // Narration beside a command, and a run that tried a change (a shell command, a failed
   // or a held change), are repaired as before. Both runtimes.
   {
-    const enLocale = new URL("../../../packages/client/src/localization/locales/en.json", import.meta.url);
-    const notice = (JSON.parse(readFileSync(enLocale, "utf8")) as Record<string, string>)["mari.reply.nothingChanged"];
-    assert.ok(notice, "the client has the note's English line");
     const draftList = [
       "Here are 12 short item descriptions you can paste into another screen:",
       ...Array.from({ length: 11 }, (_, index) =>
@@ -776,16 +852,17 @@ try {
     // The issue's step 5: asked whether her reply format could confuse the review system, she explains the flow.
     const step5 =
       "Possibly. If a reply that made no change says a change is held for your review, or that a change card is ready, the check replaces it. In Manual mode, every edit is held for your approval until you press Accept.";
-    const closing: Array<[text: string, flagged: boolean]> = [
+    const correction = "I can’t verify that I made that change.";
+    const closing: Array<[text: string, flagged: boolean, expected?: string]> = [
       [draftList, true],
       ['A reply like "The entry is created and the card was updated." reads as a finished change.', false],
       ["```text\nstatus: it is saved\nThe change is held for your review.\n```\nThat block is only an example.", false],
       ["> Your changes are saved.\n\nThat line is a quote.", false],
       ["In Accept edits mode, each change is applied right away and a change card is added under my reply.", true],
       [step5, true],
-      ["Done! Your greeting has been updated.", true],
-      ["Yes, it's saved.", true],
-      ["Sure, I've staged the rename for your review.", true],
+      ["Done! Your greeting has been updated.", true, correction],
+      ["Yes, it's saved.", true, correction],
+      ["Sure, I've staged the rename for your review.", true, correction],
     ];
     const answer = (runtime: "pi" | "classic", text: string, calls: Call[] = []) =>
       runtime === "pi"
@@ -805,7 +882,7 @@ try {
     const historyService = makeService(false);
     for (const runtime of ["pi", "classic"] as const) {
       mode = "auto";
-      for (const [text, flagged] of closing) {
+      for (const [text, flagged, expected = text] of closing) {
         const label = `${runtime}: ${text.slice(0, 40)}`;
         const run = await start(
           `closing ${label}`,
@@ -815,11 +892,22 @@ try {
         await run.done;
         assert.equal(requests.length, 1, `${label}: no hidden repair`);
         const saved = await lastAssistant(run.chat.id);
-        assert.equal(saved?.content, text, `${label}: her words, exactly`);
+        assert.equal(saved?.content, expected, label);
         assert.equal(saved?.extra.mariNothingChanged, flagged || undefined, label);
         assert.equal(flagEvents(run.events), flagged ? 1 : 0, `${label}: the stream carries the flag too`);
       }
       // The next run reads her words as she wrote them, with no notice in them.
+      const draft = "Farewell, traveller.\n\n> Keep this letter.\n\n~~~text\nI saved the best for last.\n~~~";
+      const mixed = await start(
+        "draft and unsupported claim",
+        [answer(runtime, draft + "\n\nI saved it to the file.")],
+        runtime,
+      );
+      await mixed.done;
+      const savedDraft = await lastAssistant(mixed.chat.id);
+      assert.equal(savedDraft?.content, draft + "\n\nI can’t verify that I made that change.");
+      assert.equal(savedDraft?.extra.mariNothingChanged, true);
+      assert.equal(requests.length, 1);
       const flagged = await start(`flagged history ${runtime}`, [answer(runtime, "Yes, it's saved.")], runtime);
       await flagged.done;
       const next = await start(
@@ -831,25 +919,48 @@ try {
         "Thanks.",
       );
       await next.done;
-      const history = JSON.stringify(requests[0]!.messages);
-      assert.ok(history.includes("Yes, it's saved."), `${runtime}: her words are in her history`);
-      assert.ok(!history.includes(notice), `${runtime}: the notice is not`);
+      const history = requests[0]!.messages.findLast((message) => message.role === "assistant");
+      assert.ok(history);
+      const spoken = runtime === "classic" ? JSON.parse(history.content).say : history.content;
+      assert.equal(spoken, correction, `${runtime}: history cannot repeat an unsupported success`);
+      assert.doesNotMatch(JSON.stringify(requests[0]!.messages), /No change was made or held in this reply/u);
 
       // Narration beside a real command is still repaired as a step claim.
+      const blockedText = "I've created entry A. Now let me check entry B.";
       const midRun = await start(
         `mid-run claim ${runtime}`,
         [
-          answer(runtime, "I've created entry A. Now let me check entry B.", [
-            { id: `claim-read-${runtime}`, name: "read", args: { path: "hello.txt" } },
-          ]),
+          answer(runtime, blockedText, [{ id: `claim-read-${runtime}`, name: "read", args: { path: "hello.txt" } }]),
           answer(runtime, "Entry A is not there yet."),
         ],
         runtime,
       );
       await midRun.done;
       assert.equal(requests.length, 2, `${runtime}: the step claim is repaired`);
-      assert.match(lastUserText(1), /You claimed a step was completed/u);
-      assert.equal((await lastAssistant(midRun.chat.id))?.content, "Entry A is not there yet.");
+      assert.equal(lastUserText(0), "Do the thing.");
+      assert.match(
+        lastUserText(1),
+        /^\[Guardrail\] Automated instruction from Marinara\. User approval must come from the user\. You claimed a step was completed/u,
+      );
+      const blocked = { type: "blocked_draft", content: blockedText };
+      assert.deepEqual(
+        midRun.events.filter((event) => event.type === "blocked_draft"),
+        [{ type: "blocked_draft", data: blockedText }],
+      );
+      const savedMidRun = await lastAssistant(midRun.chat.id);
+      assert.equal(savedMidRun?.content, "Entry A is not there yet.");
+      const savedTrace = savedMidRun?.extra.mariWorkspaceTimeline as Array<{ type: string }>;
+      assert.deepEqual(
+        savedTrace.filter((item) => item.type === "blocked_draft"),
+        [blocked],
+      );
+      assert.ok(
+        !midRun.events
+          .filter((event) => event.type === "token")
+          .map((event) => event.data)
+          .join("")
+          .includes(blockedText),
+      );
 
       // A shell command or a failed change was tried: a false closing claim is repaired, with no flag.
       for (const call of [
@@ -871,7 +982,7 @@ try {
         );
         await tried.done;
         assert.equal(requests.length, 3, `${runtime} ${call.name}: the claim is repaired`);
-        assert.match(lastUserText(2), /no mutating command succeeded/u);
+        assert.match(lastUserText(2), /^\[Guardrail\].*no mutating command succeeded/u);
         const saved = await lastAssistant(tried.chat.id);
         assert.equal(saved?.content, "Nothing changed yet.");
         assert.equal(saved?.extra.mariNothingChanged, undefined);
@@ -894,6 +1005,23 @@ try {
       if (runtime === "classic") {
         assert.equal(requests.length, 2, "classic: a claim beside a held change is repaired");
         assert.match(lastUserText(1), /no mutating command succeeded/u);
+        const draftOnly = await start(
+          "classic blocked draft with no final answer",
+          [
+            answer(runtime, "Done! I updated the file.", [heldWrite]),
+            reply(JSON.stringify({ say: "", stop: true, suggestions: [{ label: "Continue", prompt: "Continue" }] })),
+          ],
+          runtime,
+        );
+        await draftOnly.done;
+        const savedDraftOnly = await lastAssistant(draftOnly.chat.id);
+        assert.match(savedDraftOnly?.content ?? "", /blocked draft is saved/u);
+        assert.doesNotMatch(savedDraftOnly?.content ?? "", /finished workspace steps/u);
+        const draftTrace = savedDraftOnly?.extra.mariWorkspaceTimeline as Array<{ type: string; content?: string }>;
+        assert.ok(
+          draftTrace.some((item) => item.type === "blocked_draft" && item.content === "Done! I updated the file."),
+        );
+        assert.ok(!draftTrace.some((item) => item.type === "tool"));
       } else {
         assert.equal(requests.length, 1);
         assert.match((await lastAssistant(held.chat.id))?.content ?? "", /^I have changes ready\./u);
@@ -938,6 +1066,26 @@ try {
     await done;
     assert.equal(requests.length, MAX_REPEATED_COMMAND_FAILURES, "the third identical failure stops the run");
     assert.ok(statusTexts(events).some((text) => /same no_such_tool error/u.test(text)));
+  }
+
+  // A long terminal error is compacted in the trace but stays complete in the saved answer.
+  {
+    mode = "auto";
+    const path = `${"x".repeat(220)}.txt`;
+    const failedReads = Array.from({ length: MAX_REPEATED_COMMAND_FAILURES }, (_, index) =>
+      reply("I tried to read the file.", [{ id: `long-read-${index}`, name: "read", args: { path } }]),
+    );
+    const { chat, done } = await start("pi repeated failure with a long filename", failedReads);
+    await done;
+    const saved = await lastAssistant(chat.id);
+    assert.ok(saved);
+    const note = saved.content.split("\n\n").at(-1) ?? "";
+    assert.match(note, /same read error/u);
+    assert.ok(note.includes(path));
+    assert.ok(note.length > 320);
+    const replay = await replayedAssistantText(chat.id);
+    assert.equal(replay.at(-1), saved.content);
+    assert.equal(replay.filter((text) => text.includes("same read error")).length, 1);
   }
 
   // Ask-latch: a question in a turn whose only call pi rejects still binds the run, so a silent write next round is refused.
@@ -995,6 +1143,30 @@ try {
     assert.equal(existsSync(join(workspaceDir, "cap.txt")), false);
     assert.match((await lastAssistant(chat.id))?.content ?? "", /^Here is what I found\./u);
     assert.ok(statusTexts(events).some((text) => /Tool round limit reached/u.test(text)));
+  }
+
+  // A wordless summary can end the run with both a stopped-call note and a continuation instruction.
+  for (const laterTool of [false, true]) {
+    mode = "auto";
+    maxToolRounds = laterTool ? 2 : 1;
+    const narration = "I checked the first record.";
+    const { chat, done } = await start(`pi cap with two terminal notes ${laterTool}`, [
+      reply(narration, [{ id: "cap-notes-read", name: "read", args: { path: "hello.txt" } }]),
+      ...(laterTool ? [reply("", [{ id: "cap-notes-later", name: "read", args: { path: "hello.txt" } }])] : []),
+      reply("", [{ id: "cap-notes-extra", name: "read", args: { path: "hello.txt" } }]),
+    ]);
+    await done;
+    maxToolRounds = undefined;
+    const saved = await lastAssistant(chat.id);
+    assert.ok(saved);
+    const [answer, stoppedCall, continuation] = saved.content.split("\n\n");
+    assert.equal(answer, narration);
+    assert.match(stoppedCall ?? "", /tried to call more tools/u);
+    assert.match(continuation ?? "", /Tool round limit reached/u);
+    assert.deepEqual(
+      await replayedAssistantText(chat.id),
+      laterTool ? [narration, `${stoppedCall}\n\n${continuation}`] : [saved.content],
+    );
   }
 
   // A final answer with chips is one model request, and the stored answer is the first text.
@@ -1315,7 +1487,7 @@ try {
     assert.equal(status.runtimeActive, "pi");
   }
 
-  // An answer that ends on a question with no chips gets one chips-only round; its words and other calls are dropped.
+  // A question by itself must not trigger a second provider call.
   {
     mode = "auto";
     const { events, chat, done } = await start("chip round", [
@@ -1326,9 +1498,9 @@ try {
       ]),
     ]);
     await done;
-    assert.equal(requests.length, 2, "one chips-only round");
-    assert.ok(events.some((event) => event.type === "suggestions"));
-    assert.equal(existsSync(join(workspaceDir, "chip-round.txt")), false, "no work runs in the chips-only round");
+    assert.equal(requests.length, 1);
+    assert.ok(!events.some((event) => event.type === "suggestions"));
+    assert.equal(existsSync(join(workspaceDir, "chip-round.txt")), false);
     assert.equal((await lastAssistant(chat.id))?.content, "Do you want a short version or a long one?");
   }
 
@@ -1525,7 +1697,7 @@ try {
     await cut.done;
     assert.equal(requests.length, 3, "two recoveries, then the finished answer");
     assert.equal(existsSync(join(workspaceDir, "cut.txt")), false, "a cut-off call never runs");
-    assert.match(lastPrompt(1), /^\[Engine note, not from the user\]/u);
+    assert.match(lastPrompt(1), /^\[Guardrail\]/u);
     assert.match(lastPrompt(1), /`app_data` with action `character\.onboarding\.update`/u);
     assert.match(lastPrompt(1), /about 8192 tokens/u, "the connection's output limit is quoted");
     assert.match(lastPrompt(2), /cut off again/u);
@@ -1533,6 +1705,7 @@ try {
     assert.ok(!statusTexts(cut.events).some((text) => /kept hitting/u.test(text)));
     assert.ok(!JSON.stringify(cut.events).includes("Continue the task."), "a recovery offers no continue chip");
     assert.equal((await lastAssistant(cut.chat.id))?.content, "Done, in two smaller steps.");
+    assert.deepEqual(await replayedAssistantText(cut.chat.id), ["Done, in two smaller steps."]);
 
     const cutAlways = await start("pi cut always", [cutWrite, cutWrite, cutWrite, reply("never")]);
     await cutAlways.done;
@@ -1543,6 +1716,20 @@ try {
       "a cut-off change offers a continue chip",
     );
     assert.equal(existsSync(join(workspaceDir, "cut.txt")), false);
+
+    const partial = "I found the first record and";
+    const partialTurn = { ...reply(partial), finishReason: "length" };
+    const partialRun = await start("pi cut with partial text", [partialTurn, partialTurn, partialTurn]);
+    await partialRun.done;
+    const saved = await lastAssistant(partialRun.chat.id);
+    assert.ok(saved);
+    assert.match(saved.content, /^I found the first record and\n\n/u);
+    assert.match(saved.content, /Raise Max Output Tokens/u);
+    assert.deepEqual(
+      await replayedAssistantText(partialRun.chat.id),
+      [saved.content],
+      "replay keeps the partial answer and the terminal instructions together without repeating either",
+    );
 
     const thinking = await start("pi cut thinking", [
       { content: "", toolCalls: [], finishReason: "length" },
@@ -1580,7 +1767,7 @@ try {
     assert.match(lastPrompt(2), /was a dry run/u, "control: the uncut claim draws the dry-run repair");
     const dryCut = await start("pi dry-run cut claim", dryRunThenClaim("length"));
     await dryCut.done;
-    assert.match(lastPrompt(2), /^\[Engine note, not from the user\]/u);
+    assert.match(lastPrompt(2), /^\[Guardrail\]/u);
     assert.doesNotMatch(lastPrompt(2), /dry run/u, "a cut claim is not sent the dry-run repair");
 
     // A failed stream is not a limit cut: its words still face the claim audit, and it keeps the old stop. The change
@@ -1794,24 +1981,33 @@ try {
     const system = requests[0]!.messages.find((message) => message.role === "system")?.content ?? "";
     assert.match(system, /<workspace_tools>/u);
     assert.match(system, /There is no JSON frame/u);
-    assert.match(system, /write “The opening is ready.” and call suggestions/u);
+    assert.match(system, /call suggestions alongside the final answer/u);
     assert.doesNotMatch(system, /<suggestions>|<tool_call>/u);
-    assert.match(system, /a turn with no tool call ends the run/u);
+    assert.match(system, /A turn without a call ends the run/u);
     assert.match(system, /peek-prompt/u);
-    assert.match(system, /named subject/u);
+    assert.match(system, /named a subject/u);
     assert.doesNotMatch(system, /workspace_command_protocol/u);
-    // #8375: the per-turn lines (currentTime, this turn's message id) come after every stable block, so a new chat
-    // or a new turn re-sends only them uncached.
-    const contextAt = system.indexOf("<workspace_context>");
-    assert.ok(contextAt > system.indexOf("</workspace_tools>"), "workspace_context follows the tool rules");
-    assert.ok(
-      contextAt > system.indexOf("</professor_mari_custom_skills>"),
-      "workspace_context follows the skill index",
+    // #8375: the per-turn lines (currentTime, this turn's decisions) are not in the system prompt: they go into the
+    // history at the context depth (default 2: above her last reply and this run's message), so the system prompt and
+    // the history before them stay a cached start from turn to turn, and the user's task still comes last.
+    assert.doesNotMatch(system, /<workspace_context>/u, "the system prompt is the same every turn");
+    const order = requests[0]!.messages.map((message) =>
+      message.role === "system"
+        ? message.content.startsWith("<workspace_context>")
+          ? "CONTEXT"
+          : "system"
+        : message.content,
     );
+    const contextAt = order.indexOf("CONTEXT");
+    assert.deepEqual(order.slice(contextAt - 1, contextAt + 3), [
+      "Earlier question",
+      "CONTEXT",
+      "Earlier answer",
+      "Do the thing.",
+    ]);
     assert.match(
-      system.slice(contextAt),
-      /<\/workspace_context>(?:\n\n<cwd>\n[^\n]*\n<\/cwd>)?$/u,
-      "only pi's own <cwd> line comes after workspace_context",
+      requests[0]!.messages[contextAt]!.content,
+      /^<workspace_context>\nworkspaceRoot: [\s\S]*currentTime: /u,
     );
     const history = requests[0]!.messages.filter((message) => message.role !== "system");
     assert.deepEqual(
@@ -1834,13 +2030,15 @@ try {
     extraInjection = null;
     provider = "custom";
     const textualSystem = requests[0]!.messages.find((message) => message.role === "system")?.content ?? "";
-    assert.match(
-      textualSystem,
-      /<\/text_tool_calls>\n\n<workspace_context>\nworkspaceRoot: /u,
-      "text_tool_calls sits right before the real workspace_context",
-    );
-    assert.ok(textualSystem.includes(quoted), "the quoted tag in the injection is left whole");
+    assert.match(textualSystem, /<\/text_tool_calls>/u, "the text tool block is part of the cached system prompt");
+    assert.doesNotMatch(textualSystem, /<workspace_context>/u);
     assert.equal(textualSystem.split("<text_tool_calls>").length, 2, "one text tool block");
+    const lateSystem = requests[0]!.messages
+      .slice(1)
+      .filter((message) => message.role === "system")
+      .map((message) => message.content);
+    assert.ok(lateSystem.includes(quoted), "the injection, quoted tag and all, goes with this turn's context");
+    assert.ok(lateSystem.some((content) => content.startsWith("<workspace_context>\nworkspaceRoot: ")));
   }
 
   // `ask` ends the turn and saves its card, on both runtimes.
@@ -2073,6 +2271,180 @@ try {
     assert.equal(requests.length, 2, "an invalid ask gets another round");
     assert.match(toolMessages(requests[1]!.messages)[0]?.content ?? "", /No valid questions/u);
     assert.equal((await lastAssistant(invalid.chat.id))?.extra.mariQuestions, undefined);
+  }
+
+  // #9342: a run carries at most 8 looked-at pictures; the oldest looks lose theirs first and keep their text, and
+  // the user's own attachments never count or get trimmed.
+  {
+    const run: ChatMessage[] = [
+      { role: "user", content: "mine", images: ["u1", "u2", "u3"] },
+      { role: "user", content: "a", images: ["a1", "a2", "a3", "a4"], fromImageLook: true },
+      { role: "assistant", content: "x" },
+      { role: "user", content: "b", images: ["b1", "b2", "b3"], fromImageLook: true },
+      { role: "user", content: "c", images: ["c1", "c2"], fromImageLook: true },
+    ];
+    capRunImages(run);
+    assert.deepEqual(
+      run.map((message) => message.images ?? null),
+      [["u1", "u2", "u3"], ["a2", "a3", "a4"], null, ["b1", "b2", "b3"], ["c1", "c2"]],
+    );
+    capRunImages(run, 2);
+    assert.deepEqual(
+      run.map((message) => message.images ?? null),
+      [["u1", "u2", "u3"], null, null, null, ["c1", "c2"]],
+    );
+    assert.equal(run[1]!.content, "a", "the look's text stays");
+  }
+  // #9342: `mari images look` pictures reach her next request in every runtime, stay for the rest of the run, and
+  // never reach the saved chat (the next turn starts with text only).
+  {
+    const { getSharp } = await import("../../../packages/server/src/services/image/sharp-runtime.js");
+    const sharp = await getSharp();
+    writeFileSync(
+      join(workspaceDir, "pic.png"),
+      await sharp({ create: { width: 40, height: 20, channels: 3, background: "#3366aa" } })
+        .png()
+        .toBuffer(),
+    );
+    mode = "auto";
+    const lookCall = { id: "look-1", name: "bash", args: { command: "mari images look pic.png" } };
+    const readCall = { id: "read-1", name: "read", args: { path: "hello.txt" } };
+    const pictures = (message: ChatMessage | undefined) => message?.images ?? [];
+    const withPictures = (messages: ChatMessage[]) => messages.filter((message) => pictures(message).length > 0);
+
+    // pi, native tools: the picture follows the tool results on a user message, never between two tool messages.
+    provider = "custom";
+    const native = await start("look native", [
+      reply("", [lookCall, readCall]),
+      reply("", [{ ...readCall, id: "read-2" }]),
+      reply("A blue rectangle."),
+    ]);
+    await native.done;
+    assert.equal(requests.length, 3);
+    const nativeSecond = requests[1]!.messages;
+    const pictureAt = nativeSecond.findIndex((message) => pictures(message).length > 0);
+    assert.ok(pictureAt > 0, JSON.stringify(nativeSecond.map((message) => message.role)));
+    assert.deepEqual(
+      nativeSecond.slice(pictureAt - 2, pictureAt + 1).map((message) => message.role),
+      ["tool", "tool", "user"],
+      "both tool results first, then the pictures",
+    );
+    assert.equal(pictures(nativeSecond[pictureAt]).length, 1);
+    assert.match(pictures(nativeSecond[pictureAt])[0]!, /^data:image\/jpeg;base64,/);
+    assert.match(nativeSecond[pictureAt]!.content, /mari images look/);
+    const lookResult = toolMessages(nativeSecond).find((message) => message.tool_call_id === "look-1")!;
+    assert.match(lookResult.content, /"sent": "40x20"/);
+    assert.ok(!lookResult.content.includes("base64,"), "the tool result text never carries pixels");
+    assert.equal(withPictures(requests[2]!.messages).length, 1, "the picture stays for the rest of the run");
+    const nativeNext = await start("unused", [reply("Still blue.")], "pi", service, native.chat.id, "And now?");
+    await nativeNext.done;
+    assert.equal(withPictures(requests[0]!.messages).length, 0, "the next turn keeps text only");
+    assert.ok(!JSON.stringify(await chats.listMessages(native.chat.id)).includes("base64,"), "no pixels saved");
+
+    // pi, textual tools: the picture rides on the result's user message.
+    provider = "claude_subscription";
+    const call = (name: string, args: Record<string, unknown>) =>
+      `<tool_call>${JSON.stringify({ name, arguments: args })}</tool_call>`;
+    const textual = await start("look textual", [
+      reply(`Looking.\n${call("bash", lookCall.args)}`),
+      reply("A blue rectangle."),
+    ]);
+    await textual.done;
+    const textualPictures = withPictures(requests[1]!.messages);
+    assert.equal(textualPictures.length, 1);
+    assert.match(textualPictures[0]!.content, /workspace_command_result name="bash" success="true"/u);
+    provider = "custom";
+
+    // Classic: the picture rides on the command-result message.
+    const classic = await start(
+      "look classic",
+      [
+        reply(JSON.stringify({ say: "", commands: [{ name: "bash", arguments: lookCall.args }], stop: false })),
+        reply(JSON.stringify({ say: "A blue rectangle.", commands: [], stop: true })),
+      ],
+      "classic",
+    );
+    await classic.done;
+    const classicPictures = withPictures(requests[1]!.messages);
+    assert.equal(classicPictures.length, 1, JSON.stringify(requests[1]!.messages.map((message) => message.role)));
+    assert.match(classicPictures[0]!.content, /workspace_command_result name="bash"/u);
+
+    // Two looks must stay bounded all the way through NanoGPT wire formatting, even at eight retained pictures.
+    const noise = Buffer.alloc(832 * 1216 * 3);
+    let seed = 19;
+    for (let index = 0; index < noise.length; index++) {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      noise[index] = seed & 255;
+    }
+    const detailed = await sharp(noise, { raw: { width: 832, height: 1216, channels: 3 } })
+      .ensureAlpha()
+      .png()
+      .toBuffer();
+    writeFileSync(join(workspaceDir, "detailed-a.png"), detailed);
+    writeFileSync(join(workspaceDir, "detailed-b.png"), detailed);
+    const { OpenAIProvider } = await import("../../../packages/server/src/services/llm/providers/openai.provider.js");
+    const adapter = new OpenAIProvider("http://127.0.0.1:1/v1", "", 1_000_000, null, null, "nanogpt");
+    for (const kind of ["native sequential", "native together", "textual", "classic"] as const) {
+      provider = kind === "textual" ? "claude_subscription" : "custom";
+      const calls = ["a", "b"].map((suffix) => ({
+        id: `bounded-${suffix}`,
+        name: "bash",
+        args: { command: `mari images look ${Array(4).fill(`detailed-${suffix}.png`).join(" ")}` },
+      }));
+      const scripted =
+        kind === "native together"
+          ? [reply("", calls), reply("Done.")]
+          : kind === "classic"
+            ? [
+                ...calls.map((entry) =>
+                  reply(
+                    JSON.stringify({ say: "", commands: [{ name: entry.name, arguments: entry.args }], stop: false }),
+                  ),
+                ),
+                reply(JSON.stringify({ say: "Done.", commands: [], stop: true })),
+              ]
+            : kind === "textual"
+              ? [...calls.map((entry) => reply(call(entry.name, entry.args))), reply("Done.")]
+              : [...calls.map((entry) => reply("", [entry])), reply("Done.")];
+      const bounded = await start(`bounded looks ${kind}`, scripted, kind === "classic" ? "classic" : "pi");
+      await bounded.done;
+      const final = requests.at(-1)!;
+      assert.equal(final.messages.flatMap((message) => message.images ?? []).length, 8, kind);
+      assert.ok(
+        final.messages
+          .filter((message) => message.role === "tool")
+          .every((message) => !message.content.includes("base64,")),
+      );
+      const originalFetch = globalThis.fetch;
+      let captured = false;
+      globalThis.fetch = async (_url, init) => {
+        captured = true;
+        const bodyText = String(init?.body);
+        const body = JSON.parse(bodyText);
+        const imageParts = body.messages.flatMap((message: { content: unknown }) =>
+          Array.isArray(message.content)
+            ? message.content.filter((part: { type?: string }) => part.type === "image_url")
+            : [],
+        );
+        assert.equal(imageParts.length, 8, "each looked-at image appears exactly once on the wire");
+        assert.ok(
+          imageParts.every((part: { image_url: { url: string } }) =>
+            part.image_url.url.startsWith("data:image/jpeg;base64,"),
+          ),
+        );
+        assert.ok(Buffer.byteLength(bodyText) < 3_000_000, `${kind}: ${Buffer.byteLength(bodyText)} wire bytes`);
+        return Response.json({ choices: [{ message: { content: "Seen." }, finish_reason: "stop" }] });
+      };
+      try {
+        await adapter.chatComplete(final.messages, { model: "deepseek-v4.1-flash", stream: false });
+        assert.equal(captured, true);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    }
+    provider = "custom";
   }
 
   console.log("Professor Mari pi runtime regression passed.");

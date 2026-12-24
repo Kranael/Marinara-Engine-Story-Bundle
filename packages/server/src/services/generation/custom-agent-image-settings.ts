@@ -1,12 +1,5 @@
 import { BUILT_IN_AGENTS } from "@marinara-engine/shared";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
+import { isRecord, trimmedStringOrEmpty } from "../../utils/large-json.js";
 
 export function resolveCustomAgentStyleProfileId({
   usesChatIllustratorSettings,
@@ -21,7 +14,7 @@ export function resolveCustomAgentStyleProfileId({
   gameStyleProfileId: unknown;
   chatStyleProfileId: unknown;
 }): string | null {
-  const customAgentStyleProfileId = isRecord(agentSettings) ? nonEmptyString(agentSettings.styleProfileId) : "";
+  const customAgentStyleProfileId = isRecord(agentSettings) ? trimmedStringOrEmpty(agentSettings.styleProfileId) : "";
   if (
     !usesChatIllustratorSettings &&
     customAgentStyleProfileId &&
@@ -29,7 +22,7 @@ export function resolveCustomAgentStyleProfileId({
   ) {
     return customAgentStyleProfileId;
   }
-  return nonEmptyString(gameStyleProfileId) || nonEmptyString(chatStyleProfileId) || null;
+  return trimmedStringOrEmpty(gameStyleProfileId) || trimmedStringOrEmpty(chatStyleProfileId) || null;
 }
 
 function readCustomAgentImageSettings(
@@ -108,7 +101,7 @@ export function applyCustomAgentImageChatSettings(
   if (typeof override.imageConnectionId === "string" && override.imageConnectionId.trim()) {
     next.imageConnectionId = override.imageConnectionId;
   }
-  const styleProfileId = nonEmptyString(override.styleProfileId);
+  const styleProfileId = trimmedStringOrEmpty(override.styleProfileId);
   if (styleProfileId) {
     next.styleProfileId = styleProfileId;
   }

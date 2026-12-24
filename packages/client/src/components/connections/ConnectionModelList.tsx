@@ -8,7 +8,9 @@ import { cn } from "../../lib/utils";
 import { useOutsideReads } from "../../hooks/use-connections";
 import { useUIStore } from "../../stores/ui.store";
 import { BrandMark } from "./ProviderIcon";
+import { PanelVirtualList } from "../panels/PanelVirtualList";
 import { MODEL_TEXT_INSET } from "./connection-row-layout";
+import { Button } from "../ui/Button";
 
 /** A list longer than this starts folded: each upstream shows only its role (or starred) Models. */
 const FOLD_AT = 12;
@@ -21,6 +23,9 @@ const ROW_FOCUS =
  * foldable headings; inside each, Models sort by kind (chat, image, video, voice, decision) and keep their order
  * within a kind.
  */
+/** Long lists draw only the rows in view. */
+const VIRTUAL_MIN = 60;
+
 export function ConnectionModelList<T extends { model?: string | null; provider?: string | null }>({
   provider,
   rows,
@@ -172,16 +177,29 @@ export function ConnectionModelList<T extends { model?: string | null; provider?
               <div
                 className={cn("mari-connection-model-slot flex min-h-9 min-w-0 items-center pe-2", MODEL_TEXT_INSET)}
               >
-                <button type="button" onClick={() => void outsideReads.ask()} className="mari-chrome-control px-3">
+                <Button onClick={() => void outsideReads.ask()} className="px-3">
                   {t("connections.nanogptPlan.show")}
-                </button>
+                </Button>
               </div>
             )}
-            {kept.map((row) => (
-              <div key={getKey(row)} className="mari-connection-model-slot min-w-0">
-                {renderRow(row, upstream || null)}
-              </div>
-            ))}
+            {kept.length < VIRTUAL_MIN ? (
+              kept.map((row) => (
+                <div key={getKey(row)} className="mari-connection-model-slot min-w-0">
+                  {renderRow(row, upstream || null)}
+                </div>
+              ))
+            ) : (
+              <PanelVirtualList
+                asList={false}
+                listKey={`connection-model-list:${id}:${key}`}
+                count={kept.length}
+                getItemKey={(index) => String(getKey(kept[index]!))}
+                renderRow={(index) => (
+                  <div className="mari-connection-model-slot min-w-0">{renderRow(kept[index]!, upstream || null)}</div>
+                )}
+                estimateSize={44}
+              />
+            )}
             {showMore && (
               <div className="mari-connection-model-slot min-w-0">
                 <button

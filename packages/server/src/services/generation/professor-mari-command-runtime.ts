@@ -3,11 +3,13 @@ import {
   normalizeTextForMatch,
   sanitizeMariGuidedPlan,
   sanitizeMariSuggestionChips,
+  readCardFields,
 } from "@marinara-engine/shared";
 
 import type { DB } from "../../db/connection.js";
 import { logger } from "../../lib/logger.js";
 import { createPromptsStorage } from "../storage/prompts.storage.js";
+import { withCharacterUpdateQueue } from "../storage/characters.storage.js";
 import {
   type CharacterCommand,
   type CreateCharacterCommand,
@@ -32,14 +34,13 @@ import {
   normalizeAssistantPresetIdentifier,
   normalizeAssistantPresetOptionId,
   normalizeAssistantPresetVariableName,
-  parseMariJsonArray,
-  parseMariJsonRecord,
   resolveAssistantPresetInjectionPosition,
   resolveAssistantPresetRole,
   resolveAssistantPresetWrapFormat,
   truncateMariFetchedText,
 } from "./assistant-preset-utils.js";
 import { parseExtra } from "../../routes/generate/generate-route-utils.js";
+import { parseJsonArray, parseJsonRecord } from "../../utils/large-json.js";
 
 const PROFESSOR_MARI_COMMAND_TYPES = new Set([
   "create_persona",
@@ -132,10 +133,14 @@ export async function handleProfessorMariCommand(args: {
 
 async function createPersona(command: CreatePersonaCommand, args: Parameters<typeof handleProfessorMariCommand>[0]) {
   try {
-    const persona = await args.stores.chars.createPersona(command.name, command.description ?? "", undefined, {
-      personality: command.personality,
-      appearance: command.appearance,
-      aboutMe: command.aboutMe,
+    const persona = await args.stores.chars.createPersona({
+      persona: {
+        name: command.name,
+        description: command.description ?? "",
+        ...(command.personality !== undefined && { personality: command.personality }),
+        ...(command.appearance !== undefined && { appearance: command.appearance }),
+        ...(command.aboutMe !== undefined && { aboutMe: command.aboutMe }),
+      },
     });
     args.sendAssistantAction({ action: "persona_created", id: persona?.id, name: command.name });
     logger.info('[commands] Assistant created persona: "%s" (%s)', command.name, persona?.id);
@@ -204,58 +209,63 @@ async function updateCharacter(
       return;
     }
 
-    const latestTargetChar = await args.stores.chars.getById(targetChar.id);
-    if (!latestTargetChar) {
-      logger.warn('[commands] Update character: "%s" disappeared before update', command.name);
-      return;
-    }
-    const existingData =
-      typeof latestTargetChar.data === "string" ? JSON.parse(latestTargetChar.data) : latestTargetChar.data;
-    const updates: Record<string, unknown> = {};
-    const extensionUpdates: Record<string, unknown> = {};
-    if (command.description !== undefined) updates.description = command.description;
-    if (command.summary !== undefined) updates.summary = command.summary.trim();
-    if (command.personality !== undefined) updates.personality = command.personality;
-    if (command.firstMessage !== undefined) updates.first_mes = command.firstMessage;
-    if (command.scenario !== undefined) updates.scenario = command.scenario;
-    if (command.mesExample !== undefined) updates.mes_example = command.mesExample;
-    if (command.creatorNotes !== undefined) updates.creator_notes = command.creatorNotes;
-    if (command.systemPrompt !== undefined) updates.system_prompt = command.systemPrompt;
-    if (command.postHistoryInstructions !== undefined)
-      updates.post_history_instructions = command.postHistoryInstructions;
-    if (command.creator !== undefined) updates.creator = command.creator;
-    if (command.characterVersion !== undefined) updates.character_version = command.characterVersion;
-    if (command.tags !== undefined) updates.tags = command.tags;
-    if (command.alternateGreetings !== undefined) updates.alternate_greetings = command.alternateGreetings;
-    if (command.backstory !== undefined) extensionUpdates.backstory = command.backstory;
-    if (command.appearance !== undefined) extensionUpdates.appearance = command.appearance;
-    if (command.aboutMe !== undefined) extensionUpdates.aboutMe = command.aboutMe;
-    if (command.talkativeness !== undefined) extensionUpdates.talkativeness = command.talkativeness;
-    if (command.fav !== undefined) extensionUpdates.fav = command.fav;
-    if (command.world !== undefined) extensionUpdates.world = command.world;
-    if (
-      command.depthPrompt !== undefined ||
-      command.depthPromptDepth !== undefined ||
-      command.depthPromptRole !== undefined
-    ) {
-      const existingDepthPrompt = existingData.extensions?.depth_prompt ?? {};
-      extensionUpdates.depth_prompt = {
-        ...existingDepthPrompt,
-        ...(command.depthPrompt !== undefined ? { prompt: command.depthPrompt } : {}),
-        ...(command.depthPromptDepth !== undefined ? { depth: command.depthPromptDepth } : {}),
-        ...(command.depthPromptRole !== undefined ? { role: command.depthPromptRole } : {}),
-      };
-    }
-    if (Object.keys(extensionUpdates).length > 0) {
-      updates.extensions = { ...(existingData.extensions ?? {}), ...extensionUpdates };
-    }
-    if (command.characterVersion === undefined && Object.keys(updates).length > 0) {
-      updates.character_version = bumpCharacterVersion(existingData.character_version);
-    }
-    await args.stores.chars.update(targetChar.id, updates, undefined, {
-      versionSource: "command",
-      versionReason: "Assistant update_character command",
+    // Read and write on the card's update queue, so a card save that lands in between isn't overwritten.
+    const updated = await withCharacterUpdateQueue(targetChar.id, async () => {
+      const latestTargetChar = await args.stores.chars.getById(targetChar.id);
+      if (!latestTargetChar) {
+        logger.warn('[commands] Update character: "%s" disappeared before update', command.name);
+        return false;
+      }
+      const existingData =
+        typeof latestTargetChar.data === "string" ? JSON.parse(latestTargetChar.data) : latestTargetChar.data;
+      const updates: Record<string, unknown> = {};
+      const extensionUpdates: Record<string, unknown> = {};
+      if (command.description !== undefined) updates.description = command.description;
+      if (command.summary !== undefined) updates.summary = command.summary.trim();
+      if (command.personality !== undefined) updates.personality = command.personality;
+      if (command.firstMessage !== undefined) updates.first_mes = command.firstMessage;
+      if (command.scenario !== undefined) updates.scenario = command.scenario;
+      if (command.mesExample !== undefined) updates.mes_example = command.mesExample;
+      if (command.creatorNotes !== undefined) updates.creator_notes = command.creatorNotes;
+      if (command.systemPrompt !== undefined) updates.system_prompt = command.systemPrompt;
+      if (command.postHistoryInstructions !== undefined)
+        updates.post_history_instructions = command.postHistoryInstructions;
+      if (command.creator !== undefined) updates.creator = command.creator;
+      if (command.characterVersion !== undefined) updates.character_version = command.characterVersion;
+      if (command.tags !== undefined) updates.tags = command.tags;
+      if (command.alternateGreetings !== undefined) updates.alternate_greetings = command.alternateGreetings;
+      if (command.backstory !== undefined) extensionUpdates.backstory = command.backstory;
+      if (command.appearance !== undefined) extensionUpdates.appearance = command.appearance;
+      if (command.aboutMe !== undefined) extensionUpdates.aboutMe = command.aboutMe;
+      if (command.talkativeness !== undefined) extensionUpdates.talkativeness = command.talkativeness;
+      if (command.fav !== undefined) extensionUpdates.fav = command.fav;
+      if (command.world !== undefined) extensionUpdates.world = command.world;
+      if (
+        command.depthPrompt !== undefined ||
+        command.depthPromptDepth !== undefined ||
+        command.depthPromptRole !== undefined
+      ) {
+        const existingDepthPrompt = existingData.extensions?.depth_prompt ?? {};
+        extensionUpdates.depth_prompt = {
+          ...existingDepthPrompt,
+          ...(command.depthPrompt !== undefined ? { prompt: command.depthPrompt } : {}),
+          ...(command.depthPromptDepth !== undefined ? { depth: command.depthPromptDepth } : {}),
+          ...(command.depthPromptRole !== undefined ? { role: command.depthPromptRole } : {}),
+        };
+      }
+      if (Object.keys(extensionUpdates).length > 0) {
+        updates.extensions = { ...(existingData.extensions ?? {}), ...extensionUpdates };
+      }
+      if (command.characterVersion === undefined && Object.keys(updates).length > 0) {
+        updates.character_version = bumpCharacterVersion(existingData.character_version);
+      }
+      await args.stores.chars.update(targetChar.id, updates, undefined, {
+        versionSource: "command",
+        versionReason: "Assistant update_character command",
+      });
+      return true;
     });
+    if (!updated) return;
     args.sendAssistantAction({ action: "character_updated", id: targetChar.id, name: command.name });
     logger.info('[commands] Assistant updated character: "%s" (%s)', command.name, targetChar.id);
   } catch (err) {
@@ -267,7 +277,8 @@ async function updatePersona(command: UpdatePersonaCommand, args: Parameters<typ
   try {
     const allPersonas = await args.stores.chars.listPersonas();
     const targetPersona = allPersonas.find(
-      (persona: any) => normalizeTextForMatch(persona.name) === normalizeTextForMatch(command.name),
+      (persona: any) =>
+        normalizeTextForMatch(readCardFields(persona.data).name) === normalizeTextForMatch(command.name),
     );
     if (!targetPersona) {
       logger.warn('[commands] Update persona: "%s" not found', command.name);
@@ -281,7 +292,7 @@ async function updatePersona(command: UpdatePersonaCommand, args: Parameters<typ
     if (command.scenario !== undefined) sets.scenario = command.scenario;
     if (command.backstory !== undefined) sets.backstory = command.backstory;
     if (command.aboutMe !== undefined) sets.aboutMe = command.aboutMe;
-    await args.stores.chars.updatePersona(targetPersona.id, sets);
+    await args.stores.chars.updatePersona(targetPersona.id, { persona: sets });
     args.sendAssistantAction({ action: "persona_updated", id: targetPersona.id, name: command.name });
     logger.info('[commands] Assistant updated persona: "%s" (%s)', command.name, targetPersona.id);
   } catch (err) {
@@ -867,12 +878,13 @@ async function fetchPersonaContent(
   args: Parameters<typeof handleProfessorMariCommand>[0],
 ) {
   const allPersonasList = await args.stores.chars.listPersonas();
-  const found = allPersonasList.find((persona: any) =>
+  const foundRow = allPersonasList.find((persona: any) =>
     command.resolvedId
       ? persona.id === command.resolvedId
-      : normalizeTextForMatch(persona.name) === normalizeTextForMatch(command.name),
+      : normalizeTextForMatch(readCardFields(persona.data).name) === normalizeTextForMatch(command.name),
   );
-  if (!found) return "";
+  if (!foundRow) return "";
+  const found = readCardFields(foundRow.data);
 
   const parts = [`Name: ${found.name}`];
   if (found.description) parts.push(`Description: ${found.description}`);
@@ -945,8 +957,8 @@ async function fetchPresetContent(
   const groups = (await args.stores.presets.listGroups(found.id)) as any[];
   const choiceBlocks = (await args.stores.presets.listChoiceBlocksForPreset(found.id)) as any[];
   const groupById = new Map<string, any>(groups.map((group: any) => [group.id, group]));
-  const parameters = parseMariJsonRecord(found.parameters);
-  const defaultChoices = parseMariJsonRecord(found.defaultChoices);
+  const parameters = parseJsonRecord(found.parameters);
+  const defaultChoices = parseJsonRecord(found.defaultChoices);
   const parts = [`Preset: ${found.name}`, `ID: ${found.id}`];
   if (found.description) parts.push(`Description: ${found.description}`);
   if (found.author) parts.push(`Author: ${found.author}`);
@@ -987,9 +999,9 @@ async function fetchPresetContent(
   if (choiceBlocks.length > 0) {
     parts.push(`Choice Blocks (${choiceBlocks.length}):`);
     for (const block of choiceBlocks) {
-      const options = parseMariJsonArray(block.options)
+      const options = parseJsonArray(block.options)
         .map((option) => {
-          const data = parseMariJsonRecord(option);
+          const data = parseJsonRecord(option);
           return `${data.label ?? "Option"} => ${truncateMariFetchedText(data.value, 500)}`;
         })
         .join(" | ");

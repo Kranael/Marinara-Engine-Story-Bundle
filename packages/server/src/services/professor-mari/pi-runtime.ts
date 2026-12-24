@@ -2,7 +2,6 @@
 // It calls Marinara's own provider layer for the model, runs every tool through WorkspaceCommands, and applies
 // the same Permissions Mode, claim audit and repeated-failure rules as the classic loop. The sandbox is closed
 // on purpose: no pi built-in tools, no resources read from disk, no pi auth/model files, in-memory session.
-import { randomUUID } from "node:crypto";
 import type {
   AssistantMessage,
   ToolResultMessage,
@@ -35,10 +34,13 @@ import {
   appendVisibleText,
   appliedMutationReadBackMismatched,
   auditWorkspaceCompletionClaim,
+  unverifiedMariClaim,
   chunkText,
   dedupeWorkspaceCommandCalls,
   describeHeldCommands,
+  emitBlockedDraft,
   emitRoundText,
+  formatMariGuardrail,
   formatCommandResultForPrompt,
   isChangeAttemptCommand,
   isLengthFinishReason,
@@ -52,10 +54,11 @@ import {
   sanitizeWorkspaceQuestions,
   createDraftStream,
   scrubInternalNames,
-  answerEndsWithQuestion,
+  scrubMariLabel,
   visibleTextAsksApplyPermission,
   workspaceTextClaimsHeldChange,
   workspaceTextClaimsMutationCompletion,
+  MARI_RUN_IMAGE_LIMIT,
   WORKSPACE_TOOL_DEFINITIONS,
   type PromptEventSink,
   type WorkspaceCommandCall,
@@ -119,6 +122,9 @@ export type PiRunState = {
 export type PiRunInput = {
   signal: AbortSignal;
   state: PiRunState;
+  /** Collect verified guide links only after the claim audit passes. */
+  finishAnswer?: (report: string) => string;
+  userText?: () => string;
   /** What buildPromptMessages built: system prompts, then the stored chat ending in the current user message. */
   messages: ChatMessage[];
   connection: WorkspaceConnection;
@@ -177,7 +183,6 @@ type Round = {
   results: WorkspaceCommandResult[];
   deferred: boolean | null;
   /** The one chips-only round a question without chips gets; only UI tools run in it and its words are dropped. */
-  chipRound: boolean;
   truncated: boolean;
   /** A truncated turn whose cut-off calls included a change: the user gets a chip to continue. */
   droppedMutating: boolean;
@@ -275,9 +280,8 @@ const TODO_TOOL_SCHEMA: { description: string; parameters: Record<string, unknow
   },
 };
 
-/** The valid questions a turn's `ask` call carries. A chips-only round never asks. */
+/** The valid questions a turn's `ask` call carries. */
 function questionsIn(current: Round): MariQuestion[] {
-  if (current.chipRound) return [];
   for (const call of current.calls) {
     if ((call.name as string) !== "ask") continue;
     const questions = sanitizeWorkspaceQuestions(call.arguments);
@@ -332,7 +336,7 @@ export function outputLimitRepairPrompt(cut: CutReply, attempt: number, maxOutpu
   const target = maxOutputTokens ? Math.round(maxOutputTokens * CUT_TARGET_CHARS_PER_TOKEN) : null;
   const quiet =
     "While you work, say nothing about the limit. In your final answer you may mention it in one short, light sentence.";
-  const lines = ["[Engine note, not from the user]"];
+  const lines: string[] = [];
   if (attempt > 1) lines.push("It was cut off again. Make it much smaller: one field or one item per call.");
   if (cut.kind === "thinking") {
     lines.push(
@@ -365,7 +369,7 @@ export function outputLimitRepairPrompt(cut: CutReply, attempt: number, maxOutpu
 /** A provider's tool call as a workspace call; unparsable arguments arrive as {}. */
 function asCall(call: ChatCompletionResult["toolCalls"][number]): WorkspaceCommandCall {
   return {
-    id: call.id || randomUUID(),
+    id: call.id || crypto.randomUUID(),
     name: call.function.name as WorkspaceCommandCall["name"],
     arguments: parseArguments(call.function.arguments),
   };
@@ -380,6 +384,8 @@ function parseArguments(raw: string): Record<string, unknown> {
   }
   return {};
 }
+
+const LOOKED_IMAGES_NOTE = "The pictures from your mari images look call, in the order it listed them.";
 
 function textOf(content: string | readonly { type: string; text?: string }[]): string {
   if (typeof content === "string") return content;
@@ -397,21 +403,33 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
   // Decided once per connection: only these connections ever parse text as tool calls.
   const textualTools =
     isLocalSidecarConnection(input.connection) || !supportsNativeToolCalls(input.connection.provider);
-  const systemMessages = input.messages.filter((message) => message.role === "system");
-  const systemSeparator = "\n\n";
-  const systemPrompt = systemMessages.map((message) => message.content).join(systemSeparator);
-  // #8375: where the <workspace_context> message (the last prompt block, with the per-turn lines) starts in
-  // systemPrompt, or -1. Found by message, not by searching the text: memories and the injections after it can
-  // quote the tag.
-  const contextMessage = systemMessages.map((message) => message.contextKind).lastIndexOf("prompt");
-  const contextAt =
-    contextMessage >= 0 && systemMessages[contextMessage]!.content.startsWith("<workspace_context>")
-      ? systemMessages
-          .slice(0, contextMessage)
-          .reduce((chars, message) => chars + message.content.length + systemSeparator.length, 0)
-      : -1;
+  // The system messages before the history are pi's system prompt, the same on every turn. The others change every
+  // turn (workspace context with the time, continuity, @ links), so they go into the history where the prompt put
+  // them, that many conversation messages before the end (the user's context depth): the system prompt and the
+  // history before them stay the start of the next request, and its cache holds.
+  // Per-turn blocks are injections: at a depth beyond the history they come before the first message, and still stay
+  // out of the system prompt.
+  const firstTurn = input.messages.findIndex(
+    (message) => message.role !== "system" || message.contextKind === "injection",
+  );
+  const leadingSystem = input.messages
+    .slice(0, firstTurn < 0 ? input.messages.length : firstTurn)
+    .filter((message) => message.role === "system");
+  const turnContext: ChatMessage[] = input.messages
+    .slice(leadingSystem.length)
+    .filter((message) => message.role === "system")
+    .map((message) => ({ role: "system", content: message.content, contextKind: "injection" }));
+  const firstTurnContext = input.messages.findIndex(
+    (message, index) => index >= leadingSystem.length && message.role === "system",
+  );
+  const turnContextDepth =
+    firstTurnContext < 0
+      ? 0
+      : input.messages.slice(firstTurnContext).filter((message) => message.role !== "system").length;
+  const systemPrompt = leadingSystem.map((message) => message.content).join("\n\n");
   const history = input.messages.filter((message) => message.role !== "system");
   const last = history[history.length - 1];
+  const seededMessages = history.length - 1;
   if (!last || last.role !== "user") throw new Error("The pi runtime needs the current user message last.");
   // Images and files ride on the stored chat messages; pi only sees text, so they are re-attached by text.
   const attachmentsByText = new Map<string, Pick<ChatMessage, "images" | "files">>();
@@ -428,7 +446,6 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
   // A model that keeps sending a card it can't get right would otherwise retry up to the round limit.
   let invalidAsks = 0;
   let heldClaimRepaired = false;
-  let chipRepair: "unused" | "pending" | "used" = "unused";
   let toolRounds = 0;
   let limitReached = false;
   let lookupRetried = false;
@@ -455,6 +472,9 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
   const maxToolRounds = input.maxToolRounds ?? MAX_PI_TOOL_ROUNDS;
   // Replay metadata of each tool turn, by its first tool call id (the id is stable across the transcript).
   const metadataByCallId = new Map<string, Record<string, unknown>>();
+  // #9342: `mari images look` pictures by tool call. pi's model is text-only, so they stay out of pi's own messages and
+  // are attached here on every request of the run.
+  const imagesByCallId = new Map<string, string[]>();
 
   const addNote = (content: string, kind: "retry" | "info" | "output_limit", level: "info" | "warning") => {
     state.assistantText = appendVisibleText(state.assistantText, content);
@@ -475,26 +495,46 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
     return "done" as const;
   };
 
-  // #8375: the tool block goes before <workspace_context>, so it stays in the cached prefix. pi's prompt is
-  // systemPrompt plus its own <cwd> line, so contextAt holds there too; the startsWith check guards that.
-  const withToolFormat = (prompt: string) => {
-    if (!textualTools) return prompt;
-    const block = textualToolPrompt(tools);
-    return contextAt >= 0 && prompt.startsWith("<workspace_context>", contextAt)
-      ? `${prompt.slice(0, contextAt)}${block}\n\n${prompt.slice(contextAt)}`
-      : `${prompt}\n\n${block}`;
-  };
+  // The tool block is part of the system prompt, so it stays in the cached start too.
+  const withToolFormat = (prompt: string) => (textualTools ? `${prompt}\n\n${textualToolPrompt(tools)}` : prompt);
 
-  const toChatMessages = (context: TranscriptContext, asText = textualTools): ChatMessage[] => {
+  const toChatMessages = (context: TranscriptContext, asText = textualTools, withTurnContext = true): ChatMessage[] => {
     const out: ChatMessage[] = [];
+    // Pi supplies its own instructions for tool-free compaction. Never append the text tool protocol to those.
     const prompt = getCurrentSystemPrompt(context.messages);
-    if (prompt) out.push({ role: "system", content: withToolFormat(prompt), contextKind: "prompt" });
+    if (prompt)
+      out.push({ role: "system", content: withTurnContext ? withToolFormat(prompt) : prompt, contextKind: "prompt" });
     let lastResult: ChatMessage | null = null;
-    for (const message of context.messages as Message[]) {
-      if (message.role !== "toolResult") lastResult = null;
+    // Native tool messages can't carry pictures: they follow the turn's last tool message on a user message.
+    let pendingImages: string[] = [];
+    const flushImages = () => {
+      if (pendingImages.length === 0) return;
+      out.push({ role: "user", content: LOOKED_IMAGES_NOTE, contextKind: "history", images: pendingImages });
+      pendingImages = [];
+    };
+    // Seeded history rows carry timestamps 1..n; this run's own message is the first user message after them. The
+    // per-turn context sits `turnContextDepth` messages back from it (0: right after it), counting this run's message.
+    const runStart = (context.messages as Message[]).findIndex(
+      (message) => message.role === "user" && message.timestamp > seededMessages,
+    );
+    // Only user and assistant turns count toward the depth: pi can keep other entries (its own notes) between them.
+    let turnContextAt = runStart < 0 || turnContextDepth <= 0 ? -1 : runStart;
+    for (let back = turnContextDepth - 1; back > 0 && turnContextAt > 0;) {
+      turnContextAt -= 1;
+      const role = (context.messages as Message[])[turnContextAt]!.role;
+      if (role === "user" || role === "assistant") back -= 1;
+    }
+    for (const [index, message] of (context.messages as Message[]).entries()) {
+      if (message.role !== "toolResult") {
+        lastResult = null;
+        flushImages();
+      }
+      if (index === turnContextAt && withTurnContext) out.push(...turnContext);
       if (message.role === "user") {
         const content = textOf(message.content as never);
         out.push({ role: "user", content, contextKind: "history", ...attachmentsByText.get(content) });
+        // Depth 0: right after this run's message.
+        if (index === runStart && turnContextAt < 0 && withTurnContext) out.push(...turnContext);
       } else if (message.role === "assistant") {
         const toolCalls = message.content.flatMap((part) =>
           part.type === "toolCall"
@@ -529,9 +569,16 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
         });
       } else if (message.role === "toolResult" && asText) {
         // Results come back as user messages; several results of one turn share one.
+        const images = imagesByCallId.get(message.toolCallId) ?? [];
         const previous = out[out.length - 1];
-        if (previous && previous === lastResult) previous.content += `\n\n${textOf(message.content)}`;
-        else out.push((lastResult = { role: "user", content: textOf(message.content), contextKind: "history" }));
+        if (previous && previous === lastResult) {
+          previous.content += `\n\n${textOf(message.content)}`;
+          if (images.length > 0) previous.images = [...(previous.images ?? []), ...images];
+        } else {
+          lastResult = { role: "user", content: textOf(message.content), contextKind: "history" };
+          if (images.length > 0) lastResult.images = [...images];
+          out.push(lastResult);
+        }
       } else if (message.role === "toolResult") {
         out.push({
           role: "tool",
@@ -539,8 +586,11 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
           content: textOf(message.content),
           contextKind: "history",
         });
+        pendingImages.push(...(imagesByCallId.get(message.toolCallId) ?? []));
       }
     }
+    flushImages();
+    if (runStart < 0 && withTurnContext) out.push(...turnContext);
     return out;
   };
 
@@ -587,11 +637,11 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
           },
         }));
         // A textual connection gets no tools in the request: the calls are in the prompt and in the reply text.
-        // Only the agent's own turns draft; a chips-only round drops its words, so it shows none.
         const result = await completeWithDraft(
-          toChatMessages(context),
+          // pi's own summary requests (no tools) get no per-turn context.
+          toChatMessages(context, textualTools, isAgentTurn),
           textualTools ? [] : toolDefs,
-          isAgentTurn && chipRepair !== "pending",
+          isAgentTurn,
         );
         // A reply cut short (a stream that failed, or a textual tag left open) may hold half a call: run none.
         // Rounds stream for the live draft, so a failed stream can leave partial words on any connection; an
@@ -613,7 +663,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
           tools.some((tool) => tool.name === "suggestions")
         ) {
           parsedCalls.push({
-            id: `suggestions_${randomUUID()}`,
+            id: `suggestions_${crypto.randomUUID()}`,
             type: "function",
             function: { name: "suggestions", arguments: JSON.stringify({ chips: recovered.chips }) },
           });
@@ -676,13 +726,21 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
               ? describeCutReply({ content: result.content, toolCalls: parsedCalls }, textualTools)
               : null,
             duplicates,
-            chipRound: chipRepair === "pending",
           };
-          if (round.chipRound) chipRepair = "used";
           if (workspaceCalls.length > 0) toolRounds += 1;
         }
-        message.stopReason = truncated ? "length" : workspaceCalls.length > 0 ? "toolUse" : "stop";
-        stream.push({ type: "done", reason: message.stopReason as "stop" | "length" | "toolUse", message });
+        // A cut reply ends as "stop": the round review above redoes it smaller or ends the run. Told "length", pi takes
+        // it for a context overflow and, past its first keepRecentTokens, sends the whole conversation again in an
+        // uncached summary request before retrying a run that has already stopped.
+        // A summary request (no tools) keeps the provider's length stop, so pi rejects a cut-off summary instead of
+        // saving it as the checkpoint. Agent turns report "stop": the round review redoes a cut reply.
+        message.stopReason =
+          workspaceCalls.length > 0
+            ? "toolUse"
+            : !isAgentTurn && isLengthFinishReason(result.finishReason)
+              ? "length"
+              : "stop";
+        stream.push({ type: "done", reason: message.stopReason, message });
       } catch (error) {
         const aborted = signal.aborted;
         if (!aborted) providerError = error;
@@ -714,12 +772,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
    * Review one finished model turn (pi's `turn_end`, so it runs whatever happened to the turn's calls): claim audit,
    * then its words, then the repeated-failure stop and the round cap. A repair is returned for the caller to queue.
    */
-  const finishRound = (current: Round, toolResults: readonly ToolResultMessage[], steerWaiting: boolean) => {
-    if (current.chipRound) {
-      // The answer before it stands; this round only added chips (or nothing).
-      stopRequested = true;
-      return "done" as const;
-    }
+  const finishRound = async (current: Round, toolResults: readonly ToolResultMessage[], steerWaiting: boolean) => {
     if (current.printedLookup) {
       if (lookupRetried) {
         addNote("The lorebook lookup did not run. Please try again.", "retry", "warning");
@@ -752,7 +805,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       return "done" as const;
     }
     emptyRepairs = 0;
-    // A repaired turn's words are never shown, yet they stay in pi's history: tell her, so she restates them.
+    // A repaired turn's words stay in pi's history, outside the chat answer.
     const withheld = (prompt: string) => withWithheldNotice(prompt, current.text);
     // A turn cut at the output limit ran nothing, so no claim audit spends a repair on its half-written words: it is
     // redone smaller, and its words are not kept. Once that budget is spent the run stops with a note. A failed stream
@@ -771,7 +824,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
         state.assistantText = current.text.trim();
         // #8711: new words, so an earlier round's notice no longer applies to them.
         state.nothingChanged = false;
-        emitRoundText(trace, current.text, onEvent);
+        emitRoundText(trace, current.text, onEvent, input.userText?.());
       }
       return stopTruncated(current, OUTPUT_LIMIT_STOP);
     }
@@ -784,9 +837,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
     }
     // A change beside a question, even an invalid one, never ran, so it is neither a failed attempt nor something the
     // audit may credit.
-    const workspaceCalls = current.calls.filter(
-      (call) => !isUiTool(call.name) && !isTodoTool(call.name) && !(askCalled && isMutatingWorkspaceCommand(call)),
-    );
+    const workspaceCalls = workspaceCallsForRound(current, askCalled);
     const hasWorkspaceCalls = workspaceCalls.length > 0;
     // Words plus `todo` alone are not a final answer: she updated her list and carries on to the next round.
     const todoOnly =
@@ -833,13 +884,12 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       onEvent({ type: "status", data: { content, kind: "info", level: "warning" } });
       // A silent hold still needs words on the saved message: they carry the deferral flag and the held changes.
       // Held calls were not applied, so words that say they were are replaced.
-      const words =
-        current.text.trim() && !workspaceTextClaimsMutationCompletion(current.text)
-          ? current.text.trim()
-          : HELD_WITHOUT_WORDS;
+      const claimsCompletion = workspaceTextClaimsMutationCompletion(current.text);
+      if (claimsCompletion) emitBlockedDraft(trace, current.text, onEvent);
+      const words = claimsCompletion ? HELD_WITHOUT_WORDS : current.text.trim() || HELD_WITHOUT_WORDS;
       state.assistantText = words;
       state.nothingChanged = false;
-      emitRoundText(trace, words, onEvent);
+      emitRoundText(trace, words, onEvent, input.userText?.());
       state.suggestions = [
         MARI_AUTHORIZATION_ACCEPT_CHIP,
         ...state.suggestions.filter((chip) => chip.id !== MARI_AUTHORIZATION_ACCEPT_CHIP.id),
@@ -853,6 +903,9 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       commandResultsForContinuity: input.commandResults,
       truncated: current.truncated,
     });
+    if (decision.kind === "repair" || decision.kind === "stop") {
+      emitBlockedDraft(trace, current.text, onEvent);
+    }
     if (decision.kind === "repair") return { ...decision, prompt: withheld(decision.prompt) };
     if (decision.kind === "stop") {
       addNote(decision.content, "retry", "warning");
@@ -874,6 +927,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       !appliedAny &&
       workspaceTextClaimsHeldChange(current.text)
     ) {
+      emitBlockedDraft(trace, current.text, onEvent);
       if (!heldClaimRepaired) {
         heldClaimRepaired = true;
         return {
@@ -890,9 +944,23 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       return "done" as const;
     }
     if (current.text.trim()) {
+      if (decision.kind === "notice") current.text = unverifiedMariClaim(current.text, input.userText?.());
+      const previouslyAsked = runAskedForApproval;
       if (visibleTextAsksApplyPermission(current.text)) runAskedForApproval = true;
+      if (
+        input.finishAnswer &&
+        decision.kind === "continue" &&
+        action.stop &&
+        !askCalled &&
+        !current.truncated &&
+        !steerWaiting &&
+        !previouslyAsked &&
+        !state.endedWithDeferral
+      ) {
+        current.text = input.finishAnswer(current.text);
+      }
       state.assistantText = current.text.trim();
-      emitRoundText(trace, current.text, onEvent);
+      emitRoundText(trace, current.text, onEvent, input.userText?.());
       // #8711: the notice belongs to the reply these words are, never to words no check flagged.
       state.nothingChanged = decision.kind === "notice";
       if (state.nothingChanged) onEvent({ type: "metadata", data: { nothingChanged: true } });
@@ -915,25 +983,10 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
         const words = mariQuestionsAsText(questions);
         state.assistantText = words;
         state.nothingChanged = false;
-        emitRoundText(trace, words, onEvent);
+        emitRoundText(trace, words, onEvent, input.userText?.());
       }
       stopRequested = true;
       return "done" as const;
-    }
-    // Same as classic (Slice 70): an answer that ends on a question with no chips and no card gets one chips-only round.
-    if (
-      current.calls.length === 0 &&
-      !steerWaiting &&
-      chipRepair === "unused" &&
-      state.suggestions.length === 0 &&
-      answerEndsWithQuestion(current.text)
-    ) {
-      chipRepair = "pending";
-      return {
-        kind: "repair" as const,
-        prompt:
-          "Your answer ends with a question but offers no chips. Call only the `suggestions` tool now: 2-4 chips, each one a possible answer to that question (for a list of proposals: apply all, then the main single ones), label under 40 characters. Write no text.",
-      };
     }
     if (current.calls.length === 0) return "done" as const;
     const repeatedFailure = reviewRepeatedFailures(reviewState, current.results);
@@ -954,11 +1007,14 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
     // No provider has a "no tools" choice, and some reject tool history sent without tools: the history goes as text.
     const messages: ChatMessage[] = [
       { role: "system", content: withToolFormat(systemPrompt), contextKind: "prompt" },
-      ...toChatMessages({ messages: finished.messages } as never, true).filter((message) => message.role !== "system"),
+      ...toChatMessages({ messages: finished.messages } as never, true).filter(
+        (message) => message.role !== "system" || message.contextKind !== "prompt",
+      ),
       {
         role: "user",
-        content:
+        content: formatMariGuardrail(
           "You reached the tool round limit. Do not call more tools. Summarize what you learned or what remains blocked.",
+        ),
         contextKind: "history",
       },
     ];
@@ -966,7 +1022,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
     signal.throwIfAborted();
     // Calls in this turn never run; they only decide which line the user reads.
     const reply = textualTools ? textualReply(result.content) : null;
-    const text = scrubInternalNames(reply ? reply.text : (result.content ?? "")).trim();
+    let text = scrubInternalNames(reply ? reply.text : (result.content ?? "")).trim();
     const sentCalls = (reply?.calls ?? result.toolCalls).map(asCall);
     const tried = sentCalls.length > 0;
     if (sentCalls.some(isChangeAttemptCommand)) reviewState.changeTried = true;
@@ -976,15 +1032,17 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       lastPassedClaimText: reviewState.lastPassedClaimText,
     }).issue;
     const nothingChanged = closingAnswerGetsNotice(reviewState, text, issue);
+    if (nothingChanged) text = unverifiedMariClaim(text, input.userText?.());
     if (issue && !nothingChanged) {
+      emitBlockedDraft(trace, text, onEvent);
       addNote(
-        "Professor Mari reached the tool round limit without verification, so I stopped before showing an unsupported completion claim. Ask her to continue from the saved trace.",
+        "Professor Mari reached the tool round limit without verification, so I withheld the completion claim from the answer. Ask her to continue from the saved trace.",
         "retry",
         "warning",
       );
     } else if (text) {
       state.assistantText = text;
-      emitRoundText(trace, text, onEvent);
+      emitRoundText(trace, text, onEvent, input.userText?.());
       state.nothingChanged = nothingChanged;
       if (nothingChanged) onEvent({ type: "metadata", data: { nothingChanged: true } });
     } else if (tried) {
@@ -1004,18 +1062,9 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
   const runTool = async (name: string, toolCallId: string, params: Record<string, unknown>) => {
     const current = round;
     if (!current) throw new Error("A tool ran outside a model round.");
-    // Before the hold logic: a chips-only round must not hold or run anything.
-    if (current.chipRound && name !== "suggestions") {
-      return {
-        content: [{ type: "text" as const, text: "Only the suggestions tool can run in this turn." }],
-        details: {},
-        isError: true,
-        terminate: true,
-      };
-    }
     const asking = questionsIn(current).length > 0;
     // Even an invalid `ask` means she wants an answer first, so a change beside it stays back while she fixes the card.
-    const askCalled = !current.chipRound && current.calls.some((entry) => (entry.name as string) === "ask");
+    const askCalled = current.calls.some((entry) => (entry.name as string) === "ask");
     if (current.duplicates.has(toolCallId)) {
       return {
         content: [
@@ -1055,8 +1104,8 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       // Manual always holds an un-approved mutation, with or without words: a model that thinks instead of writing
       // would otherwise be refused in a loop. Only the run right after the user's Accept may apply silently.
       // The Accept pass covers only the first round with a mutating call, and never a run that already asked.
-      // ponytail: the Accept button applies the stored held calls server-side, so this armed pass only serves typed
-      // replies ("yes"), and there the approval is tied to the turn, not to the exact held calls.
+      // ponytail: the Accept button applies the stored held calls server-side, so this armed pass only serves an
+      // Accept the stored calls can't answer (more calls than the card showed), tied to the turn, not the exact calls.
       const armedManual =
         input.permissionsMode === "manual" && input.manualApprovalArmed && !armedSpent && !runAskedForApproval;
       if (armedManual && mutating.length > 0) armedSpent = true;
@@ -1103,8 +1152,8 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
     } else if (name === "suggestions") {
       const chips = sanitizeSuggestionChips(params.chips).map((chip) => ({
         ...chip,
-        label: scrubInternalNames(chip.label),
-        ...(chip.detail ? { detail: scrubInternalNames(chip.detail) } : {}),
+        label: scrubMariLabel(chip.label),
+        ...(chip.detail ? { detail: scrubMariLabel(chip.detail) } : {}),
       }));
       if (chips.length > 0) {
         state.suggestions = chips;
@@ -1114,7 +1163,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
     } else if (name === "todo") {
       const items = sanitizeMariTodos(params.items).map((item) => ({
         ...item,
-        content: scrubInternalNames(item.content),
+        content: scrubMariLabel(item.content),
       }));
       // An explicit [] clears the list; anything else that leaves no item is a mistake she can fix.
       const cleared = Array.isArray(params.items) && params.items.length === 0;
@@ -1135,10 +1184,22 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       text = "Held: this change waits for the user's Accept and was not applied. Do not repeat it.";
     } else {
       const result = await commands.executeWorkspaceCommand(call, signal, trace, onEvent, input.actionResults);
+      if (result.images?.length) {
+        imagesByCallId.set(toolCallId, result.images);
+        // #9342: the run carries at most MARI_RUN_IMAGE_LIMIT pictures; the oldest looks keep only their text.
+        let total = [...imagesByCallId.values()].reduce((sum, list) => sum + list.length, 0);
+        for (const [callId, list] of imagesByCallId) {
+          if (total <= MARI_RUN_IMAGE_LIMIT) break;
+          const drop = Math.min(list.length, total - MARI_RUN_IMAGE_LIMIT);
+          if (drop === list.length) imagesByCallId.delete(callId);
+          else imagesByCallId.set(callId, list.slice(drop));
+          total -= drop;
+        }
+      }
       input.commandResults.push(result);
       current.results.push(result);
-      // The executor's refusals are shared with the JSON runtime and name its `say` field; say it in pi's words.
       text = formatCommandResultForPrompt([result], { echoInput: false });
+      // The executor's refusals are shared with the JSON runtime and name its `say` field; say it in pi's words.
       if (!result.success) {
         text = text.replace(
           /in say WITH the commands in the same response/gu,
@@ -1155,7 +1216,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       content: [{ type: "text" as const, text }],
       details: {},
       isError,
-      ...(current.chipRound || asking || (onlyUiTools && current.text.trim() && !askFailed) ? { terminate: true } : {}),
+      ...(asking || (onlyUiTools && current.text.trim() && !askFailed) ? { terminate: true } : {}),
     };
   };
 
@@ -1236,6 +1297,7 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
     totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
+  // Timestamps 1..n mark these rows as the stored history, apart from this run's own messages (Date.now()).
   history.slice(0, -1).forEach((message, index) => {
     const timestamp = index + 1;
     if (message.role === "user") sessionManager.appendMessage({ role: "user", content: message.content, timestamp });
@@ -1284,9 +1346,9 @@ export async function runPiLoop(input: PiRunInput & { commands: WorkspaceCommand
       try {
         // Read first: a chips-only round would answer a question you have already moved past.
         const steerWaiting = finished.calls.length === 0 && (await input.steers?.waiting()) === true;
-        const decision = finishRound(finished, event.toolResults, steerWaiting);
+        const decision = await finishRound(finished, event.toolResults, steerWaiting);
         if (decision !== "done") {
-          steerSession(decision.prompt);
+          steerSession(formatMariGuardrail(decision.prompt));
           return;
         }
         // pi reads steering after this listener, and it goes through even on a turn whose tools said terminate. A stop
@@ -1320,6 +1382,12 @@ function isUiTool(name: string): boolean {
 
 function isTodoTool(name: string): boolean {
   return name === "todo";
+}
+
+function workspaceCallsForRound(current: Round, askCalled: boolean) {
+  return current.calls.filter(
+    (call) => !isUiTool(call.name) && !isTodoTool(call.name) && !(askCalled && isMutatingWorkspaceCommand(call)),
+  );
 }
 
 /** A turn of UI tools and `todo` with at least one UI tool (chips or a question): its words are the final answer. */

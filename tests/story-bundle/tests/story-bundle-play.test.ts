@@ -18,6 +18,7 @@ import { StoryBundleEditorPage } from "../pages/story-bundle-editor.page.js";
 import { StoryBundlePresetsTabPage } from "../pages/story-bundle-presets-tab.page.js";
 import { importStoryBundleFixture } from "../helpers/story-bundle-fixture.js";
 import { StoryBundleAPI } from "../helpers/story-bundle-api.js";
+import { clickTopbarChats } from "../../../e2e/topbar-navigation";
 
 const DATA_DIR = path.resolve(import.meta.dirname, "..", "data");
 
@@ -261,21 +262,13 @@ test.describe("Story Bundle Play — Sidebar Image", () => {
       // store directly races the shell's mobile overlay, which mounts the chat
       // list under a different host than the desktop sidebar slot. Self-heal:
       // under full-suite load the click can land before hydration binds the
-      // handler, so keep clicking while the toggle reports not-pressed.
-      const sidebarToggle = page.locator('[data-tour="sidebar-toggle"]');
-      await expect
-        .poll(
-          async () => {
-            if ((await sidebarToggle.getAttribute("aria-pressed")) !== "true") {
-              await sidebarToggle.click();
-            }
-            return sidebarToggle.getAttribute("aria-pressed");
-          },
-          { timeout: 15_000 },
-        )
-        .toBe("true");
-      const sidebar = page.locator('[data-component="ChatSidebar"], [data-component="ChatSidebarPanel"]');
-      await expect(sidebar.first()).toBeVisible();
+      // handler, so keep clicking until the sidebar shows. On phones Chats
+      // lives in the More menu, which clickTopbarChats handles.
+      const sidebar = page.locator('[data-component="ChatSidebar"], [data-component="ChatSidebarPanel"]').first();
+      await expect(async () => {
+        if (!(await sidebar.isVisible())) await clickTopbarChats(page);
+        await expect(sidebar).toBeVisible({ timeout: 2_000 });
+      }).toPass({ timeout: 15_000 });
       const roleplayTab = page.locator('[data-chat-mode-tab="roleplay"]');
       await expect(roleplayTab).toBeInViewport();
       await roleplayTab.click();
@@ -361,9 +354,10 @@ test.describe("Story Bundle Play — Preset Loading", () => {
           { timeout: 10_000 },
         )
         .toBe("true");
-      const presetSelect = presetSection.locator("select.mari-preset-native-select").first();
-      await expect(presetSelect).toBeVisible({ timeout: 10_000 });
-      await expect(presetSelect).toHaveValue(preset.id);
+      // The preset field is a picker button since 2.5.4: check the id it is bound to and the name it shows.
+      const presetField = presetSection.getByTestId(`chat-settings-preset-${preset.id}`);
+      await expect(presetField).toBeVisible({ timeout: 10_000 });
+      await expect(presetField).toContainText(`SB Play Preset ${suffix}`);
     } finally {
       if (chatId) await page.request.delete(`/api/chats/${chatId}?force=true`);
       await api.delete(bundle.id);

@@ -1,17 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
-  ArrowLeft,
   Check,
   ChevronRight,
   Download,
   GitFork,
   Home,
   Info,
-  Loader2,
   MoreHorizontal,
   PackageCheck,
   RefreshCw,
-  Search,
   Sparkles,
   Trash2,
   TriangleAlert,
@@ -28,8 +25,7 @@ import {
   useUninstallCapabilityPackage,
 } from "../../hooks/use-capability-packages";
 import { useCustomAgentRepositories } from "../../hooks/use-custom-agent-repositories";
-import { useChats } from "../../hooks/use-chats";
-import { parseChatMetadata } from "../../lib/chat-display";
+import { useChatCounts } from "../../hooks/use-chats";
 import { ApiError, getPrivilegedActionErrorMessage } from "../../lib/api-client";
 import { showConfirmDialog } from "../../lib/app-dialogs";
 import { cn } from "../../lib/utils";
@@ -64,6 +60,10 @@ import {
 } from "./organizer/OrganizerLists";
 import type { AgentUpdateResult } from "./AgentUpdateDialog";
 import { AgentPage } from "./organizer/AgentPage";
+import { SurfaceBackButton } from "../ui/SurfaceBackButton";
+import { SurfaceCloseButton } from "../ui/SurfaceCloseButton";
+import { Spinner } from "../ui/Spinner";
+import { SearchInput } from "../ui/SearchInput";
 
 type BulkActionProgress = {
   action: "install" | "uninstall";
@@ -86,6 +86,7 @@ export function AgentCatalogView() {
   const shownLanguage = i18n.resolvedLanguage ?? i18n.language;
   const closeAgentCatalog = useUIStore((state) => state.closeAgentCatalog);
   const initialPackageId = useUIStore((state) => state.agentCatalogInitialPackageId);
+  const setAgentCatalogPage = useUIStore((state) => state.setAgentCatalogPage);
   const catalog = useCapabilityCatalog();
   const installed = useInstalledCapabilityPackages();
   const install = useInstallCapabilityPackage();
@@ -112,26 +113,10 @@ export function AgentCatalogView() {
   const mainRef = useRef<HTMLElement>(null);
 
   const installedById = useMemo(() => new Map((installed.data ?? []).map((item) => [item.id, item])), [installed.data]);
-  const chats = useChats();
+  // Chats that run each package, counted by the server: only with agents on, and a package once per chat.
+  const { data: packageChatCounts } = useChatCounts("package");
+  const chatCountById = useMemo(() => new Map(Object.entries(packageChatCounts ?? {})), [packageChatCounts]);
   const capabilityAgents = useCapabilityAgentRegistry();
-  // Chats that run each package: a chat lists agent ids (or the package id), and only counts with agents on.
-  const chatCountById = useMemo(() => {
-    const packageByAgent = new Map(
-      (capabilityAgents.data ?? []).flatMap((agent) => (agent.packageId ? [[agent.id, agent.packageId] as const] : [])),
-    );
-    const counts = new Map<string, number>();
-    for (const chat of chats.data ?? []) {
-      const metadata = parseChatMetadata(chat.metadata);
-      if (metadata.enableAgents !== true || !Array.isArray(metadata.activeAgentIds)) continue;
-      const packageIds = new Set(
-        metadata.activeAgentIds
-          .filter((id: unknown): id is string => typeof id === "string")
-          .map((id: string) => packageByAgent.get(id) ?? id),
-      );
-      for (const id of packageIds) counts.set(id, (counts.get(id) ?? 0) + 1);
-    }
-    return counts;
-  }, [capabilityAgents.data, chats.data]);
   const settingsAgentById = useMemo(() => {
     const ids = new Map<string, string>();
     for (const agent of capabilityAgents.data ?? []) {
@@ -139,7 +124,20 @@ export function AgentCatalogView() {
     }
     return ids;
   }, [capabilityAgents.data]);
-  const all = useMemo(() => catalog.data?.packages ?? [], [catalog.data]);
+  const all = useMemo(() => {
+    const packages = catalog.data?.packages;
+    if (!packages) return [];
+    const listed = new Set(packages.map((entry) => entry.manifest.id));
+    // Installed packages that left the catalog (like the retired Slurp Legacy) stay listed so they can be uninstalled.
+    const retired = (installed.data ?? [])
+      .filter((item) => !listed.has(item.id))
+      .map((item) => ({
+        manifest: item.manifest,
+        category: "misc" as const,
+        artifact: { url: "", sha256: "", bytes: 0 },
+      }));
+    return [...packages, ...retired];
+  }, [catalog.data, installed.data]);
   const entries = useMemo(
     () => (modeFilter === "all" ? all : all.filter((entry) => packageModes(entry.manifest.id).includes(modeFilter))),
     [all, modeFilter],
@@ -204,6 +202,13 @@ export function AgentCatalogView() {
     setQuery("");
     setPage({ kind: "agent", id: initialPackageId });
   }, [initialPackageId]);
+
+  // Back from an agent's Settings remounts the catalog: keep the store on the agent page being viewed, not the one
+  // the catalog was opened for.
+  const viewedAgentId = page.kind === "agent" ? page.id : null;
+  useEffect(() => {
+    setAgentCatalogPage(viewedAgentId);
+  }, [setAgentCatalogPage, viewedAgentId]);
 
   const handleInstall = async (entry: CapabilityCatalogPackage) => {
     const isUpdate = installedById.has(entry.manifest.id);
@@ -533,32 +538,24 @@ export function AgentCatalogView() {
     ? localizeUi("ui.agents.organizer.backToSection", {
         section: localizeUi(sectionLabelKey(sectionOf(agentEntry))),
       })
-    : localizeUi("capabilities.actions.backToAgents");
+    : undefined;
 
   const searchField = (
-    <div className="relative">
-      <Search
-        size="0.9rem"
-        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
-        aria-hidden="true"
-      />
-      <input
-        type="search"
-        className="mari-chrome-field h-10 w-full pl-9 pr-3 text-sm"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        placeholder={localizeUi("ui.agents.agentcatalogview.searchAgents")}
-        aria-label={localizeUi("ui.agents.agentcatalogview.searchDownloadableAgents")}
-      />
-    </div>
+    <SearchInput
+      value={query}
+      onChange={setQuery}
+      resultCount={catalog.isLoading || catalog.isError ? undefined : results?.length}
+      slashShortcut
+      label={localizeUi("ui.agents.agentcatalogview.searchDownloadableAgents")}
+      placeholder={localizeUi("ui.agents.agentcatalogview.searchAgents")}
+    />
   );
 
   let content;
   if (catalog.isLoading) {
     content = (
       <div className="flex min-h-40 items-center justify-center gap-2 text-sm text-[var(--muted-foreground)]">
-        <Loader2 className="animate-spin" size="1rem" />{" "}
-        {localizeUi("ui.agents.agentcatalogview.loadingTheOfficialCatalog")}
+        <Spinner size="md" /> {localizeUi("ui.agents.agentcatalogview.loadingTheOfficialCatalog")}
       </div>
     );
   } else if (catalog.isError) {
@@ -643,15 +640,12 @@ export function AgentCatalogView() {
         className="mari-chrome-token-scope flex h-full min-h-0 flex-col overflow-hidden bg-[var(--marinara-editor-bg)]"
       >
         <header className="relative z-10 flex shrink-0 items-center gap-3 border-b border-[var(--border)]/50 bg-[var(--card)]/90 px-3 py-2 backdrop-blur-md md:px-6 md:py-3">
-          <button
-            type="button"
-            onClick={agentEntry ? () => go({ kind: "section", id: sectionOf(agentEntry) }) : closeAgentCatalog}
+          <SurfaceBackButton
+            onClick={agentEntry ? () => go({ kind: "section", id: sectionOf(agentEntry) }) : undefined}
+            label={backLabel}
             className="mari-chrome-control h-9 w-9 shrink-0 rounded-xl p-0 md:h-10 md:w-10"
-            title={backLabel}
-            aria-label={backLabel}
-          >
-            <ArrowLeft size="1rem" />
-          </button>
+            iconSize="1rem"
+          />
           <div className="min-w-0 flex-1">
             <p className="text-[0.625rem] font-semibold uppercase tracking-[0.24em] text-[var(--muted-foreground)]">
               {localizeUi("ui.agents.organizer.eyebrow")}
@@ -676,11 +670,16 @@ export function AgentCatalogView() {
             onClick={(event) => openMenu(null, event)}
           >
             {bulkActionPending ? (
-              <Loader2 size="0.95rem" className="animate-spin" aria-hidden="true" />
+              <Spinner size="md" aria-hidden="true" />
             ) : (
               <MoreHorizontal size="0.95rem" aria-hidden="true" />
             )}
           </button>
+          <SurfaceCloseButton
+            buttonClassName="mari-chrome-control h-9 w-9 shrink-0 rounded-xl p-0 md:h-10 md:w-10"
+            iconSize="1rem"
+            dividerClassName=""
+          />
         </header>
 
         {bulkProgress && (

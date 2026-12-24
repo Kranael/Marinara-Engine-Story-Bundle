@@ -4,10 +4,17 @@ import {
   MIN_AGENT_MAX_TOKENS,
   generationParametersSchema,
   isClaudeStrictRequestModel,
+  capabilityModelId,
+  rejectsClaudeAssistantPrefill,
   isGeminiStrictRequestModel,
   resolveProviderReasoningEffort,
+  GENERATION_PARAMETER_SEND_KEYS,
+  normalizeThinkingTagPairs,
+  type GenerationParameterSendMap,
+  type GenerationParameters,
 } from "@marinara-engine/shared";
 import type { BaseLLMProvider, ChatOptions } from "../llm/base-provider.js";
+import { isRecord } from "../../utils/large-json.js";
 import { parseExtra } from "./prompt-attachments.js";
 
 export function normalizeMaxContext(value: unknown): number | undefined {
@@ -45,7 +52,11 @@ export function resolveStoredMaxTokens(defaultParameters: unknown, calculatedMax
   return maxTokens.success ? maxTokens.data : calculatedMaxTokens;
 }
 
-/** Resolve the connection's standard generation defaults for non-preset generation paths. */
+/**
+ * Resolve the connection's standard generation defaults for non-preset generation paths. A caller that sends the
+ * reasoningEffort sizes its max tokens with withAlwaysOnThinkingHeadroom, so the medium named for Gemini 4 Argon and
+ * Carbon with nothing saved leaves room for the answer.
+ */
 export function resolveStoredChatOptions(
   defaultParameters: unknown,
   provider: string,
@@ -58,6 +69,11 @@ export function resolveStoredChatOptions(
     } catch {
       return {};
     }
+  }
+  if (parsed == null) {
+    // Nothing saved: Argon and Carbon still think at medium, so name that level as a saved Off would.
+    const reasoningEffort = resolveProviderReasoningEffort({ provider, model, reasoningEffort: undefined });
+    return reasoningEffort ? { reasoningEffort } : {};
   }
   const result = partialInput(generationParametersSchema).safeParse(parsed);
   if (!result.success) return {};
@@ -265,17 +281,25 @@ export function appendRoundGeminiParts(
  * not just this allowlist.
  */
 export function supportsAssistantReasoningPrefill(provider: string): boolean {
-  return ["openai", "openrouter", "nanogpt", "xai", "cohere", "arli", "zai", "custom"].includes(provider);
+  return ["openrouter", "nanogpt", "xai", "cohere", "arli", "zai", "custom"].includes(provider);
 }
 
 /**
  * Connections that refuse a request ending on an assistant message (a prefill): Claude (Subscription) with any model,
- * since its Agent SDK prompt is user-only, and by any provider Claude Opus 5.5 and Sonnet 5.5, and Gemini 4 Argon,
- * 3.5 Flash-Lite and 3.6 to 3.8 Flash. Their providers turn such a request into a continuation, so the Assistant
+ * since its Agent SDK prompt is user-only, and by any provider Claude Opus 5.5 and Sonnet 5.5, and Gemini 4 Argon and
+ * Carbon, 3.5 Flash-Lite and 3.6 to 3.8 Flash. Their providers turn such a request into a continuation, so the Assistant
  * Prefill goes into the chat history for them instead (endPromptOnAssistantPrefill).
  */
 export function rejectsFinalAssistantMessage(provider: string, model: string): boolean {
-  return provider === "claude_subscription" || isClaudeStrictRequestModel(model) || isGeminiStrictRequestModel(model);
+  return (
+    provider === "claude_subscription" ||
+    (provider === "anthropic" && rejectsClaudeAssistantPrefill(model)) ||
+    // Claude 4.5 cannot prefill while thinking, and the prompt is built before the effort is known, so its prefill
+    // always goes into the history. https://platform.claude.com/docs/en/build-with-claude/thinking
+    (provider === "anthropic" && /claude-(?:opus|sonnet|haiku)-4[.-]5(?:$|[-:])/u.test(capabilityModelId(model))) ||
+    isClaudeStrictRequestModel(model) ||
+    isGeminiStrictRequestModel(model, provider)
+  );
 }
 
 /**
@@ -288,4 +312,120 @@ export function keepsCodexDefaultEffort(
   ...layers: Array<{ reasoningEffort?: unknown } | null | undefined>
 ): boolean {
   return provider?.toLowerCase() === "openai_chatgpt" && layers.every((layer) => layer?.reasoningEffort == null);
+}
+
+export type StoredGenerationParameters = Partial<GenerationParameters>;
+
+export function resolveProviderTopK(topK: number): number | undefined {
+  const normalized = Number.isFinite(topK) ? Math.max(0, Math.trunc(topK)) : 0;
+  return normalized > 0 ? normalized : undefined;
+}
+
+export function normalizeServiceTier(value: unknown): "flex" | "priority" | null {
+  return value === "flex" || value === "priority" ? value : null;
+}
+
+export function mergeCustomParameters(
+  base: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(base ?? {})) {
+    if (!isUnsafeCustomParameterKey(key)) merged[key] = value;
+  }
+  if (!next) return merged;
+  for (const [key, value] of Object.entries(next)) {
+    if (isUnsafeCustomParameterKey(key)) continue;
+    if (value === undefined) continue;
+    const current = merged[key];
+    if (isRecord(current) && isRecord(value)) {
+      merged[key] = mergeCustomParameters(current, value);
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+function isUnsafeCustomParameterKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
+
+/** Parse connection/chat stored generation parameters without injecting schema defaults. */
+export function parseStoredGenerationParameters(raw: unknown): StoredGenerationParameters | null {
+  let parsed = raw;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+
+  const result = partialInput(generationParametersSchema).safeParse(parsed);
+  if (result.success) return result.data;
+
+  // Older installs or extension callers may leave one malformed field in an
+  // otherwise useful parameter blob. Salvage valid scalar fields instead of
+  // dropping the whole advanced-parameter fallback.
+  const source = parsed as Record<string, unknown>;
+  const out: StoredGenerationParameters = {};
+  // Each salvaged field is checked against its own schema, so a bad field drops only itself.
+  for (const key of [
+    "temperature",
+    "topP",
+    "topK",
+    "minP",
+    "maxTokens",
+    "maxContext",
+    "frequencyPenalty",
+    "presencePenalty",
+    "reasoningEffort",
+    "verbosity",
+    "serviceTier",
+    "customHeaders",
+  ] as const) {
+    if (source[key] === undefined) continue;
+    const field = generationParametersSchema.shape[key].safeParse(source[key]);
+    if (field.success) (out as Record<string, unknown>)[key] = field.data;
+  }
+  if (typeof source.assistantPrefill === "string") out.assistantPrefill = source.assistantPrefill;
+  if (typeof source.assistantReasoningPrefill === "string") {
+    out.assistantReasoningPrefill = source.assistantReasoningPrefill;
+  }
+  if (Array.isArray(source.customThinkingTags)) {
+    out.customThinkingTags = normalizeThinkingTagPairs(source.customThinkingTags);
+  }
+  if (isRecord(source.customParameters)) {
+    out.customParameters = mergeCustomParameters({}, source.customParameters);
+  }
+  if (isRecord(source.managedCustomParameters)) {
+    const managedCustomParameters = generationParametersSchema.shape.managedCustomParameters.safeParse(
+      source.managedCustomParameters,
+    );
+    if (managedCustomParameters.success) out.managedCustomParameters = managedCustomParameters.data;
+  }
+  if (isRecord(source.enabledParameters)) {
+    const enabledParameters: GenerationParameterSendMap = {};
+    for (const key of GENERATION_PARAMETER_SEND_KEYS) {
+      if (typeof source.enabledParameters[key] === "boolean") enabledParameters[key] = source.enabledParameters[key];
+    }
+    if (Object.keys(enabledParameters).length > 0) out.enabledParameters = enabledParameters;
+  }
+  for (const key of [
+    "squashSystemMessages",
+    "showThoughts",
+    "useMaxContext",
+    "strictRoleFormatting",
+    "singleUserMessage",
+  ] as const) {
+    const value = source[key];
+    if (typeof value === "boolean") out[key] = value;
+  }
+  if (Array.isArray(source.stopSequences) && source.stopSequences.every((item) => typeof item === "string")) {
+    out.stopSequences = source.stopSequences;
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }

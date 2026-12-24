@@ -20,6 +20,8 @@ export type AlertDialogState = AppDialogCommon & {
 
 export type ConfirmDialogState = AppDialogCommon & {
   kind: "confirm";
+  /** A checkbox above the buttons; the confirm then resolves `{ option: checked }`. */
+  option?: { label: string };
 };
 
 export type PromptDialogState = AppDialogCommon & {

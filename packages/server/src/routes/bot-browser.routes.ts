@@ -1,16 +1,14 @@
-// ──────────────────────────────────────────────
-// Routes: Browser (proxy to character sources)
-// ──────────────────────────────────────────────
 import type { FastifyInstance, FastifyPluginOptions } from "fastify";
 import { fetchBotBrowserJson, type BotBrowserJsonFetchOptions } from "../services/bot-browser/fetch-json.js";
 import { resolveValidatedImage, safeFetch } from "../utils/security.js";
+import { notFound } from "../utils/not-found.js";
 
 const CHUB_API_BASE = "https://api.chub.ai";
 const CHUB_AVATARS = "https://avatars.charhub.io";
 const AVATAR_PROXY_MAX_BYTES = 10 * 1024 * 1024;
 const CARD_DOWNLOAD_MAX_BYTES = 256 * 1024 * 1024;
 
-async function fetchAvatarImage(url: string, signal: AbortSignal) {
+export async function fetchAvatarImage(url: string, signal: AbortSignal) {
   const res = await safeFetch(url, {
     signal,
     policy: { allowedProtocols: ["https:"] },
@@ -29,7 +27,7 @@ export interface BotBrowserRoutesOptions extends FastifyPluginOptions {
 
 export async function botBrowserRoutes(app: FastifyInstance, options: BotBrowserRoutesOptions) {
   const fetchJson = options.fetchJson ?? fetchBotBrowserJson;
-  // ── Search characters on Chub ──
+  // Search characters on Chub
   app.get<{
     Querystring: {
       q?: string;
@@ -110,10 +108,8 @@ export async function botBrowserRoutes(app: FastifyInstance, options: BotBrowser
       params.set("username", username);
     }
 
-    // Token limits
     if (max_tokens) params.set("max_tokens", max_tokens);
 
-    // Tag filters
     if (tags) params.set("topics", tags);
     if (excludeTags) params.set("excludetopics", excludeTags);
 
@@ -131,7 +127,70 @@ export async function botBrowserRoutes(app: FastifyInstance, options: BotBrowser
     return data;
   });
 
-  // ── Get full character data from Chub ──
+  // Search lorebooks on Chub
+  // Chub ignores its NSFW filters for lorebooks (identical results either way), so none are sent.
+  app.get<{
+    Querystring: {
+      q?: string;
+      page?: string;
+      sort?: string;
+      tags?: string;
+      excludeTags?: string;
+      asc?: string;
+      max_days_ago?: string;
+      special_mode?: string;
+    };
+  }>("/chub/lorebooks/search", async (req) => {
+    const {
+      q = "",
+      page = "1",
+      sort = "download_count",
+      tags,
+      excludeTags,
+      asc,
+      max_days_ago,
+      special_mode,
+    } = req.query;
+    const params = new URLSearchParams({
+      search: q,
+      first: "48",
+      page,
+      namespace: "lorebooks",
+      chub: "true",
+      count: "true",
+      include_forks: "true",
+      venus: "false",
+    });
+    if (sort && sort !== "default") params.set("sort", sort);
+    if (asc === "true") params.set("asc", "true");
+    if (max_days_ago && max_days_ago !== "0") params.set("max_days_ago", max_days_ago);
+    if (special_mode) params.set("special_mode", special_mode);
+    if (tags) params.set("topics", tags);
+    if (excludeTags) params.set("excludetopics", excludeTags);
+
+    return fetchJson(`${CHUB_API_BASE}/search?${params}`, {
+      allowedHosts: ["api.chub.ai"],
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+  });
+
+  // Get a full lorebook (entries included) from Chub
+  // Search returns `lorebooks/<creator>/<slug>`; the detail API wants `<creator>/<slug>` (the prefix 404s).
+  app.get<{ Params: { "*": string } }>("/chub/lorebook/*", async (req, reply) => {
+    const rawPath = (req.params as Record<string, string>)["*"] ?? "";
+    const path = rawPath.replace(/^lorebooks\//, "");
+    const segments = path.split("/");
+    if (segments.length !== 2 || segments.some((segment) => !segment || segment === "." || segment === "..")) {
+      return reply.status(400).send({ error: "Invalid lorebook path" });
+    }
+    return fetchJson(`${CHUB_API_BASE}/api/lorebooks/${segments.map(encodeURIComponent).join("/")}?full=true`, {
+      allowedHosts: ["api.chub.ai"],
+      maxResponseBytes: 16 * 1024 * 1024,
+      headers: { Accept: "application/json" },
+    });
+  });
+
   app.get<{ Params: { "*": string } }>("/chub/character/*", async (req) => {
     const fullPath = (req.params as Record<string, string>)["*"];
     if (!fullPath) throw new Error("Missing character path");
@@ -147,7 +206,7 @@ export async function botBrowserRoutes(app: FastifyInstance, options: BotBrowser
     return data;
   });
 
-  // ── Download character card PNG from Chub (for import) ──
+  // Download character card PNG from Chub (for import)
   app.get<{ Params: { "*": string } }>("/chub/download/*", async (req, reply) => {
     const fullPath = (req.params as Record<string, string>)["*"];
     if (!fullPath) throw new Error("Missing character path");
@@ -175,7 +234,7 @@ export async function botBrowserRoutes(app: FastifyInstance, options: BotBrowser
     }
   });
 
-  // ── Proxy character avatar images (avoids CORS for thumbnails) ──
+  // Proxy character avatar images (avoids CORS for thumbnails)
   // `full=1` prefers the card PNG over the compressed `avatar.webp` thumbnail,
   // for the enlarged view. Both sources are tried either way, so a card that
   // only publishes one of them still resolves.
@@ -195,7 +254,7 @@ export async function botBrowserRoutes(app: FastifyInstance, options: BotBrowser
       const image =
         primary ??
         (await fetchAvatarImage(`${CHUB_AVATARS}/avatars/${encodeURI(fullPath)}/${sources[1]}`, controller.signal));
-      if (!image) return reply.status(404).send({ error: "Avatar not found" });
+      if (!image) return notFound(reply, "Avatar not found");
       return reply
         .header("Content-Type", image.mimeType)
         .header("Cache-Control", "public, max-age=86400")

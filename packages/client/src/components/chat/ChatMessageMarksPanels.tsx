@@ -1,13 +1,11 @@
-// ──────────────────────────────────────────────
 // Bookmarks and Trash lists shown inside the chat search panel
-// ──────────────────────────────────────────────
 import {
   MESSAGE_TRASH_RETENTION_DAYS,
   readMessageBookmark,
   type Message,
   type MessageTrashEntry,
 } from "@marinara-engine/shared";
-import { Bookmark, Loader2, RotateCcw, Trash2 } from "lucide-react";
+import { Bookmark, RotateCcw, Trash2 } from "lucide-react";
 import type { TFunction } from "i18next";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation as useUiTranslation } from "react-i18next";
@@ -16,6 +14,8 @@ import { useCharacterSummaries } from "../../hooks/use-characters";
 import { useDeleteTrashedMessages, useMessageTrash, useRestoreTrashedMessages } from "../../hooks/use-chats";
 import { cn } from "../../lib/utils";
 import { isMessageHiddenFromUser } from "../../lib/chat-message-visibility";
+import { Spinner } from "../ui/Spinner";
+import { formatShortDateTime } from "../../lib/format";
 
 const ROW_CLASS =
   "block w-full px-3 py-2.5 text-left transition-colors hover:bg-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--primary)]";
@@ -26,12 +26,6 @@ const ICON_BUTTON_CLASS =
 function snippet(content: string, max = 160): string {
   const text = content.replace(/\s+/gu, " ").trim();
   return text.length <= max ? text : `${text.slice(0, max).trim()}…`;
-}
-
-function formatWhen(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 function useSpeakerName(characterIds: string[]) {
@@ -94,7 +88,9 @@ export function ChatBookmarksList({
         >
           <span className="flex items-baseline gap-2 text-xs">
             <span className="min-w-0 truncate font-semibold text-[var(--primary)]">{speakerName(message)}</span>
-            <span className="ml-auto shrink-0 text-[var(--muted-foreground)]">{formatWhen(message.createdAt)}</span>
+            <span className="ml-auto shrink-0 text-[var(--muted-foreground)]">
+              {formatShortDateTime(message.createdAt)}
+            </span>
           </span>
           {bookmark.label && (
             <span className="mt-0.5 flex items-center gap-1 text-xs font-medium text-[var(--foreground)]">
@@ -159,7 +155,7 @@ const ChatTrashRow = memo(function ChatTrashRow({
       <div className="flex items-baseline gap-2 text-xs">
         <span className="min-w-0 truncate font-semibold text-[var(--foreground)]">{speaker}</span>
         <span className="ml-auto shrink-0 text-[var(--muted-foreground)]">
-          {localizeUi("ui.chat.messagetrash.deletedAt", { time: formatWhen(entry.deletedAt) })}
+          {localizeUi("ui.chat.messagetrash.deletedAt", { time: formatShortDateTime(entry.deletedAt) })}
         </span>
       </div>
       <p className="mt-1 line-clamp-2 break-words text-sm leading-5 text-[var(--muted-foreground)]">
@@ -289,7 +285,7 @@ export function ChatTrashList({ chatId, enabled }: { chatId: string; enabled: bo
   if (isLoading) {
     return (
       <div className="flex items-center justify-center gap-2 px-3 py-8 text-sm text-[var(--muted-foreground)]">
-        <Loader2 size="0.875rem" className="animate-spin" />
+        <Spinner size="sm" />
         {localizeUi("ui.chat.chatmessagesearch.loading")}
       </div>
     );

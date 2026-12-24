@@ -1,8 +1,6 @@
-// ──────────────────────────────────────────────
 // Settings profile builder: fill a profile's slots by drag or click,
 // then pick the chats that should use it.
-// ──────────────────────────────────────────────
-import { useId, useMemo, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -14,7 +12,9 @@ import {
   Image as ImageIcon,
   Languages,
   Link,
+  MessageSquare,
   Palette,
+  Share2,
   SlidersHorizontal,
   VenetianMask,
   Wrench,
@@ -25,12 +25,24 @@ import {
   isAgentConfigDeleted,
   isAgentManifestAvailableInChatMode,
   isRetiredBuiltInAgentId,
-  type Chat,
   type ChatMode,
   type ChatPreset,
   type ChatPresetSettings,
 } from "@marinara-engine/shared";
+import { CharacterSelect } from "../characters/CharacterSelect";
+import { LorebookListField, PresetPickerField } from "../ui/LibraryPickers";
 import { Modal } from "../ui/Modal";
+import { ConnectionSelect } from "../connections/ConnectionSelect";
+import { PickerField, PickerListField, PickerTileArt } from "../ui/PickerField";
+import { SHEET_BUTTON_PRIMARY } from "../ui/neutral-surface-styles";
+import { EditorSaveButton } from "../ui/EditorHeader";
+import { EditorSection, EditorShell } from "../ui/EditorShell";
+import { EditorRevertButton, EditorSaveFailedBanner, EditorSaveStatus } from "../ui/EditorSaveState";
+import type { EditorTabItem } from "../ui/EditorTabNavigation";
+import { useEditorLeaveSave } from "../../hooks/use-editor-leave-save";
+import { useEditorSaveState } from "../../hooks/use-editor-save-state";
+import { useEditorSections } from "../../hooks/use-editor-sections";
+import { profileApplyTargets } from "../../lib/chat-preset-apply";
 import {
   getActiveChatResourceDrag,
   getActiveChatResourceMouseDrag,
@@ -38,6 +50,7 @@ import {
   type ChatResourceDragPayload,
 } from "../../lib/chat-resource-drag";
 import { iconOf } from "../agents/organizer/organizer-model";
+import { PROFILE_MODES } from "../presets/profile-detail-id";
 import { api } from "../../lib/api-client";
 import { cn } from "../../lib/utils";
 import { chatBackgroundMetadataToUrl, chatBackgroundUrlToMetadata } from "../../lib/backgrounds";
@@ -47,17 +60,22 @@ import { usePresets } from "../../hooks/use-presets";
 import { usePersonas } from "../../hooks/use-characters";
 import { useLorebooks } from "../../hooks/use-lorebooks";
 import { useAgentConfigs } from "../../hooks/use-agents";
+import { useLibraryFolders } from "../../hooks/use-library-folders";
 import { isCustomToolSelectable, useCustomToolCapabilities, useCustomTools } from "../../hooks/use-custom-tools";
 import { useCapabilityAgentRegistry, useCapabilityCatalog } from "../../hooks/use-capability-packages";
 import { useChats } from "../../hooks/use-chats";
 import {
   useApplyChatPreset,
+  useChatPresets,
   useCreateChatPreset,
   useSaveChatPresetSettings,
   useSetActiveChatPreset,
   useUpdateChatPreset,
 } from "../../hooks/use-chat-presets";
 import { useUIStore } from "../../stores/ui.store";
+import { Checkbox } from "../ui/Checkbox";
+import { matchesMediaQuery } from "../../hooks/use-match-media";
+import { backgroundKeys } from "../../lib/query-keys";
 
 type SlotKey = "conn" | "preset" | "agent" | "tool" | "persona" | "bg" | "lore" | "img" | "params" | "mem" | "lang";
 type Item = { id: string; name: string; image?: string | null };
@@ -80,7 +98,9 @@ const SLOT_META: Record<SlotKey, { type: string; icon: typeof Link; multi?: bool
 
 /** Settings edited in Chat Settings, shown here as a summary the profile already holds. */
 const isParamsKey = (key: string) =>
-  ["chatParameters", "contextMessageLimit", "excludePastReasoning", "pastReasoningLimit"].includes(key);
+  ["chatParameters", "contextMessageLimit", "historyDropStep", "excludePastReasoning", "pastReasoningLimit"].includes(
+    key,
+  );
 const isMemoryKey = (key: string) =>
   /^(enableMemoryRecall|advancedMemory|longTermMemory|summary|semanticSummary|dayRolloverHour)/.test(key);
 const isTranslationKey = (key: string) =>
@@ -104,6 +124,16 @@ const GROUPS: Array<{ label: string; rows: SlotKey[][] }> = [
   { label: "chat.settingsProfile.builder.group.pictures", rows: [["img"]] },
   { label: "chat.settingsProfile.builder.group.behind", rows: [["params"], ["mem", "lang"]] },
 ];
+
+/** The page's sections: one per group, then where the profile applies. */
+const SECTIONS = [
+  { id: "chat", label: "Chat", labelKey: GROUPS[0]!.label, icon: MessageSquare },
+  { id: "story", label: "Story", labelKey: GROUPS[1]!.label, icon: BookOpen },
+  { id: "pictures", label: "Pictures", labelKey: GROUPS[2]!.label, icon: Palette },
+  { id: "behind", label: "Behind the scenes", labelKey: GROUPS[3]!.label, icon: Brain },
+  { id: "where", label: "Where it applies", labelKey: "chat.settingsProfile.builder.where", icon: Share2 },
+] as const satisfies readonly EditorTabItem<string>[];
+type SectionId = (typeof SECTIONS)[number]["id"];
 
 /** Lets the builder split the dialog into scrolling fields and a fixed footer. */
 const CONTENT_CLASS = "flex flex-col overflow-hidden! p-0!";
@@ -178,6 +208,35 @@ interface ChatProfileBuilderProps {
   /** Save and close without step 2 (the new chat wizard applies the profile itself). */
   saveOnly?: boolean;
   onSaved?: (profile: ChatPreset) => void;
+  /**
+   * `page` renders the editor as a full-page surface (the Presets panel's Profiles tab) on the shared editor shell
+   * instead of a dialog, with "Where it applies" as its last section instead of step 2. A new profile can pick its
+   * chat mode there.
+   */
+  variant?: "modal" | "page";
+  /** The page's editor-leave key (`profileDetailId:<id>`), so leaving saves first like the other editors. */
+  leaveKey?: string;
+}
+
+/** Saves on leave and reports dirty state, like the other center editors. Only mounted by the page variant. */
+function PageLeaveGuard({
+  leaveKey,
+  dirty,
+  save,
+  busy,
+}: {
+  leaveKey: string;
+  dirty: boolean;
+  save: () => Promise<boolean>;
+  busy: boolean;
+}) {
+  const setEditorDirty = useUIStore((s) => s.setEditorDirty);
+  useEditorLeaveSave(leaveKey, dirty, save, busy);
+  useEffect(() => {
+    setEditorDirty(dirty);
+  }, [dirty, setEditorDirty]);
+  useEffect(() => () => setEditorDirty(false), [setEditorDirty]);
+  return null;
 }
 
 export function ChatProfileBuilder(props: ChatProfileBuilderProps) {
@@ -189,17 +248,19 @@ export function ChatProfileBuilder(props: ChatProfileBuilderProps) {
 
 function ChatProfileBuilderBody({
   onClose,
-  mode,
+  mode: initialMode,
   profile,
   initialSettings,
   initialName,
   currentChatId,
   saveOnly = false,
   onSaved,
+  variant = "modal",
+  leaveKey,
 }: ChatProfileBuilderProps) {
   const { t } = useTranslation();
   const fieldId = useId();
-  const canDrag = !window.matchMedia("(pointer: coarse), (max-width: 639px)").matches;
+  const canDrag = !matchesMediaQuery("(pointer: coarse), (max-width: 639px)");
   const imageStyleProfiles = useUIStore((s) => s.imageStyleProfiles.profiles);
   const { data: connections } = useConnections();
   const { data: presets } = usePresets();
@@ -211,21 +272,41 @@ function ChatProfileBuilderBody({
   const { data: customTools } = useCustomTools();
   const { data: customToolCapabilities } = useCustomToolCapabilities();
   const { data: backgrounds } = useQuery({
-    queryKey: ["backgrounds"],
+    queryKey: backgroundKeys.all,
     queryFn: () => api.get<Array<{ filename: string; url: string }>>("/backgrounds"),
   });
-  const { data: chats } = useChats();
+  const { data: agentFolders } = useLibraryFolders("agents");
   const createPreset = useCreateChatPreset();
   const saveSettings = useSaveChatPresetSettings();
   const renamePreset = useUpdateChatPreset();
   const setActive = useSetActiveChatPreset();
   const applyPreset = useApplyChatPreset();
+  const { data: profileList } = useChatPresets();
+  const [activeSection, setActiveSection] = useState<SectionId>("chat");
+  // Fixed for this builder's life: a new page's key changes when its first save swaps in the real id, and a changed
+  // key would scroll the page back to the top.
+  const [sectionsKey] = useState(leaveKey ?? null);
+  const { contentRef, scrollToSection } = useEditorSections(
+    sectionsKey,
+    variant === "page",
+    "chat",
+    activeSection,
+    setActiveSection,
+  );
 
+  // Only a new profile on the page can change mode; a saved profile's mode is fixed.
+  const [mode, setMode] = useState<ChatMode>(initialMode);
+  const { data: chats, isPending: chatsPending } = useChats({ mode });
   const [name, setName] = useState(profile?.name ?? initialName ?? t("chat.settingsProfile.builder.defaultName"));
   const [settings, setSettings] = useState<ChatPresetSettings>(profile?.settings ?? initialSettings ?? {});
+  // On the page this is a pending request, saved with the profile; the modal's step 2 starts from the current state.
+  const [makeDefault, setMakeDefault] = useState(variant === "page" ? false : (profile?.isActive ?? false));
+  const snapshotOf = (wantsDefault: boolean) => JSON.stringify([name.trim(), mode, settings, wantsDefault]);
+  const snapshot = snapshotOf(makeDefault);
+  const savedSnapshot = useRef(snapshot);
+  const dirty = snapshot !== savedSnapshot.current;
   const [overSlot, setOverSlot] = useState<SlotKey | null>(null);
   const [saved, setSaved] = useState<ChatPreset | null>(null);
-  const [makeDefault, setMakeDefault] = useState(profile?.isActive ?? false);
   const [checkedChats, setCheckedChats] = useState<Set<string>>(() => new Set(currentChatId ? [currentChatId] : []));
   const [busy, setBusy] = useState(false);
 
@@ -318,17 +399,127 @@ function ChatProfileBuilderBody({
   };
 
   const trimmedName = name.trim();
+  // The profile as this builder last saved it. A new profile is created once; a later save (a save on leave, or
+  // another Save on the page) updates that one, and a rename compares against its last saved name.
+  const persistedRef = useRef<ChatPreset | null>(null);
+  // The saved profile the page works on, as the list holds it now (a star in the panel changes its isActive).
+  const savedProfile = saved ?? profile ?? null;
+  const liveProfile = savedProfile
+    ? ((profileList ?? []).find((item) => item.id === savedProfile.id) ?? savedProfile)
+    : null;
+  const isActiveNow = variant === "page" && !!liveProfile?.isActive;
+  // Back can save while a Save click is still running (or the other way round); both share one request, so a
+  // new profile is never created twice.
+  const inFlightRef = useRef<Promise<ChatPreset> | null>(null);
+  const persist = (): Promise<ChatPreset> =>
+    (inFlightRef.current ??= persistNow().finally(() => {
+      inFlightRef.current = null;
+    }));
+  const persistNow = async (): Promise<ChatPreset> => {
+    const target = persistedRef.current ?? profile;
+    let result: ChatPreset;
+    if (target) {
+      result = await saveSettings.mutateAsync({ id: target.id, settings });
+      if (trimmedName !== target.name) {
+        // The settings are saved even if the rename then fails: keep them as saved, under the name the server still
+        // has, so a retry renames and Revert keeps the saved settings.
+        persistedRef.current = result;
+        savedSnapshot.current = JSON.stringify([target.name, mode, settings, variant === "page" ? false : makeDefault]);
+        result = await renamePreset.mutateAsync({ id: target.id, name: trimmedName });
+      }
+    } else {
+      // A new profile starts from the open chat's settings, so its masked secrets are that chat's.
+      result = await createPreset.mutateAsync({
+        name: trimmedName.slice(0, 120),
+        mode,
+        settings,
+        fromChatId: initialSettings ? currentChatId : null,
+      });
+    }
+    persistedRef.current = result;
+    // The name, mode and settings are saved now. On the page a pending "Use for new chats" request stays unsaved
+    // until it succeeds, so a failed one leaves only that request to retry or revert.
+    savedSnapshot.current = variant === "page" ? snapshotOf(false) : snapshot;
+    if (variant === "page" && makeDefault) {
+      if (!isActiveNow) {
+        try {
+          await setActive.mutateAsync(result.id);
+        } catch (error) {
+          // The profile itself is saved; say which part failed, and savePage keeps this one toast.
+          toast.error(t("chat.settingsProfile.builder.defaultFailed"));
+          reportedRef.current = true;
+          throw error;
+        }
+      }
+      // The request is done: from here "Use for new chats" shows the profile's own state.
+      setMakeDefault(false);
+    }
+    return result;
+  };
+  const reportedRef = useRef(false);
+  /**
+   * The page's save, also run on leave (which leaves `notify` off: the page is closing, so the host must not swap
+   * the open profile under that leave). Resolves the profile's id on success, so the save state can name it.
+   */
+  const savePage = async (notify = true): Promise<string | false> => {
+    if (!trimmedName) {
+      // Stay on the page, but say why: a silent refusal looks like a dead Back button.
+      toast.error(t("chat.settingsProfile.builder.nameRequired"));
+      return false;
+    }
+    try {
+      // Not `onSaved?.(await persist())`: an absent onSaved would skip the save itself.
+      const result = await persist();
+      setSaved(result);
+      if (notify) onSaved?.(result);
+      return result.id;
+    } catch {
+      if (!reportedRef.current) toast.error(t("chat.settingsProfile.saveFailed"));
+      reportedRef.current = false;
+      return false;
+    }
+  };
+  // Set while a leave runs its save through the shared save state, which calls `savePage` without arguments.
+  const leavingRef = useRef(false);
+  const saving = createPreset.isPending || saveSettings.isPending || renamePreset.isPending || setActive.isPending;
+  const revertDraft = () => {
+    const [savedName, savedMode, savedSettings, savedDefault] = JSON.parse(savedSnapshot.current) as [
+      string,
+      ChatMode,
+      ChatPresetSettings,
+      boolean,
+    ];
+    setName(savedName);
+    setMode(savedMode);
+    setSettings(savedSettings);
+    setMakeDefault(savedDefault);
+  };
+  const applyHintId = useId();
+  const saveState = useEditorSaveState({
+    itemId: savedProfile?.id ?? leaveKey ?? null,
+    // A profile that was never saved counts as unsaved, so Save and Ctrl+S create it. Leaving still goes by `dirty`.
+    dirty: dirty || (variant === "page" && !liveProfile),
+    saving: saving || busy,
+    save: () => savePage(!leavingRef.current),
+    revert: revertDraft,
+    enabled: variant === "page",
+  });
+  // Through the shared save state, so a failed leave shows "Not saved" and the retry banner like a failed Save.
+  const saveOnLeave = async () => {
+    leavingRef.current = true;
+    try {
+      const saved = await saveState.requestSave();
+      // `undefined`: a Save is already running. `persist` joins that request instead of starting another.
+      return saved ?? (await savePage(false)) !== false;
+    } finally {
+      leavingRef.current = false;
+    }
+  };
   const handleSave = async () => {
     if (!trimmedName || busy) return;
     setBusy(true);
     try {
-      let result: ChatPreset;
-      if (profile) {
-        if (trimmedName !== profile.name) await renamePreset.mutateAsync({ id: profile.id, name: trimmedName });
-        result = await saveSettings.mutateAsync({ id: profile.id, settings });
-      } else {
-        result = await createPreset.mutateAsync({ name: trimmedName.slice(0, 120), mode, settings });
-      }
+      const result = await persist();
       onSaved?.(result);
       if (saveOnly) onClose();
       else setSaved(result);
@@ -340,24 +531,34 @@ function ChatProfileBuilderBody({
   };
 
   const modeChats = useMemo(
-    () =>
-      ((chats ?? []) as Chat[]).filter(
-        (chat) => chat.mode === mode && parseChatMetadata(chat.metadata).multiplayer == null,
-      ),
-    [chats, mode],
+    () => (chats ?? []).filter((chat) => parseChatMetadata(chat.metadata).multiplayer == null),
+    [chats],
   );
+  const modeChatIds = modeChats.map((chat) => chat.id);
+  /** Applies a saved profile to these chats and says how it went. */
+  const applyToChats = async (presetId: string, ids: string[]) => {
+    const results = await Promise.allSettled(ids.map((chatId) => applyPreset.mutateAsync({ presetId, chatId })));
+    const failed = results.filter((result) => result.status === "rejected").length;
+    if (failed > 0) toast.error(t("chat.settingsProfile.builder.applyFailed", { count: failed }));
+    else if (ids.length > 0) toast.success(t("chat.settingsProfile.builder.applied", { count: ids.length }));
+  };
+  // The page applies the saved profile when asked, and only while nothing is unsaved: never a draft.
+  const pageApplyIds = profileApplyTargets(liveProfile?.id, dirty, checkedChats, modeChatIds);
+  const handleApplyPage = async () => {
+    if (!liveProfile || !pageApplyIds.length || busy || saving) return;
+    setBusy(true);
+    try {
+      await applyToChats(liveProfile.id, pageApplyIds);
+    } finally {
+      setBusy(false);
+    }
+  };
   const handleApply = async () => {
     if (!saved || busy) return;
     setBusy(true);
     try {
       if (makeDefault && !saved.isActive) await setActive.mutateAsync(saved.id);
-      const ids = [...checkedChats].filter((id) => modeChats.some((chat) => chat.id === id));
-      const results = await Promise.allSettled(
-        ids.map((chatId) => applyPreset.mutateAsync({ presetId: saved.id, chatId })),
-      );
-      const failed = results.filter((result) => result.status === "rejected").length;
-      if (failed > 0) toast.error(t("chat.settingsProfile.builder.applyFailed", { count: failed }));
-      else if (ids.length > 0) toast.success(t("chat.settingsProfile.builder.applied", { count: ids.length }));
+      await applyToChats(saved.id, profileApplyTargets(saved.id, false, checkedChats, modeChatIds));
       onClose();
     } catch {
       // Chat applies are settled above, so only the default switch can throw here.
@@ -365,6 +566,158 @@ function ChatProfileBuilderBody({
     } finally {
       setBusy(false);
     }
+  };
+
+  // The Agents panel files custom agents by their config id, while a profile stores their type.
+  const agentFolderList = useMemo(() => {
+    const typeById = new Map((agentConfigs ?? []).map((config) => [config.id, config.type]));
+    return (agentFolders ?? []).map((folder) => ({
+      ...folder,
+      itemIds: folder.itemIds.map((id) => typeById.get(id) ?? id),
+    }));
+  }, [agentConfigs, agentFolders]);
+
+  const setSlot = (key: SlotKey, ids: string[]) => setSettings((prev) => withSlot(key, prev, ids));
+  /** A new profile's slots after a mode switch: the same filters the `library` memo applies to that mode. */
+  const keepForMode = (prev: ChatPresetSettings, next: ChatMode): ChatPresetSettings => {
+    let out = next === "roleplay" ? prev : withSlot("preset", prev, []);
+    const manifests = new Map((agentManifests ?? []).map((manifest) => [manifest.id, manifest]));
+    out = withSlot(
+      "agent",
+      out,
+      slotIds("agent", out).filter((id) => {
+        const manifest = manifests.get(id);
+        return !manifest || isAgentManifestAvailableInChatMode(next, manifest);
+      }),
+    );
+    if (next !== "conversation") {
+      out = withSlot(
+        "tool",
+        out,
+        slotIds("tool", out).filter((id) => id !== "update_about_me"),
+      );
+    }
+    return out;
+  };
+  const toggleInSlot = (key: SlotKey, id: string) =>
+    setSettings((prev) => {
+      const current = slotIds(key, prev);
+      return withSlot(key, prev, current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+    });
+  const addToSlot = (key: SlotKey, add: string[]) =>
+    setSettings((prev) => withSlot(key, prev, Array.from(new Set([...slotIds(key, prev), ...add]))));
+
+  // A slot's field: the shared picker window (#9077) instead of a native select. Presets, lorebooks
+  // and personas use their shared fields; the rest show their picture or their library's gradient tile.
+  const renderPicker = (key: SlotKey, ids: string[]) => {
+    const meta = SLOT_META[key];
+    const ariaLabel = label(key);
+    const pickOne = (id: string) => setSlot(key, id ? [id] : []);
+    const fieldClass =
+      "min-h-11 w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-sm font-normal text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]";
+    if (key === "preset")
+      return (
+        <PresetPickerField
+          value={ids[0] ?? ""}
+          presets={presets ?? []}
+          ariaLabel={ariaLabel}
+          noneLabel={t("chat.settingsProfile.builder.none")}
+          missingLabel={ids[0]}
+          triggerClassName={fieldClass}
+          onChange={pickOne}
+        />
+      );
+    if (key === "lore")
+      return (
+        <LorebookListField
+          lorebooks={lorebooks ?? []}
+          selectedIds={ids}
+          onToggle={(id) => toggleInSlot(key, id)}
+          onAdd={(add) => addToSlot(key, add)}
+          ariaLabel={ariaLabel}
+          keepMissing
+          triggerClassName={fieldClass}
+        />
+      );
+    if (key === "persona")
+      return (
+        <CharacterSelect
+          kind="persona"
+          allowNone
+          withCharacters={false}
+          value={ids[0] ? { persona: ids[0] } : null}
+          onChange={(next) => pickOne(next && "persona" in next ? next.persona : "")}
+          aria-label={ariaLabel}
+          title={ariaLabel}
+          className={fieldClass}
+        />
+      );
+    if (key === "conn")
+      return (
+        <ConnectionSelect
+          kind="chat"
+          value={ids[0] ?? null}
+          onChange={(next) => pickOne(next ?? "")}
+          defaultLabel={t("chat.settingsProfile.builder.none")}
+          aria-label={ariaLabel}
+          title={ariaLabel}
+          className={fieldClass}
+        />
+      );
+    const items = library[key].map((item) => ({
+      id: item.id,
+      label: item.name,
+      icon: <PickerTileArt src={item.image} type={meta.type} icon={meta.icon} />,
+      smallIcon: <PickerTileArt src={item.image} type={meta.type} icon={meta.icon} className="h-6 w-6 rounded-md" />,
+    }));
+    const texts = {
+      searchLabel: t("chat.wizard.select.search"),
+      emptyLabel: t("chat.settingsProfile.builder.noItems"),
+      noMatchesLabel: t("ui.lorebooks.linkedresourcepicker.noMatches"),
+    };
+    if (meta.multi)
+      return (
+        <PickerListField
+          items={items}
+          folders={key === "agent" ? agentFolderList : undefined}
+          selectedIds={ids}
+          onToggle={(id) => toggleInSlot(key, id)}
+          onAdd={(add) => addToSlot(key, add)}
+          title={ariaLabel}
+          triggerLabel={t(
+            key === "tool" ? "chat.settingsProfile.builder.chooseTools" : "chat.settingsProfile.builder.chooseAgents",
+          )}
+          triggerIcon={
+            key === "tool" ? (
+              <Wrench size="0.875rem" aria-hidden="true" className="shrink-0 text-[var(--muted-foreground)]" />
+            ) : (
+              <Bot size="0.875rem" aria-hidden="true" className="shrink-0 text-[var(--muted-foreground)]" />
+            )
+          }
+          triggerClassName={fieldClass}
+          ariaLabel={ariaLabel}
+          removeLabel={(name) => t("chat.settingsProfile.builder.remove", { name })}
+          keepMissing
+          {...texts}
+          searchLabel={t(
+            key === "tool"
+              ? "ui.chatSettings.functioncallingsection.searchFunctions"
+              : "ui.agents.agentcatalogview.searchAgents",
+          )}
+        />
+      );
+    return (
+      <PickerField
+        value={ids[0] ?? ""}
+        items={items}
+        ariaLabel={ariaLabel}
+        noneLabel={t("chat.settingsProfile.builder.none")}
+        missingLabel={ids[0]}
+        triggerClassName={fieldClass}
+        onChange={pickOne}
+        {...texts}
+      />
+    );
   };
 
   const renderSlot = (key: SlotKey) => {
@@ -432,71 +785,8 @@ function ChatProfileBuilderBody({
                 ids.length ? "chat.settingsProfile.builder.savedSettings" : "chat.settingsProfile.builder.summaryHelp",
               )}
             </span>
-          ) : key === "tool" ? (
-            <div
-              role="group"
-              aria-labelledby={`${fieldId}-${key}`}
-              className="max-h-44 overflow-y-auto overscroll-contain rounded-lg border border-[var(--border)] bg-[var(--secondary)] p-1"
-            >
-              {[
-                ...items,
-                ...ids.filter((id) => !items.some((item) => item.id === id)).map((id) => ({ id, name: id })),
-              ].map((item) => (
-                <label
-                  key={item.id}
-                  className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm text-[var(--foreground)] hover:bg-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--ring)]"
-                >
-                  <input
-                    type="checkbox"
-                    checked={ids.includes(item.id)}
-                    onChange={(event) => {
-                      const checked = event.target.checked;
-                      setSettings((prev) => {
-                        const current = slotIds(key, prev);
-                        return withSlot(
-                          key,
-                          prev,
-                          checked ? [...current, item.id] : current.filter((id) => id !== item.id),
-                        );
-                      });
-                    }}
-                    className="h-4 w-4 shrink-0 accent-[var(--primary)]"
-                  />
-                  <span className="min-w-0 break-words">{item.name}</span>
-                </label>
-              ))}
-            </div>
           ) : (
-            <select
-              aria-labelledby={`${fieldId}-${key}`}
-              multiple={!!meta.multi}
-              size={meta.multi ? Math.min(5, Math.max(2, items.length)) : undefined}
-              value={meta.multi ? ids : (ids[0] ?? "")}
-              onChange={(event) =>
-                setSettings((prev) =>
-                  withSlot(
-                    key,
-                    prev,
-                    Array.from(event.target.selectedOptions, (option) => option.value).filter(Boolean),
-                  ),
-                )
-              }
-              className="min-h-11 w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-sm font-normal text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-            >
-              {!meta.multi && <option value="">{t("chat.settingsProfile.builder.none")}</option>}
-              {ids
-                .filter((id) => !items.some((item) => item.id === id))
-                .map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
-              {items.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
+            renderPicker(key, ids)
           )}
         </div>
         {!summary && items.length === 0 && (
@@ -517,87 +807,237 @@ function ChatProfileBuilderBody({
   };
 
   const bodyClass = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4 text-left";
-  const footer = (children: ReactNode) => (
-    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] px-5 py-3">{children}</div>
-  );
   const buttonClass =
     "min-h-9 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:outline-none disabled:opacity-50";
   const primaryClass =
     "min-h-9 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:outline-none disabled:opacity-50";
   const checkClass = "h-4 w-4 shrink-0 accent-[var(--primary)]";
 
-  if (saved) {
-    const count = [...checkedChats].filter((id) => modeChats.some((chat) => chat.id === id)).length;
-    return (
-      <Modal
-        open
-        onClose={onClose}
-        title={t("chat.settingsProfile.builder.useTitle", { name: saved.name })}
-        width="max-w-lg"
-        contentClassName={CONTENT_CLASS}
-      >
-        <div className={bodyClass}>
-          <label className="flex min-h-11 items-center gap-3 rounded-lg bg-[var(--secondary)] px-3 py-2">
-            <input
-              type="checkbox"
-              autoFocus
-              className={checkClass}
-              checked={makeDefault}
-              onChange={(event) => setMakeDefault(event.target.checked)}
-            />
-            <span className="flex flex-col">
-              <span className="text-sm text-[var(--foreground)]">
-                {t(`chat.settingsProfile.builder.newChats.${mode}`)}
-              </span>
-              <span className="text-xs text-[var(--muted-foreground)]">
-                {t("chat.settingsProfile.builder.makeDefault")}
-              </span>
-            </span>
-          </label>
-          <span className="text-[0.6875rem] font-semibold tracking-wider text-[var(--muted-foreground)] uppercase">
-            {t("chat.settingsProfile.builder.existingChats")}
-          </span>
-          {modeChats.length === 0 ? (
-            <span className="text-xs text-[var(--muted-foreground)]">{t("chat.settingsProfile.builder.noChats")}</span>
-          ) : (
-            <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
-              {modeChats.map((chat) => (
-                <label
-                  key={chat.id}
-                  className="flex min-h-10 items-center gap-3 rounded-lg px-3 py-1.5 hover:bg-[var(--accent)]"
-                >
-                  <input
-                    type="checkbox"
-                    className={checkClass}
-                    checked={checkedChats.has(chat.id)}
-                    onChange={(event) =>
-                      setCheckedChats((prev) => {
-                        const next = new Set(prev);
-                        if (event.target.checked) next.add(chat.id);
-                        else next.delete(chat.id);
-                        return next;
-                      })
-                    }
-                  />
-                  <span className="truncate text-sm text-[var(--foreground)]">{chat.name}</span>
-                </label>
-              ))}
-            </div>
-          )}
+  const count = profileApplyTargets(saved?.id, false, checkedChats, modeChatIds).length;
+  const makeDefaultField = (
+    <label className="flex min-h-11 items-center gap-3 rounded-lg bg-[var(--secondary)] px-3 py-2">
+      <Checkbox
+        autoFocus={variant === "modal"}
+        className={checkClass}
+        checked={makeDefault || isActiveNow}
+        disabled={isActiveNow}
+        onChange={(event) => setMakeDefault(event.target.checked)}
+      />
+      <span className="flex flex-col">
+        <span className="text-sm text-[var(--foreground)]">{t(`chat.settingsProfile.builder.newChats.${mode}`)}</span>
+        <span className="text-xs text-[var(--muted-foreground)]">
+          {t(isActiveNow ? "chat.settingsProfile.default.current" : "chat.settingsProfile.builder.makeDefault")}
+        </span>
+      </span>
+    </label>
+  );
+  const existingChats = (
+    <>
+      <span className="text-[0.6875rem] font-semibold tracking-wider text-[var(--muted-foreground)] uppercase">
+        {t("chat.settingsProfile.builder.existingChats")}
+      </span>
+      {modeChats.length === 0 ? (
+        !chatsPending && (
+          <span className="text-xs text-[var(--muted-foreground)]">{t("chat.settingsProfile.builder.noChats")}</span>
+        )
+      ) : (
+        <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
+          {modeChats.map((chat) => (
+            <label
+              key={chat.id}
+              className="flex min-h-10 items-center gap-3 rounded-lg px-3 py-1.5 hover:bg-[var(--accent)]"
+            >
+              <Checkbox
+                className={checkClass}
+                checked={checkedChats.has(chat.id)}
+                onChange={(event) =>
+                  setCheckedChats((prev) => {
+                    const next = new Set(prev);
+                    if (event.target.checked) next.add(chat.id);
+                    else next.delete(chat.id);
+                    return next;
+                  })
+                }
+              />
+              <span className="truncate text-sm text-[var(--foreground)]">{chat.name}</span>
+            </label>
+          ))}
         </div>
-        {footer(
-          <>
-            <span className="min-w-40 flex-1 text-xs text-[var(--muted-foreground)]">
-              {t("chat.settingsProfile.builder.stepTwoHint")}
-            </span>
-            <button type="button" className={primaryClass} disabled={busy} onClick={handleApply}>
-              {count > 0
-                ? t("chat.settingsProfile.builder.applyTo", { count })
-                : t("chat.settingsProfile.builder.done")}
-            </button>
-          </>,
-        )}
-      </Modal>
+      )}
+    </>
+  );
+  const stepTwo = saved && variant === "modal" && (
+    <Modal
+      open
+      onClose={onClose}
+      title={t("chat.settingsProfile.builder.useTitle", { name: saved.name })}
+      width="max-w-lg"
+      contentClassName={CONTENT_CLASS}
+      footer={
+        <>
+          <button type="button" className={SHEET_BUTTON_PRIMARY} disabled={busy} onClick={handleApply}>
+            {count > 0 ? t("chat.settingsProfile.builder.applyTo", { count }) : t("chat.settingsProfile.builder.done")}
+          </button>
+          <span className="text-center text-xs text-[var(--muted-foreground)]">
+            {t("chat.settingsProfile.builder.stepTwoHint")}
+          </span>
+        </>
+      }
+    >
+      <div className={bodyClass}>
+        {makeDefaultField}
+        {existingChats}
+      </div>
+    </Modal>
+  );
+  if (stepTwo) return stepTwo;
+
+  const nameInput = (className: string) => (
+    <input
+      value={name}
+      onChange={(event) => setName(event.target.value)}
+      maxLength={120}
+      aria-label={t("chat.settingsProfile.builder.nameLabel")}
+      className={className}
+    />
+  );
+  const modeBadge = (
+    <span className="shrink-0 rounded-md border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted-foreground)]">
+      {t(`chat.settingsProfile.builder.mode.${mode}`)}
+    </span>
+  );
+  // The pills of the Profiles tab's mode filter (agents/AgentModeFilter.tsx), without All.
+  const modePicker = (
+    <div className="flex flex-wrap gap-1" role="group" aria-label={t("chat.settingsProfile.builder.modeLabel")}>
+      {PROFILE_MODES.map((value) => (
+        <button
+          key={value}
+          type="button"
+          className={cn(
+            "mari-chrome-control h-8 min-h-8 flex-auto px-3 text-[0.625rem]",
+            mode === value && "mari-chrome-control--selected",
+          )}
+          aria-pressed={mode === value}
+          disabled={busy || saving}
+          onClick={() => {
+            if (value === mode) return;
+            // Keep the slots both modes share; drop only what the new mode can't hold.
+            setMode(value);
+            setSettings((prev) => keepForMode(prev, value));
+          }}
+        >
+          {t(`chat.settingsProfile.builder.mode.${value}`)}
+        </button>
+      ))}
+    </div>
+  );
+  const groupRows = (group: (typeof GROUPS)[number]) =>
+    group.rows
+      .map((row) => row.filter((key) => slots.includes(key)))
+      .filter((row) => row.length > 0)
+      .map((row) => (
+        <div key={row.join()} className={cn("grid gap-2", row.length > 1 && "sm:grid-cols-2")}>
+          {row.map(renderSlot)}
+        </div>
+      ));
+  const fields = GROUPS.map((group) => (
+    <section key={group.label} className="flex flex-col gap-2">
+      <h3 className="pl-0.5 text-[0.6875rem] font-semibold tracking-wider text-[var(--muted-foreground)] uppercase">
+        {t(group.label)}
+      </h3>
+      {groupRows(group)}
+    </section>
+  ));
+  const footer = (
+    <div className="flex flex-wrap items-center gap-2 px-5 py-3">
+      <span className="min-w-40 flex-1 text-xs text-[var(--muted-foreground)]">
+        {t("chat.settingsProfile.builder.filled", { filled, total: slots.length })}
+      </span>
+      <div className="ml-auto flex gap-2">
+        <button type="button" className={buttonClass} onClick={onClose}>
+          {t("chat.settingsProfile.saveChoice.cancel")}
+        </button>
+        <button type="button" className={primaryClass} disabled={!trimmedName || busy} onClick={handleSave}>
+          {t(saveOnly ? "chat.settingsProfile.builder.save" : "chat.settingsProfile.builder.saveAndChoose")}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (variant === "page") {
+    const applyBlocked = !liveProfile || dirty;
+    // Once the profile exists its mode is fixed, even when a failed default request kept it out of `saved`.
+    const modeFixed = !!savedProfile || !!persistedRef.current;
+    const sectionStatus = (id: SectionId) => {
+      const group = GROUPS[SECTIONS.findIndex((section) => section.id === id)];
+      if (!group) return null;
+      const keys = group.rows.flat().filter((key) => slots.includes(key));
+      const filledHere = keys.filter((key) => slotIds(key, settings).length > 0).length;
+      return {
+        text: t("chat.settingsProfile.builder.sectionStatus", { filled: filledHere, total: keys.length }),
+        ...(filledHere === 0 && { tone: "todo" as const }),
+      };
+    };
+    return (
+      <div data-settings-profile-editor className="mari-editor-shell flex min-h-0 flex-1 flex-col overflow-hidden">
+        {leaveKey && <PageLeaveGuard leaveKey={leaveKey} dirty={dirty} save={saveOnLeave} busy={busy || saving} />}
+        <EditorShell
+          sections={SECTIONS}
+          activeSection={activeSection}
+          onSectionChange={scrollToSection}
+          getSectionStatus={sectionStatus}
+          banner={<EditorSaveFailedBanner state={saveState} />}
+          contentRef={contentRef}
+          contentInnerClassName="space-y-6"
+          busy={busy || saving}
+          icon={<SlidersHorizontal size="1.125rem" className="max-md:!h-[0.875rem] max-md:!w-[0.875rem]" />}
+          iconClassName="mari-panel-gradient-surface mari-panel-gradient--settings"
+          title={nameInput("mari-editor-title-input min-w-0 flex-1 placeholder:text-[var(--marinara-editor-muted)]")}
+          meta={modeFixed ? modeBadge : undefined}
+          actions={
+            <>
+              <EditorSaveStatus status={saveState.status} />
+              <EditorRevertButton state={{ ...saveState, canRevert: saveState.canRevert && dirty }} />
+              <EditorSaveButton
+                label={t("chat.settingsProfile.builder.save")}
+                onClick={() => void saveState.requestSave()}
+                disabled={!saveState.canSave || !trimmedName}
+              />
+            </>
+          }
+        >
+          {!modeFixed && modePicker}
+          {GROUPS.map((group, index) => (
+            <EditorSection key={group.label} id={SECTIONS[index]!.id} className="flex flex-col gap-2">
+              {groupRows(group)}
+            </EditorSection>
+          ))}
+          <EditorSection id="where" className="flex flex-col gap-3">
+            {makeDefaultField}
+            {existingChats}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={primaryClass}
+                disabled={busy || saving || pageApplyIds.length === 0}
+                aria-describedby={applyHintId}
+                onClick={() => void handleApplyPage()}
+              >
+                {pageApplyIds.length > 0
+                  ? t("chat.settingsProfile.builder.applyTo", { count: pageApplyIds.length })
+                  : t("chat.settingsProfile.builder.apply")}
+              </button>
+              <span id={applyHintId} className="min-w-40 flex-1 text-xs text-[var(--muted-foreground)]">
+                {t(
+                  applyBlocked
+                    ? "chat.settingsProfile.builder.applyNeedsSave"
+                    : "chat.settingsProfile.builder.stepTwoHint",
+                )}
+              </span>
+            </div>
+          </EditorSection>
+        </EditorShell>
+      </div>
     );
   }
 
@@ -606,6 +1046,7 @@ function ChatProfileBuilderBody({
       open
       onClose={onClose}
       title={t(profile ? "chat.settingsProfile.builder.editTitle" : "chat.settingsProfile.builder.newTitle")}
+      closeButtonClassName="max-sm:hidden"
       width="max-w-3xl"
       mobileFullscreen
       modeless
@@ -613,50 +1054,14 @@ function ChatProfileBuilderBody({
     >
       <div className={cn(bodyClass, "gap-4")}>
         <div className="flex items-center gap-2">
-          <input
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            maxLength={120}
-            aria-label={t("chat.settingsProfile.builder.nameLabel")}
-            className="min-h-9 min-w-0 flex-1 rounded-lg bg-[var(--secondary)] px-3 text-sm font-semibold text-[var(--foreground)] ring-1 ring-transparent outline-none focus:ring-[var(--ring)]"
-          />
-          <span className="shrink-0 rounded-md border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted-foreground)]">
-            {t(`chat.settingsProfile.builder.mode.${mode}`)}
-          </span>
+          {nameInput(
+            "min-h-9 min-w-0 flex-1 rounded-lg bg-[var(--secondary)] px-3 text-sm font-semibold text-[var(--foreground)] ring-1 ring-transparent outline-none focus:ring-[var(--ring)]",
+          )}
+          {modeBadge}
         </div>
-        {GROUPS.map((group) => {
-          const rows = group.rows
-            .map((row) => row.filter((key) => slots.includes(key)))
-            .filter((row) => row.length > 0);
-          return (
-            <section key={group.label} className="flex flex-col gap-2">
-              <h3 className="pl-0.5 text-[0.6875rem] font-semibold tracking-wider text-[var(--muted-foreground)] uppercase">
-                {t(group.label)}
-              </h3>
-              {rows.map((row) => (
-                <div key={row.join()} className={cn("grid gap-2", row.length > 1 && "sm:grid-cols-2")}>
-                  {row.map(renderSlot)}
-                </div>
-              ))}
-            </section>
-          );
-        })}
+        {fields}
       </div>
-      <div className="flex flex-col border-t border-[var(--border)]">
-        <div className="flex flex-wrap items-center gap-2 px-5 py-3">
-          <span className="min-w-40 flex-1 text-xs text-[var(--muted-foreground)]">
-            {t("chat.settingsProfile.builder.filled", { filled, total: slots.length })}
-          </span>
-          <div className="ml-auto flex gap-2">
-            <button type="button" className={buttonClass} onClick={onClose}>
-              {t("chat.settingsProfile.saveChoice.cancel")}
-            </button>
-            <button type="button" className={primaryClass} disabled={!trimmedName || busy} onClick={handleSave}>
-              {t(saveOnly ? "chat.settingsProfile.builder.save" : "chat.settingsProfile.builder.saveAndChoose")}
-            </button>
-          </div>
-        </div>
-      </div>
+      <div className="flex flex-col border-t border-[var(--border)]">{footer}</div>
     </Modal>
   );
 }

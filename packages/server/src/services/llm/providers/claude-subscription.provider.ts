@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // LLM Provider — Claude (Subscription via Claude Agent SDK)
-// ──────────────────────────────────────────────
 //
 // Routes chat requests through the locally-installed Claude Agent SDK so the
 // signed-in Pro / Max subscription is used for billing instead of an
@@ -20,14 +18,13 @@
 //     same mechanism Zed and other IDE integrations use.
 //   • SDK docs: https://docs.anthropic.com/en/docs/claude-code/sdk
 //
-import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, join, resolve } from "../../../platform/host-path.js";
 import {
   isClaudeAdaptiveOnlyNoSamplingModel,
   isClaudeSonnet55Model,
   isClaudeStrictRequestModel,
+  isClaudeManualThinkingModel,
+  resolveProviderReasoningEffort,
   shouldSuppressUnknownModelParameters,
 } from "@marinara-engine/shared";
 import {
@@ -39,17 +36,21 @@ import {
 } from "../base-provider.js";
 import { resolveAnthropicAdaptiveEffort, supportsAnthropicThinkingDisable } from "./anthropic.provider.js";
 import { logger } from "../../../lib/logger.js";
+import { pathExists } from "../../../platform/files.js";
 import { isClaudeSubscriptionResumeEnabled } from "../../../config/runtime-config.js";
 import {
   assembleEntries,
-  buildAssistantPrefillContinuationPrompt,
   currentToSdkUserMessage,
-  SDK_VERSION,
   splitHistoryForResume,
-  type SdkUserMessageForPrompt,
 } from "./claude-subscription/jsonl-entries.js";
 import { ResumeSessionStore, resumeScratchCwd } from "./claude-subscription/session-store.js";
-import { claudeCodeExecutableOption } from "./claude-subscription/installed-cli.js";
+import { claudeCodeExecutableOption, SDK_VERSION } from "./claude-subscription/installed-cli.js";
+import {
+  collectSdkErrorDetails,
+  extractSystemPrompt,
+  renderTranscript,
+  singleMessageIterable,
+} from "./claude-subscription/sdk-format.js";
 
 /**
  * Standard API cost equivalents, not subscription billing. Claude chooses its
@@ -71,7 +72,7 @@ const CHAT_CONTEXT_PLUGIN_FILES = [".claude-plugin/plugin.json", "hooks/hooks.js
  * so a load error reported there arrives too late to stop it.
  */
 export function assertChatContextPlugin(dir = CHAT_CONTEXT_PLUGIN_DIR): void {
-  const missing = CHAT_CONTEXT_PLUGIN_FILES.filter((file) => !existsSync(join(dir, file)));
+  const missing = CHAT_CONTEXT_PLUGIN_FILES.filter((file) => !pathExists(join(dir, file)));
   if (missing.length > 0) {
     throw new Error(
       `Claude (Subscription) needs Marinara's chat-context plugin, which keeps your account email and this computer's details out of the prompt. Missing from ${dir}: ${missing.join(", ")}. Reinstall or update Marinara, then try again.`,
@@ -113,43 +114,6 @@ export function loadSdk(): Promise<SdkModule> {
     });
   }
   return cachedSdk;
-}
-
-const SDK_ERROR_DETAIL_LIMIT = 1600;
-
-function compactSdkErrorText(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const compact = value.trim().replace(/\s+/g, " ");
-  return compact ? compact.slice(0, SDK_ERROR_DETAIL_LIMIT) : null;
-}
-
-function collectSdkErrorDetails(err: unknown, seen = new Set<unknown>()): string[] {
-  if (!err || seen.has(err)) return [];
-  seen.add(err);
-
-  const parts: string[] = [];
-  if (err instanceof Error) {
-    const message = compactSdkErrorText(err.message);
-    if (message) parts.push(message);
-  } else {
-    const message = compactSdkErrorText(String(err));
-    if (message && message !== "[object Object]") parts.push(message);
-  }
-
-  if (typeof err === "object") {
-    const record = err as Record<string, unknown>;
-    for (const key of ["stderr", "stdout", "details", "detail", "code", "status"]) {
-      const value = compactSdkErrorText(record[key]);
-      if (value) parts.push(`${key}: ${value}`);
-    }
-    const errors = record.errors;
-    if (Array.isArray(errors)) {
-      for (const item of errors) parts.push(...collectSdkErrorDetails(item, seen));
-    }
-    if (record.cause) parts.push(...collectSdkErrorDetails(record.cause, seen));
-  }
-
-  return Array.from(new Set(parts));
 }
 
 function formatClaudeSdkError(err: unknown): string {
@@ -196,81 +160,6 @@ export function stopIfClaudeCodeExposesMcp(
 /** @internal Test-only seam. Replaces the cached SDK module with a fake or clears it. */
 export function __setSdkForTesting(mod: Pick<SdkModule, "query"> | null): void {
   cachedSdk = mod ? (Promise.resolve(mod as SdkModule) as Promise<SdkModule>) : null;
-}
-
-/**
- * Wrap a single SDK-shaped user message in an AsyncIterable suitable for the
- * SDK's `prompt: AsyncIterable<SDKUserMessage>` form. We yield once and
- * return — the SDK consumes one message and proceeds to generation.
- *
- * The `unknown` cast on the yielded value is because `SdkUserMessageForPrompt`
- * is declared locally (in `jsonl-entries.ts`, kept SDK-free); structurally it
- * matches the SDK's `SDKUserMessage` shape for the fields we set. The cast
- * happens at the `query()` call site where the SDK type narrows it.
- */
-async function* singleMessageIterable(msg: SdkUserMessageForPrompt): AsyncIterable<unknown> {
-  yield msg;
-}
-
-/**
- * Extract system-role messages into a single concatenated string for the
- * SDK's `systemPrompt` option, used by both the fold path and the resume
- * path. System messages never ride in the JSONL.
- */
-function extractSystemPrompt(messages: ChatMessage[]): string | undefined {
-  const blocks: string[] = [];
-  for (const m of messages) {
-    if (m.role !== "system") continue;
-    const text = m.content?.trim();
-    if (text) blocks.push(text);
-  }
-  return blocks.length > 0 ? blocks.join("\n\n") : undefined;
-}
-
-/**
- * Render the chat history into the single-string `prompt` form the Agent SDK
- * accepts. We extract system messages so they can be passed through the
- * dedicated `systemPrompt` option (preserving system/user separation), then
- * fold the rest of the conversation into a labelled transcript so the model
- * sees prior turns even though the SDK is one-shot per call.
- *
- * Used by the fold path (legacy / fallback). The resume path uses
- * `splitHistoryForResume` + synthetic JSONL session instead.
- */
-function renderTranscript(messages: ChatMessage[]): { systemPrompt: string | undefined; prompt: string } {
-  const systemBlocks: string[] = [];
-  const turns: string[] = [];
-  const nonSystemMessages = messages.filter((message) => message.role !== "system");
-  const trailingAssistant =
-    nonSystemMessages.length > 0 && nonSystemMessages[nonSystemMessages.length - 1]!.role === "assistant"
-      ? nonSystemMessages[nonSystemMessages.length - 1]!
-      : null;
-
-  for (const message of messages) {
-    if (message === trailingAssistant) continue;
-    const text = message.content?.trim();
-    if (!text) continue;
-    if (message.role === "system") {
-      systemBlocks.push(text);
-      continue;
-    }
-    const label = message.role === "user" ? "User" : "Assistant";
-    turns.push(`${label}: ${text}`);
-  }
-
-  if (trailingAssistant) {
-    turns.push(`User: ${buildAssistantPrefillContinuationPrompt(trailingAssistant.content ?? "")}`);
-  }
-
-  // Claude Agent SDK requires a non-empty prompt; if the caller only supplied
-  // system content (rare but possible during connection-test pings), inject a
-  // minimal user turn so the SDK accepts the request.
-  if (turns.length === 0) turns.push("User: [Start]");
-
-  return {
-    systemPrompt: systemBlocks.length ? systemBlocks.join("\n\n") : undefined,
-    prompt: turns.join("\n\n"),
-  };
 }
 
 /**
@@ -341,7 +230,7 @@ function buildResumeSelection(messages: ChatMessage[], model: string): PromptSel
   // and is what the SDK resumes by. The SDK calls `sessionStore.load()` once
   // before subprocess spawn, materializes the entries to its own temp JSONL,
   // and resumes from there — Marinara writes nothing to disk itself.
-  const sessionId = randomUUID();
+  const sessionId = crypto.randomUUID();
   const cwd = resumeScratchCwd();
   const entries = assembleEntries(
     split.history,
@@ -435,6 +324,8 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
     // accept temperature etc. but the Agent SDK doesn't expose those knobs
     // directly, so we skip them and rely on the SDK defaults.
     const isAdaptiveOnly = isClaudeAdaptiveOnlyNoSamplingModel(options.model);
+    // The connection's 1-hour cache wins over a time a package call asked for; with neither, the account's default.
+    const promptCacheTtl = options.anthropicExtendedCacheTtl ? "1h" : options.promptCacheTtl;
 
     // Outbound-context strip strategy: this provider is a text-chat surface
     // (roleplay / character DM), not an agent runner. The SDK's default
@@ -496,7 +387,7 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
       // unconfigured connections keep the requested model.
       settings: {
         fastMode: this.fastMode,
-        ...(options.anthropicExtendedCacheTtl ? { promptCacheTtl: "1h" as const } : {}),
+        ...(promptCacheTtl ? { promptCacheTtl } : {}),
       },
     };
     if (systemPrompt !== undefined) sdkOptions.systemPrompt = systemPrompt;
@@ -507,11 +398,15 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
     if (
       !suppressModelParameters &&
       options.reasoningEffort === "none" &&
-      supportsAnthropicThinkingDisable(options.model) &&
+      (supportsAnthropicThinkingDisable(options.model) || /claude-opus-4[.-][78](?:$|-)/u.test(options.model)) &&
       !isClaudeSonnet55Model(options.model)
     ) {
       sdkOptions.thinking = { type: "disabled" };
-    } else if (!suppressModelParameters && (options.enableThinking || isAdaptiveOnly)) {
+    } else if (
+      !suppressModelParameters &&
+      !isClaudeManualThinkingModel(options.model) &&
+      (options.enableThinking || isAdaptiveOnly || /claude-haiku-5[.-]5(?:$|-)/u.test(options.model))
+    ) {
       sdkOptions.thinking = {
         type: "adaptive",
         ...(options.captureReasoning ? { display: "summarized" as const } : {}),
@@ -524,7 +419,11 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
         this.shouldSendParameter(options, "reasoningEffort") &&
         (activeEffort || options.enableThinking || isClaudeStrictRequestModel(options.model))
       ) {
-        sdkOptions.effort = resolveAnthropicAdaptiveEffort(options) as "low" | "medium" | "high" | "xhigh" | "max";
+        sdkOptions.effort = (resolveProviderReasoningEffort({
+          provider: "claude_subscription",
+          model: options.model,
+          reasoningEffort: options.reasoningEffort,
+        }) ?? resolveAnthropicAdaptiveEffort(options)) as "low" | "medium" | "high" | "xhigh" | "max";
       }
     }
 
@@ -563,6 +462,21 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
         sdkOptionRecord[key] = customGenerationOptions[key];
       }
     }
+    if (isClaudeManualThinkingModel(options.model)) {
+      // Claude 4.5 and older think with a fixed budget, not adaptive thinking or effort
+      // (https://platform.claude.com/docs/en/build-with-claude/extended-thinking). Values set through Custom
+      // Parameters reach the SDK unchanged.
+      const custom = (key: string) => Object.prototype.hasOwnProperty.call(customGenerationOptions, key);
+      if (!custom("effort")) delete sdkOptions.effort;
+      if (!custom("thinking") && !custom("maxThinkingTokens")) {
+        delete sdkOptions.maxThinkingTokens;
+        if (!suppressModelParameters && options.enableThinking) {
+          sdkOptions.thinking = { type: "enabled", budgetTokens: Math.max(1024, Math.min(configuredMaxTokens, 16000)) };
+        } else {
+          delete sdkOptions.thinking;
+        }
+      }
+    }
     if (isClaudeStrictRequestModel(options.model)) {
       sdkOptions.thinking = {
         type: "adaptive",
@@ -588,6 +502,12 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
     let sawSuccessResult = false;
     let finalFastModeState: string | null = null;
     let finalUsedModels: string[] = [];
+    // Why the model stopped. "refusal" means Claude declined the request; without it, a refusal before any
+    // text reads as an empty reply and the error below points at `claude login` instead.
+    let stopReason: string | null = null;
+    // An API error Claude Code turned into a reply (its synthetic "API Error: …" assistant message, and a
+    // result with `is_error`). It is the error's text, never the model's, so it must not reach the chat.
+    let apiErrorText: string | null = null;
 
     try {
       // Cast on `prompt` is needed because we type `promptArg` locally as
@@ -604,9 +524,11 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
         if (message.type === "stream_event") {
           const event = message.event as {
             type: string;
-            delta?: { type: string; text?: string; thinking?: string };
+            delta?: { type?: string; text?: string; thinking?: string; stop_reason?: string | null };
           };
-          if (event.type === "content_block_delta" && event.delta) {
+          if (event.type === "message_delta" && typeof event.delta?.stop_reason === "string") {
+            stopReason = event.delta.stop_reason;
+          } else if (event.type === "content_block_delta" && event.delta) {
             if (event.delta.type === "text_delta" && event.delta.text) {
               yield event.delta.text;
               emittedText = true;
@@ -649,7 +571,22 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
               "[claude-subscription] chat-context mod failed to load; the CLI's email, date and environment context reach the model",
             );
           }
-        } else if (message.type === "assistant" && !(options.stream ?? true)) {
+        } else if (message.type === "assistant") {
+          const assistantStop = (message.message as { stop_reason?: string | null } | undefined)?.stop_reason;
+          if (typeof assistantStop === "string") stopReason = assistantStop;
+          const syntheticError =
+            !!(message as { error?: unknown }).error ||
+            (message.message as { model?: string } | undefined)?.model === "<synthetic>";
+          if (syntheticError) {
+            const blocks = (message.message?.content ?? []) as Array<{ type: string; text?: string }>;
+            apiErrorText =
+              blocks
+                .map((block) => (block.type === "text" ? (block.text ?? "") : ""))
+                .join("")
+                .trim() || "unknown API error";
+            continue;
+          }
+          if (options.stream ?? true) continue;
           // Non-streaming path: the SDK still yields the full assistant
           // message at the end; emit the text blocks once.
           const blocks = (message.message?.content ?? []) as Array<{ type: string; text?: string; thinking?: string }>;
@@ -662,6 +599,8 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
             }
           }
         } else if (message.type === "result") {
+          const resultStop = (message as { stop_reason?: string | null }).stop_reason;
+          if (typeof resultStop === "string") stopReason = resultStop;
           if (message.subtype === "success") {
             sawSuccessResult = true;
             const usage = message.usage ?? null;
@@ -739,11 +678,15 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
               );
             }
             const finalResult = typeof message.result === "string" ? message.result : "";
-            if (!emittedText && finalResult.trim()) {
+            if ((message as { is_error?: boolean }).is_error === true) {
+              apiErrorText ??= finalResult.trim() || "unknown API error";
+            } else if (!apiErrorText && !emittedText && finalResult.trim()) {
               yield finalResult;
               emittedText = true;
             }
           } else {
+            // A refusal is reported below, by name.
+            if (stopReason === "refusal") break;
             const detail = message.errors?.length ? ` — ${message.errors.join("; ")}` : "";
             throw new Error(`Claude (Subscription) request failed (${message.subtype})${detail}`);
           }
@@ -766,6 +709,33 @@ export class ClaudeSubscriptionProvider extends BaseLLMProvider {
       // No session-file cleanup: the SDK owns the temp JSONL it materializes
       // from `sessionStore.load()` and reaps it itself. The in-process
       // ResumeSessionStore is just a GC'd object.
+    }
+
+    if (apiErrorText) {
+      const flagged = /safeguards|\bAUP\b|usage polic/i.test(apiErrorText);
+      logger.warn(
+        "[claude-subscription] %s returned an API error as its reply (flagged=%s, session=%s): %s",
+        options.model,
+        flagged,
+        resumeSessionId ?? "fold-path",
+        apiErrorText,
+      );
+      throw new Error(
+        flagged
+          ? `Claude's safeguards blocked this request before it was answered (${apiErrorText}). Something in the prompt tripped them, such as a game's rating guidelines, a preset, or a card. Soften that text, or try another model.`
+          : `Claude (Subscription) request failed: ${apiErrorText}`,
+      );
+    }
+
+    if (stopReason === "refusal") {
+      logger.warn(
+        "[claude-subscription] %s declined the request (stop_reason=refusal, session=%s)",
+        options.model,
+        resumeSessionId ?? "fold-path",
+      );
+      throw new Error(
+        `Claude declined this request (stop reason: refusal). Something in the prompt tripped its safety checks, such as a game's rating guidelines, a preset, or a card. Soften that text, or try another model.`,
+      );
     }
 
     if (!emittedText) {

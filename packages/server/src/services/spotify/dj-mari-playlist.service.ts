@@ -1,5 +1,5 @@
 // DJ Mari - Spotify playlist composer
-import { PROVIDERS, localAuthProviderBaseUrl } from "@marinara-engine/shared";
+import { PROVIDERS, localAuthProviderBaseUrl, readCardFields } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { logger } from "../../lib/logger.js";
 import { createLLMProvider } from "../llm/provider-registry.js";
@@ -8,6 +8,8 @@ import { createCharactersStorage } from "../storage/characters.storage.js";
 import { createChatsStorage } from "../storage/chats.storage.js";
 import { createConnectionsStorage } from "../storage/connections.storage.js";
 import { fetchSpotifyApi, normalizeSpotifySearchQuery, type SpotifyCredentialsResult } from "./spotify.service.js";
+import { normalizeSpotifyText } from "./spotify-query-tokens.js";
+import { parseJsonRecord } from "../../utils/large-json.js";
 
 type ChatRow = Awaited<ReturnType<ReturnType<typeof createChatsStorage>["list"]>>[number];
 type MessageRow = Awaited<ReturnType<ReturnType<typeof createChatsStorage>["listMessagesPaginated"]>>[number];
@@ -78,21 +80,8 @@ function fail(status: number, message: string): never {
   throw new DjMariPlaylistError(status, message);
 }
 
-function parseJsonObject(value: unknown): Record<string, unknown> {
-  if (!value) return {};
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
-  }
-  return typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
 function parseCharacter(row: CharacterRow): { id: string; name: string; description: string; personality: string } {
-  const data = parseJsonObject(row.data);
+  const data = parseJsonRecord(row.data);
   return {
     id: row.id,
     name: typeof data.name === "string" && data.name.trim() ? data.name.trim() : "Unnamed character",
@@ -116,15 +105,6 @@ function parseStringArray(value: unknown): string[] {
   } catch {
     return [];
   }
-}
-
-function normalizeSpotifyText(value: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
 }
 
 function tokenOverlapScore(left: string, right: string): number {
@@ -186,13 +166,13 @@ function extractJson(text: string): string {
 
 function parseGeneratedTracks(raw: string): GeneratedTrack[] {
   const parsed = JSON.parse(extractJson(raw)) as unknown;
-  const record = parseJsonObject(parsed);
+  const record = parseJsonRecord(parsed);
   const tracks = Array.isArray(record.tracks) ? record.tracks : Array.isArray(parsed) ? parsed : [];
   const normalized: GeneratedTrack[] = [];
   const seen = new Set<string>();
 
   for (const item of tracks) {
-    const row = parseJsonObject(item);
+    const row = parseJsonRecord(item);
     const title =
       typeof row.title === "string"
         ? row.title.trim()
@@ -455,12 +435,12 @@ async function resolveProviderConnection(db: DB) {
 }
 
 function summarizeMetadata(chat: ChatRow): Record<string, unknown> {
-  const meta = parseJsonObject(chat.metadata);
+  const meta = parseJsonRecord(chat.metadata);
   const out: Record<string, unknown> = {};
   for (const key of ["summary", "tags", "gameActiveState", "gameStoryArc", "gameSpotifySourceType"]) {
     if (meta[key] !== undefined && meta[key] !== null && meta[key] !== "") out[key] = meta[key];
   }
-  const setup = parseJsonObject(meta.gameSetupConfig);
+  const setup = parseJsonRecord(meta.gameSetupConfig);
   for (const key of ["setting", "genre", "tone", "premise", "playerGoals", "additionalPreferences"]) {
     if (setup[key] !== undefined && setup[key] !== null && setup[key] !== "") out[`setup.${key}`] = setup[key];
   }
@@ -473,7 +453,7 @@ async function resolveMostRecentPersona(
 ): Promise<PersonaRow | null> {
   for (const chat of chats) {
     if (!chat.personaId) continue;
-    const persona = await charactersStorage.getPersona(chat.personaId);
+    const persona = await charactersStorage.getPersona(chat.personaId, chat.id);
     if (persona) return persona;
   }
 
@@ -540,14 +520,15 @@ function findMostUsedCharacter(chats: ChatRow[], characters: ReturnType<typeof p
 async function buildDjMariContext(db: DB, credentials: SpotifyCredentialsResult) {
   const chatsStorage = createChatsStorage(db);
   const charactersStorage = createCharactersStorage(db);
-  const [chats, characterRows, likedSongs] = await Promise.all([
-    chatsStorage.list(),
-    charactersStorage.list(),
-    fetchLikedSongExamples(credentials),
-  ]);
+  const [chats, likedSongs] = await Promise.all([chatsStorage.list(), fetchLikedSongExamples(credentials)]);
+  // The library plus every chat's cast, so a cast card moved to Personas keeps its name here (#10015).
+  const characterRows = await charactersStorage.listIncluding(
+    chats.flatMap((chat) => parseStringArray(chat.characterIds)),
+  );
   const characters = characterRows.map(parseCharacter);
   const characterNames = new Map(characters.map((character) => [character.id, character.name]));
-  const persona = await resolveMostRecentPersona(chats, charactersStorage);
+  const personaRow = await resolveMostRecentPersona(chats, charactersStorage);
+  const persona = personaRow ? readCardFields(personaRow.data) : null;
   const recentChats = await buildRecentChatContext({
     chats,
     chatsStorage,

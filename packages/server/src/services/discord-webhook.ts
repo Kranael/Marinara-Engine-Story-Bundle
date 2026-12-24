@@ -1,7 +1,6 @@
-// ──────────────────────────────────────────────
 // Discord Webhook Mirror — one-way message relay
-// ──────────────────────────────────────────────
 import { logger } from "../lib/logger.js";
+import { sleep } from "../utils/sleep.js";
 import { safeFetch } from "../utils/security.js";
 // Posts messages to a Discord channel webhook with per-character identity.
 // Webhook API: https://discord.com/developers/docs/resources/webhook#execute-webhook
@@ -20,7 +19,7 @@ interface WebhookPayload {
   allowed_mentions?: { parse: string[]; roles?: string[]; users?: string[] };
 }
 
-// ── Per-webhook rate-limit queue (Discord allows ~5 req/5s per webhook) ──
+// Per-webhook rate-limit queue (Discord allows ~5 req/5s per webhook)
 const MIN_INTERVAL_MS = 1200; // ~50 req/min — safe headroom
 const webhookQueues = new Map<string, { busy: boolean; queue: Array<() => Promise<void>> }>();
 
@@ -52,10 +51,6 @@ async function drain(webhookUrl: string) {
   if (entry.queue.length === 0) {
     webhookQueues.delete(webhookUrl);
   }
-}
-
-function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 /**

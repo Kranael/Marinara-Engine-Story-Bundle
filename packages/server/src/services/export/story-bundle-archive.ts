@@ -29,7 +29,7 @@ import type { Writable } from "node:stream";
 import type { DB } from "../../db/connection.js";
 import { DATA_DIR } from "../../utils/data-dir.js";
 import { createStoryBundlesStorage } from "../storage/story-bundles.storage.js";
-import { createCharactersStorage } from "../storage/characters.storage.js";
+import { createCharactersStorage, flatPersonaRow } from "../storage/characters.storage.js";
 import { createCharacterGalleryStorage } from "../storage/character-gallery.storage.js";
 import { createPersonaGalleryStorage } from "../storage/persona-gallery.storage.js";
 import { createLorebooksStorage } from "../storage/lorebooks.storage.js";
@@ -206,8 +206,10 @@ export async function gatherBundleArchiveSources(bundleId: string, db: DB): Prom
 
   // ── Personas ──
   for (const personaId of bundle.personaIds) {
-    const persona = (await charactersStorage.getPersona(personaId)) as Record<string, unknown> | null;
-    if (!persona) continue;
+    const card = await charactersStorage.getPersona(personaId);
+    if (!card) continue;
+    // Personas are stored as cards since format 11; the archive (like importPersona) keeps the flat persona shape.
+    const persona = flatPersonaRow(card) as unknown as Record<string, unknown>;
     texts.push({ zipPath: `personas/${personaId}/persona.json`, content: JSON.stringify(persona) });
 
     let hasAvatar = false;

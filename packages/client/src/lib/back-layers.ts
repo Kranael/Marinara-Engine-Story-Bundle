@@ -1,10 +1,8 @@
-// ──────────────────────────────────────────────
 // Derives the back-dismissable layer stack from store state.
 //
 // Read-only over `ui.store` / `dialog.store`; no overlay component has to know
 // this file exists. Ordered outermost → innermost — `back-navigation.ts` closes
 // the last entry.
-// ──────────────────────────────────────────────
 import { isMobileShellViewport, selectSidebarShown, useUIStore } from "../stores/ui.store";
 import { TRACKER_PANEL_BUBBLE_ID, useFloatingWindowStore } from "../stores/floating-window.store";
 import { closeTrackerPanel } from "./tracker-panel-surface";
@@ -12,7 +10,7 @@ import { useDialogStore } from "../stores/dialog.store";
 import { dismissActiveDialog, showConfirmDialog } from "./app-dialogs";
 import { translate } from "../localization/i18n";
 import type { BackLayer } from "./back-navigation";
-import { hasEditorLeaveHandler } from "./editor-leave";
+import { afterHeldEditorLeave, hasEditorLeaveHandler, heldEditorLeaves } from "./editor-leave";
 
 /**
  * The shell docks the sidebar / right panel / tracker panel on a desktop-sized
@@ -29,13 +27,14 @@ function isShellOverlayMode() {
 let detailCloseInFlight = false;
 
 /**
- * Closes the open detail editor the same way the sidebar does — including the
- * unsaved-changes confirm, so back can never discard an edit silently.
+ * Runs `close` for the open full-page surfaces behind the unsaved-changes confirm, so neither hardware back nor the
+ * on-screen buttons can discard an edit silently. An editor with a leave handler saves itself on the way out
+ * (the store's `set` routes the leave through it), so only an editor without one is asked.
  */
-async function requestCloseDetails() {
-  if (detailCloseInFlight) return;
+async function requestSurfaceClose(close: () => void): Promise<boolean> {
+  if (detailCloseInFlight) return false;
   const ui = useUIStore.getState();
-  if (!ui.hasAnyDetailOpen()) return;
+  if (!ui.hasAnyDetailOpen()) return true;
 
   if (ui.editorDirty && !hasEditorLeaveHandler(ui)) {
     detailCloseInFlight = true;
@@ -46,19 +45,32 @@ async function requestCloseDetails() {
         confirmLabel: translate("ui.agents.agenteditor.discard"),
         tone: "destructive",
       });
-      if (!discard) return;
+      if (!discard) return false;
     } finally {
       detailCloseInFlight = false;
     }
   }
 
-  const current = useUIStore.getState();
-  // A regex editor opened from a character's scoped-regex manager has a real
-  // one-step return path; `closeRegexDetail` walks it back to that character.
-  if (current.regexDetailId && current.regexDetailReturn) current.closeRegexDetail();
-  // A connection editor a Home package opened (capability API 1.386) closes back to that package's tab.
-  else if (current.connectionDetailId && current.connectionDetailReturnTab) current.closeConnectionDetail();
-  else current.closeAllDetails();
+  const held = heldEditorLeaves();
+  close();
+  const closed = () => !useUIStore.getState().hasAnyDetailOpen();
+  // An editor that saves itself holds the close until its save lands: report it then, and never if the save fails
+  // (the editor stays, so what the caller does after a close mustn't run).
+  if (heldEditorLeaves() !== held) return new Promise((resolve) => afterHeldEditorLeave(() => resolve(closed())));
+  return closed();
+}
+
+/** Closes the front-most surface the way the on-screen Back button does: one step back through the surfaces opened before it. */
+export function requestCloseTopSurface() {
+  return requestSurfaceClose(() => useUIStore.getState().closeTopMainSurface());
+}
+
+/**
+ * Closes every open full-page surface at once, straight to the chat (or Home), through the same unsaved-changes guard.
+ * Resolves true once none is open (also when none was).
+ */
+export function requestCloseAllSurfaces() {
+  return requestSurfaceClose(() => useUIStore.getState().closeAllDetails());
 }
 
 export function getStoreBackLayers(): BackLayer[] {
@@ -82,7 +94,7 @@ export function getStoreBackLayers(): BackLayer[] {
     layers.push({
       id: "detail",
       close: () => {
-        void requestCloseDetails();
+        void requestCloseTopSurface();
       },
     });
 

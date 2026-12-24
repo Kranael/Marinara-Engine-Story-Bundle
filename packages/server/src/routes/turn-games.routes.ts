@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Routes: Turn-Games (UNO, Chess, Poker, Eight Ball, and future turn-based games)
-// ──────────────────────────────────────────────
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { listTurnGames } from "@marinara-engine/shared";
@@ -10,6 +7,8 @@ import {
   resignTurnGame,
   startTurnGame,
 } from "../services/turn-games/turn-game-runner.service.js";
+import { listCapabilityTurnGameCommands } from "../services/capability-packages/capability-command-registry.service.js";
+import { notFound } from "../utils/not-found.js";
 
 const startSchema = z.object({
   gameType: z.string().min(1),
@@ -35,8 +34,16 @@ function generationInProgress(app: FastifyInstance, chatId: string): boolean {
 }
 
 export async function turnGamesRoutes(app: FastifyInstance) {
-  // Catalog of available games (for the client picker).
-  app.get("/catalog", async () => ({ games: listTurnGames() }));
+  // Catalog of available games (for the client picker), and the package games characters can start by tag, each
+  // with its own Commands toggle (Capability API 1.827).
+  app.get("/catalog", async () => ({
+    games: listTurnGames(),
+    commands: listCapabilityTurnGameCommands().map(({ commandType, label, description }) => ({
+      commandType,
+      label,
+      description,
+    })),
+  }));
 
   // Current board view for a chat, always from the chat's human seat. The viewer is
   // inferred server-side so a client can't request another seat's perspective and
@@ -44,11 +51,10 @@ export async function turnGamesRoutes(app: FastifyInstance) {
   app.get("/:chatId/state", async (req, reply) => {
     const { chatId } = req.params as { chatId: string };
     const view = await getTurnGameView(app.db, chatId);
-    if (!view) return reply.status(404).send({ error: "No active game in this chat." });
+    if (!view) return notFound(reply, "No active game in this chat.");
     return { view };
   });
 
-  // Start a game.
   app.post("/:chatId/start", async (req, reply) => {
     const { chatId } = req.params as { chatId: string };
     if (generationInProgress(app, chatId)) {
@@ -88,7 +94,7 @@ export async function turnGamesRoutes(app: FastifyInstance) {
   // Resign / end the game.
   app.post("/:chatId/resign", async (req) => {
     const { chatId } = req.params as { chatId: string };
-    await resignTurnGame(app.db, chatId);
-    return { ok: true };
+    const { resultMessage } = await resignTurnGame(app.db, chatId);
+    return { ok: true, ...(resultMessage ? { resultMessage } : {}) };
   });
 }

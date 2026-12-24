@@ -1,10 +1,15 @@
 import { roomAgentAllowed } from "../multiplayer/generation-policy.js";
 import { allowsDefaultChatModel } from "../llm/local-context-limit.js";
 import {
+  applyMusicDjChatFolder,
   BUILT_IN_AGENTS,
+  customAgentHasCapability,
   DEFAULT_AGENT_TOOLS,
   getDefaultAgentPrompt,
   isBuiltInAgentHostManaged,
+  isPackageMusicProvider,
+  musicProviderForPlayerSource,
+  type MusicPlayerSource,
   isBuiltInAgentRuntimeDisabled,
   isAgentConfigDeleted,
   isRetiredBuiltInAgentId,
@@ -12,17 +17,14 @@ import {
   mergeBuiltInAgentSettings,
   normalizeAgentPhaseValue,
   resolveAgentPromptTemplate,
-  findKnownModel,
   shouldSuppressUnknownModelParameters,
-  type APIProvider,
   type GenerationParameterSendMap,
   type ManagedGenerationParameterDefinition,
 } from "@marinara-engine/shared";
 import type { BaseLLMProvider } from "../llm/base-provider.js";
 import { createLLMProvider } from "../llm/provider-registry.js";
 import { getLocalSidecarProvider, LOCAL_SIDECAR_MODEL } from "../llm/local-sidecar.js";
-import { sidecarModelService } from "../sidecar/sidecar-model.service.js";
-import { utilitySidecarService } from "../utility-sidecar/utility-sidecar.service.js";
+import { localModels } from "../sidecar/local-models.js";
 import { buildUtilitySidecarEntry } from "../utility-sidecar/utility-sidecar.provider.js";
 import { UTILITY_SIDECAR_CONNECTION_ID } from "@marinara-engine/shared";
 import type { ResolvedAgent } from "../agents/agent-pipeline.js";
@@ -31,16 +33,26 @@ import {
   buildAgentConnectionUnavailableWarning,
   buildDefaultAgentConnectionWarning,
   buildLocalSidecarUnavailableWarning,
+  isLocalSidecarConnectionId,
   resolveAgentConnectionId,
   type AgentConnectionWarning,
 } from "../../routes/generate/agent-connection-guards.js";
-import { resolveAgentConnectionParameters, type AgentGenerationParameters } from "./agent-generation-parameters.js";
+import {
+  resolveAgentConnectionParameters,
+  resolveIllustratorChatReasoning,
+  type AgentReasoningOptions,
+} from "./agent-generation-parameters.js";
 import { applyTextRewriteAgentChatSettings, normalizeProseGuardianPromptTemplate } from "./prose-guardian-settings.js";
 import { applyKnowledgeAgentChatSettings } from "./knowledge-agent-settings.js";
 import { applyAgentLorebookChatSettings } from "./agent-lorebook-triggers.js";
 import { applyCustomAgentImageChatSettings } from "./custom-agent-image-settings.js";
 import { withConnectionFallbackProvider, type FallbackConnection } from "../llm/connection-fallback-provider.js";
 import type { GenerationFallbackNotifier } from "./fallback-notification.js";
+import { resolveKnownMaxOutputTokens } from "./output-token-limits.js";
+import { trimmedStringOrNull } from "../../utils/large-json.js";
+import type { DB } from "../../db/connection.js";
+import { createAgentsStorage } from "../storage/agents.storage.js";
+import { createConnectionsStorage } from "../storage/connections.storage.js";
 
 type ConnectionsStore = {
   getWithKey(id: string): Promise<any | null>;
@@ -73,29 +85,31 @@ type ResolveAgentPipelineAgentsArgs = {
   chatEnableCaching: boolean;
   chatAnthropicExtendedCacheTtl: boolean;
   chatCachingAtDepth: number;
-  activeMusicPlayerSource?: "spotify" | "youtube" | "custom" | null;
+  activeMusicPlayerSource?: MusicPlayerSource | null;
   chatMetadata?: Record<string, unknown>;
+  /** The chat's whole roster: a one-character chat can use that character's Music DJ folder. */
+  chatCharacterIds?: string[];
   /** Agents on the chat's connection fall back like the reply instead of through the agents fallback (routing). */
   chatConnectionMainFallback?: ChatConnectionMainFallback;
+  /** The chat connection's name, so a fallback notice for an agent on it names the connection that failed. */
+  chatConnectionName?: string;
   onFallback?: GenerationFallbackNotifier;
   resolveBaseUrl(connection: { baseUrl: string | null; provider: string }): string;
 };
 
 type ChatConnectionMainFallback = { connection: FallbackConnection | null; connectionName: string };
 
-type AgentProviderCacheEntry = {
+type AgentProviderCacheEntry = AgentReasoningOptions & {
   provider: BaseLLMProvider;
   model: string;
   customParameters: Record<string, unknown>;
   temperature?: number;
-  enabledParameters?: GenerationParameterSendMap;
   suppressModelParameters: boolean;
   maxOutputTokens: number | null;
   maxParallelJobs: number;
   enableCaching: boolean;
   anthropicExtendedCacheTtl: boolean;
   cachingAtDepth: number;
-  generation?: AgentGenerationParameters;
 };
 
 type AgentConnectionResolution = {
@@ -104,11 +118,8 @@ type AgentConnectionResolution = {
   connectionName?: string;
 };
 
-function readTrimmedString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function resolveAgentConnectionRequest(args: {
+/** The agent's connection id after its own pick, the chat's Illustrator pick and the agents default. */
+export function resolveAgentConnectionRequest(args: {
   agentType: string;
   configuredConnectionId: string | null | undefined;
   defaultAgentConnectionId: string | null | undefined;
@@ -123,13 +134,12 @@ function resolveAgentConnectionRequest(args: {
     });
   }
 
-  const promptConnectionId = readTrimmedString(args.chatMetadata?.illustratorPromptConnectionId);
-  const configuredConnectionId = readTrimmedString(args.configuredConnectionId);
-  const requestedConnectionId = promptConnectionId ?? configuredConnectionId;
-
+  // The chat's Prompt Model, then the agent's own, then the agents default, as every Illustrator prompt (#10800).
   return resolveAgentConnectionId({
-    requestedConnectionId,
-    defaultAgentConnectionId: promptConnectionId ? null : configuredConnectionId ? args.defaultAgentConnectionId : null,
+    requestedConnectionId:
+      trimmedStringOrNull(args.chatMetadata?.illustratorPromptConnectionId) ??
+      trimmedStringOrNull(args.configuredConnectionId),
+    defaultAgentConnectionId: args.defaultAgentConnectionId,
     localSidecarAvailable: args.localSidecarAvailable,
   });
 }
@@ -156,6 +166,65 @@ export function resolveAgentsDefaultConnectionId(args: {
   return args.rowDefaultConnectionId;
 }
 
+/**
+ * What writes an Illustrator prompt when the chat's Prompt Model is empty, on every path that has no agent run of its
+ * own (selfies, videos, composer pictures, gallery rewrites): the Illustrator agent's own Model, then the agents
+ * default, then the chat's (`null` = Main). Illustrator runs resolve the same way through
+ * `resolveAgentConnectionRequest` (#10800). Game scene images keep their scene model first.
+ */
+export async function resolveIllustratorPromptDefaultConnectionId(args: {
+  db: DB;
+  chatConnectionId: string | null | undefined;
+}): Promise<string | null> {
+  const illustrator = await createAgentsStorage(args.db).getByType("illustrator");
+  return (
+    trimmedStringOrNull(illustrator?.connectionId) ??
+    resolveAgentsDefaultConnectionId({
+      useLocalSidecarAsAgentsDefault: localModels.chat.getConfig().useAsAgentsDefault,
+      localSidecarAvailable: localModels.chat.getConfiguredModelRef() !== null,
+      rowDefaultConnectionId: (await createConnectionsStorage(args.db).getDefaultForAgents())?.id ?? null,
+    }) ??
+    trimmedStringOrNull(args.chatConnectionId)
+  );
+}
+
+/**
+ * A custom pre-generation agent that routes the chat's characters. The reply route runs it on its own, and on the
+ * chat's model it fails over like the reply (chatConnectionMainFallback); the Agents list (#10017) says the same.
+ */
+export function isCharacterActivityAgent(
+  agentType: string,
+  phase: unknown,
+  settings: Record<string, unknown>,
+): boolean {
+  return (
+    !BUILT_IN_AGENTS.some((builtIn) => builtIn.id === agentType) &&
+    normalizeAgentPhaseValue(phase) === "pre_generation" &&
+    settings.resultType === "character_activity_update" &&
+    customAgentHasCapability(settings, "manage_chat_characters")
+  );
+}
+
+const AGENT_CONNECTION_UNAVAILABLE_TEXT = {
+  deleted: "the configured connection was deleted",
+  no_model: "no model is selected",
+  no_base_url: "the Base URL is empty or cannot be resolved",
+} as const;
+
+/**
+ * Why an agent's own connection cannot answer, or null when it can. Agent runs and the Agents list (#10017) both ask
+ * this, so the list says what a run would do.
+ */
+export function agentConnectionUnavailableReason(
+  connection: { model?: unknown; provider: string; baseUrl: string | null; treatAsLocalEndpoint?: unknown } | null,
+  resolveBaseUrl: (connection: { baseUrl: string | null; provider: string }) => string,
+): keyof typeof AGENT_CONNECTION_UNAVAILABLE_TEXT | null {
+  if (!connection) return "deleted";
+  const model = typeof connection.model === "string" ? connection.model.trim() : "";
+  if (!model && !allowsDefaultChatModel(connection)) return "no_model";
+  return resolveBaseUrl(connection) ? null : "no_base_url";
+}
+
 export type ResolvedAgentPipelineAgents = {
   enabledConfigs: any[];
   resolvedAgents: ResolvedAgent[];
@@ -179,10 +248,12 @@ function parseAgentSettings(settings: unknown): Record<string, unknown> {
 export function resolveEffectiveAgentSettings(args: {
   agentType: string;
   settings: unknown;
-  activeMusicPlayerSource?: "spotify" | "youtube" | "custom" | null;
+  activeMusicPlayerSource?: MusicPlayerSource | null;
   chatMetadata?: Record<string, unknown>;
+  /** The chat's whole roster, not only the members speaking now. */
+  chatCharacterIds?: string[];
 }): Record<string, unknown> {
-  const { agentType, activeMusicPlayerSource, chatMetadata } = args;
+  const { agentType, activeMusicPlayerSource, chatMetadata, chatCharacterIds } = args;
   const parsed = parseAgentSettings(args.settings);
   let settings = BUILT_IN_AGENTS.some((agent) => agent.id === agentType)
     ? mergeBuiltInAgentSettings(agentType, parsed)
@@ -191,7 +262,7 @@ export function resolveEffectiveAgentSettings(args: {
   if (agentType === "spotify" && activeMusicPlayerSource) {
     settings = {
       ...settings,
-      musicProvider: activeMusicPlayerSource,
+      musicProvider: musicProviderForPlayerSource(activeMusicPlayerSource),
       musicPlayerSource: activeMusicPlayerSource,
       enabledTools: activeMusicPlayerSource === "spotify" ? [...(DEFAULT_AGENT_TOOLS.spotify ?? [])] : [],
     };
@@ -201,13 +272,16 @@ export function resolveEffectiveAgentSettings(args: {
   settings = applyKnowledgeAgentChatSettings(agentType, settings, chatMetadata);
   settings = applyCustomAgentImageChatSettings(agentType, settings, chatMetadata);
   settings = applyAgentLorebookChatSettings(agentType, settings, chatMetadata);
+  settings = applyMusicDjChatFolder(agentType, settings, chatMetadata, chatCharacterIds);
 
   const usesNonSpotifyMusicSource =
     agentType === "spotify" &&
     (settings.musicProvider === "youtube" ||
       settings.musicPlayerSource === "youtube" ||
       settings.musicProvider === "custom" ||
-      settings.musicPlayerSource === "custom");
+      settings.musicPlayerSource === "custom" ||
+      isPackageMusicProvider(settings.musicProvider) ||
+      isPackageMusicProvider(settings.musicPlayerSource));
   // Spotify restores playback tools from an empty array; other built-ins treat
   // an empty array as an explicit opt-out.
   if (
@@ -232,6 +306,21 @@ export function musicAgentUsesSource(settings: Record<string, unknown>, source: 
   return settings.musicProvider === source || settings.musicPlayerSource === source;
 }
 
+function packageMusicPromptTemplate(settings: Record<string, unknown>): string | null {
+  const rawProvider = settings.musicProvider ?? settings.musicPlayerSource;
+  const provider = isPackageMusicProvider(rawProvider) ? rawProvider : musicProviderForPlayerSource(rawProvider);
+  if (!isPackageMusicProvider(provider)) return null;
+  const templates = Array.isArray(settings.promptTemplates) ? settings.promptTemplates : [];
+  const option = templates.find(
+    (entry) =>
+      !!entry &&
+      typeof entry === "object" &&
+      (entry as { id?: unknown }).id === provider &&
+      typeof (entry as { promptTemplate?: unknown }).promptTemplate === "string",
+  );
+  return option ? ((option as { promptTemplate: string }).promptTemplate ?? null) : null;
+}
+
 export function getAgentFallbackPrompt(agentType: string, settings: Record<string, unknown>): string {
   if (agentType === "spotify" && musicAgentUsesSource(settings, "youtube")) {
     return getDefaultAgentPrompt("youtube");
@@ -239,12 +328,11 @@ export function getAgentFallbackPrompt(agentType: string, settings: Record<strin
   if (agentType === "spotify" && musicAgentUsesSource(settings, "custom")) {
     return getDefaultAgentPrompt("local-music");
   }
+  if (agentType === "spotify") {
+    const packageTemplate = packageMusicPromptTemplate(settings);
+    if (packageTemplate) return packageTemplate;
+  }
   return getDefaultAgentPrompt(agentType);
-}
-
-function resolveConnectionMaxOutputTokens(connection: { provider: string; model: string }): number | null {
-  const knownModel = findKnownModel(connection.provider as APIProvider, connection.model.trim());
-  return knownModel?.maxOutput && knownModel.maxOutput > 0 ? Math.floor(knownModel.maxOutput) : null;
 }
 
 async function resolveAgentConnectionProvider(args: {
@@ -267,6 +355,7 @@ async function resolveAgentConnectionProvider(args: {
   fallbackCachingAtDepth: number;
   fallbackConnection: FallbackConnection | null;
   chatConnectionMainFallback?: ChatConnectionMainFallback;
+  chatConnectionName?: string;
   primaryConnectionId: string;
   onFallback?: GenerationFallbackNotifier;
   resolveBaseUrl(connection: { baseUrl: string | null; provider: string }): string;
@@ -280,7 +369,7 @@ async function resolveAgentConnectionProvider(args: {
     const provider = withConnectionFallbackProvider({
       primary: args.fallbackProvider,
       primaryConnectionId: args.primaryConnectionId,
-      primaryConnectionName: main?.connectionName,
+      primaryConnectionName: main?.connectionName ?? args.chatConnectionName,
       fallbackConnection,
       fallbackBaseUrl: fallbackConnection ? args.resolveBaseUrl(fallbackConnection) : "",
       category: main ? "main" : "agents",
@@ -288,14 +377,15 @@ async function resolveAgentConnectionProvider(args: {
     });
     // Agents on the chat's connection read that connection's saved parameters like any agent connection; the
     // temperature and send switches the caller passes keep their existing precedence.
-    const chatConnectionParameters = args.fallbackConnectionProvider
-      ? resolveAgentConnectionParameters({
+    const reasoningSource = args.fallbackConnectionProvider
+      ? {
           provider: args.fallbackConnectionProvider,
           model: args.fallbackModel,
           defaultParameters: args.fallbackDefaultParameters,
           managedParameterDefinitions: args.managedParameterDefinitions,
-        })
-      : null;
+        }
+      : undefined;
+    const chatConnectionParameters = reasoningSource && resolveAgentConnectionParameters(reasoningSource);
     const resolved = {
       provider,
       model: args.fallbackModel,
@@ -309,33 +399,24 @@ async function resolveAgentConnectionProvider(args: {
       anthropicExtendedCacheTtl: args.fallbackAnthropicExtendedCacheTtl,
       cachingAtDepth: args.fallbackCachingAtDepth,
       generation: chatConnectionParameters?.generation,
+      reasoningSource,
     };
     args.agentProviderCache.set(args.connectionId, resolved);
     return { entry: resolved };
   }
 
   const agentConn = await args.connections.getWithKey(args.connectionId);
-  if (!agentConn) {
-    return { entry: null, unavailableReason: "the configured connection was deleted" };
+  const unavailable = agentConnectionUnavailableReason(agentConn, args.resolveBaseUrl);
+  if (unavailable) {
+    return {
+      entry: null,
+      unavailableReason: AGENT_CONNECTION_UNAVAILABLE_TEXT[unavailable],
+      connectionName: agentConn?.name,
+    };
   }
 
   const model = typeof agentConn.model === "string" ? agentConn.model.trim() : "";
-  if (!model && !allowsDefaultChatModel(agentConn)) {
-    return {
-      entry: null,
-      unavailableReason: "no model is selected",
-      connectionName: agentConn.name,
-    };
-  }
-
   const agentBaseUrl = args.resolveBaseUrl(agentConn);
-  if (!agentBaseUrl) {
-    return {
-      entry: null,
-      unavailableReason: "the Base URL is empty or cannot be resolved",
-      connectionName: agentConn.name,
-    };
-  }
 
   const primaryProvider = createLLMProvider(
     agentConn.provider,
@@ -348,18 +429,20 @@ async function resolveAgentConnectionProvider(args: {
     agentConn.treatAsLocalEndpoint === "true",
     agentConn.defaultParameters,
   );
-  const connectionParameters = resolveAgentConnectionParameters({
+  const reasoningSource = {
     provider: agentConn.provider,
     model,
     maxContext: agentConn.maxContext,
     maxTokensOverride: agentConn.maxTokensOverride,
     defaultParameters: agentConn.defaultParameters,
     managedParameterDefinitions: args.managedParameterDefinitions,
-  });
+  };
+  const connectionParameters = resolveAgentConnectionParameters(reasoningSource);
   const resolved = {
     provider: withConnectionFallbackProvider({
       primary: primaryProvider,
       primaryConnectionId: agentConn.id,
+      primaryConnectionName: agentConn.name,
       fallbackConnection: args.fallbackConnection,
       fallbackBaseUrl: args.fallbackConnection ? args.resolveBaseUrl(args.fallbackConnection) : "",
       category: "agents",
@@ -370,8 +453,9 @@ async function resolveAgentConnectionProvider(args: {
     temperature: connectionParameters.temperature,
     enabledParameters: connectionParameters.enabledParameters,
     generation: connectionParameters.generation,
+    reasoningSource,
     suppressModelParameters: shouldSuppressUnknownModelParameters(agentConn.provider, model),
-    maxOutputTokens: resolveConnectionMaxOutputTokens({ provider: agentConn.provider, model }),
+    maxOutputTokens: resolveKnownMaxOutputTokens(agentConn.provider, model),
     maxParallelJobs: Number(agentConn.maxParallelJobs) || 1,
     enableCaching: agentConn.enableCaching === "true",
     anthropicExtendedCacheTtl: agentConn.anthropicExtendedCacheTtl === "true",
@@ -406,7 +490,9 @@ export async function resolveAgentPipelineAgents({
   chatCachingAtDepth,
   activeMusicPlayerSource,
   chatMetadata,
+  chatCharacterIds,
   chatConnectionMainFallback,
+  chatConnectionName,
   onFallback,
   resolveBaseUrl,
 }: ResolveAgentPipelineAgentsArgs): Promise<ResolvedAgentPipelineAgents> {
@@ -428,18 +514,18 @@ export async function resolveAgentPipelineAgents({
   const agentProviderCache = new Map<string | null, AgentProviderCacheEntry>();
   // An agent may explicitly select the local sidecar even when the global
   // "use for trackers" switch is off. The provider starts it on demand.
-  const localSidecarAvailableForTrackers = sidecarModelService.getConfiguredModelRef() !== null;
+  const localSidecarAvailableForTrackers = localModels.chat.getConfiguredModelRef() !== null;
 
   if (localSidecarAvailableForTrackers) {
     agentProviderCache.set(LOCAL_SIDECAR_CONNECTION_ID, {
       provider: getLocalSidecarProvider(),
       model: LOCAL_SIDECAR_MODEL,
       customParameters: {},
-      temperature: sidecarModelService.getConfig().temperature,
+      temperature: localModels.chat.getConfig().temperature,
       enabledParameters: { temperature: true },
       suppressModelParameters: false,
       maxOutputTokens: null,
-      maxParallelJobs: sidecarModelService.getConfig().maxParallelJobs,
+      maxParallelJobs: localModels.chatServer.getEffectiveParallelJobs(),
       enableCaching: false,
       anthropicExtendedCacheTtl: false,
       cachingAtDepth: 5,
@@ -475,7 +561,7 @@ export async function resolveAgentPipelineAgents({
   const defaultAgentConn = await connections.getDefaultForAgents();
   const fallbackAgentConn = await connections.getFallbackForAgents();
   const defaultAgentConnectionId = resolveAgentsDefaultConnectionId({
-    useLocalSidecarAsAgentsDefault: sidecarModelService.getConfig().useAsAgentsDefault,
+    useLocalSidecarAsAgentsDefault: localModels.chat.getConfig().useAsAgentsDefault,
     localSidecarAvailable: localSidecarAvailableForTrackers,
     rowDefaultConnectionId: defaultAgentConn?.id ?? null,
   });
@@ -487,6 +573,7 @@ export async function resolveAgentPipelineAgents({
       settings: cfg.settings,
       activeMusicPlayerSource,
       chatMetadata,
+      chatCharacterIds,
     });
     let selectedPromptTemplate = resolveAgentPromptTemplate({
       promptTemplate: normalizeProseGuardianPromptTemplate(cfg.type as string, cfg.promptTemplate),
@@ -504,7 +591,7 @@ export async function resolveAgentPipelineAgents({
 
     // The utility slot outranks this skip: if it serves this agent it can answer even
     // though the main sidecar — the connection the agent asked for — is unavailable.
-    if (effectiveConnectionId === "skip-local-sidecar" && !utilitySidecarService.servesAgent(cfg.type as string)) {
+    if (effectiveConnectionId === "skip-local-sidecar" && !localModels.utility.servesAgent(cfg.type as string)) {
       skippedLocalSidecarAgents.push(cfg.name ?? cfg.type);
       logger.warn(
         "[generate] Skipping agent %s for chat %s because Local Model was requested but the sidecar is unavailable",
@@ -534,6 +621,7 @@ export async function resolveAgentPipelineAgents({
       fallbackCachingAtDepth: chatCachingAtDepth,
       fallbackConnection: fallbackAgentConn,
       chatConnectionMainFallback,
+      chatConnectionName,
       primaryConnectionId: effectiveConnectionId ?? chatConnectionId,
       onFallback,
       resolveBaseUrl,
@@ -565,7 +653,7 @@ export async function resolveAgentPipelineAgents({
     if (
       defaultAgentConn &&
       effectiveConnectionId === defaultAgentConn.id &&
-      !utilitySidecarService.servesAgent(cfg.type as string)
+      !localModels.utility.servesAgent(cfg.type as string)
     ) {
       defaultAgentConnectionAgents.push(cfg.name ?? cfg.type);
     }
@@ -585,14 +673,13 @@ export async function resolveAgentPipelineAgents({
       model: resolvedProvider.entry.model,
       customParameters: resolvedProvider.entry.customParameters,
       temperature: resolvedProvider.entry.temperature,
-      enabledParameters: resolvedProvider.entry.enabledParameters,
+      ...resolveIllustratorChatReasoning(cfg.type, resolvedProvider.entry, chatMetadata?.chatParameters),
       suppressModelParameters: resolvedProvider.entry.suppressModelParameters,
       maxOutputTokens: resolvedProvider.entry.maxOutputTokens,
       maxParallelJobs: resolvedProvider.entry.maxParallelJobs,
       enableCaching: resolvedProvider.entry.enableCaching,
       anthropicExtendedCacheTtl: resolvedProvider.entry.anthropicExtendedCacheTtl,
       cachingAtDepth: resolvedProvider.entry.cachingAtDepth,
-      generation: resolvedProvider.entry.generation,
     });
   }
 
@@ -618,7 +705,7 @@ export async function resolveAgentPipelineAgents({
       localSidecarAvailable: localSidecarAvailableForTrackers,
     });
 
-    if (builtInConnectionId === "skip-local-sidecar" && !utilitySidecarService.servesAgent(builtIn.id)) {
+    if (builtInConnectionId === "skip-local-sidecar" && !localModels.utility.servesAgent(builtIn.id)) {
       skippedLocalSidecarAgents.push(builtIn.name);
       logger.warn(
         "[generate] Skipping built-in agent %s for chat %s because Local Model was requested but the sidecar is unavailable",
@@ -648,6 +735,7 @@ export async function resolveAgentPipelineAgents({
       fallbackCachingAtDepth: chatCachingAtDepth,
       fallbackConnection: fallbackAgentConn,
       chatConnectionMainFallback,
+      chatConnectionName,
       primaryConnectionId: builtInConnectionId ?? chatConnectionId,
       onFallback,
       resolveBaseUrl,
@@ -669,17 +757,14 @@ export async function resolveAgentPipelineAgents({
       );
       continue;
     }
-    if (
-      defaultAgentConn &&
-      builtInConnectionId === defaultAgentConn.id &&
-      !utilitySidecarService.servesAgent(builtIn.id)
-    )
+    if (defaultAgentConn && builtInConnectionId === defaultAgentConn.id && !localModels.utility.servesAgent(builtIn.id))
       defaultAgentConnectionAgents.push(builtIn.name);
     const builtInSettings = resolveEffectiveAgentSettings({
       agentType: builtIn.id,
       settings: undefined,
       activeMusicPlayerSource,
       chatMetadata,
+      chatCharacterIds,
     });
     let selectedPromptTemplate = resolveAgentPromptTemplate({
       promptTemplate: "",
@@ -700,14 +785,13 @@ export async function resolveAgentPipelineAgents({
       model: builtInConnection.entry.model,
       customParameters: builtInConnection.entry.customParameters,
       temperature: builtInConnection.entry.temperature,
-      enabledParameters: builtInConnection.entry.enabledParameters,
+      ...resolveIllustratorChatReasoning(builtIn.id, builtInConnection.entry, chatMetadata?.chatParameters),
       suppressModelParameters: builtInConnection.entry.suppressModelParameters,
       maxOutputTokens: builtInConnection.entry.maxOutputTokens,
       maxParallelJobs: builtInConnection.entry.maxParallelJobs,
       enableCaching: builtInConnection.entry.enableCaching,
       anthropicExtendedCacheTtl: builtInConnection.entry.anthropicExtendedCacheTtl,
       cachingAtDepth: builtInConnection.entry.cachingAtDepth,
-      generation: builtInConnection.entry.generation,
     });
   }
 
@@ -722,7 +806,8 @@ export async function resolveAgentPipelineAgents({
     agentConnectionWarnings.push(buildAgentConnectionUnavailableWarning(warning));
   }
 
-  if (defaultAgentConn && defaultAgentConnectionAgents.length > 0) {
+  // A saved row is a paid-by-default risk; the built-in model bills nothing, so it is never worth a warning.
+  if (defaultAgentConn && !isLocalSidecarConnectionId(defaultAgentConn.id) && defaultAgentConnectionAgents.length > 0) {
     agentConnectionWarnings.push(
       buildDefaultAgentConnectionWarning({
         agentNames: defaultAgentConnectionAgents,

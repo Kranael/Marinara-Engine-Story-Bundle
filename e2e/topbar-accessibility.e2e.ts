@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture";
 
@@ -26,14 +26,13 @@ test("phone More keeps core navigation visible and retains extension actions", a
 
   const topbar = page.locator('[data-component="TopBar"]');
   const home = topbar.getByTitle("Home");
-  const chats = topbar.getByTitle("Chats");
   const moreButton = page.getByRole("button", { name: "More", exact: true });
   await expect(home).toBeVisible();
-  await expect(chats).toBeVisible();
+  // #9375: on a phone Chats leaves the bar for the first row of the More menu, beside the other sidebars.
+  await expect(topbar.getByTitle("Chats")).toBeHidden();
   await expect(topbar.getByTitle("Characters")).toBeHidden();
   await expect(topbar.getByTitle("Settings")).toBeHidden();
   expect(await home.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(36);
-  expect(await chats.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(36);
 
   await page.evaluate(async () => {
     const { registerPersonalExtensionContribution, setPersonalExtensionContributionDispatcher } = await import(
@@ -64,6 +63,7 @@ test("phone More keeps core navigation visible and retains extension actions", a
   await moreButton.click();
   const menu = page.getByRole("menu", { name: "More destinations" });
   await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem").first()).toHaveAttribute("data-topbar-panel", "chats");
   await expect(menu.getByRole("menuitem", { name: "Characters", exact: true })).toBeVisible();
   await expect(menu.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
   const extensionAction = menu.getByRole("menuitem", { name: /Fixture action.*Fixture Extension/ });
@@ -137,10 +137,85 @@ test("phone More keeps core navigation visible and retains extension actions", a
   await moreButton.click();
   await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toHaveAttribute("aria-current", "true");
   await expect(home).toBeVisible();
-  await expect(chats).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Chats", exact: true })).toBeVisible();
 });
 
-test("stacked dialogs keep focus in the top dialog and IME Escape does not dismiss it", async ({ page }) => {
+test("phone Sidebar side Left mirrors the bar, and More and its menu keep together in either text direction (#10418)", async ({
+  page,
+}, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith("mobile-"), "The More button is the phone-width bar's.");
+  await openCleanHome(page);
+  const topbar = page.locator('[data-component="TopBar"]');
+  const home = topbar.getByTitle("Home");
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const menu = page.getByRole("menu", { name: "More destinations" });
+  const viewportWidth = page.viewportSize()!.width;
+  const box = async (locator: Locator) => {
+    const rect = await locator.boundingBox();
+    expect(rect).not.toBeNull();
+    return rect!;
+  };
+  const centerX = async (locator: Locator) => {
+    const rect = await box(locator);
+    return rect.x + rect.width / 2;
+  };
+  const setSidebarSide = async (side: "left" | "right") => {
+    await page.evaluate(async (nextSide) => {
+      const { useUIStore } = await import("/src/stores/ui.store.ts" as string);
+      useUIStore.getState().setSidebarSide(nextSide);
+    }, side);
+    if (side === "left") await expect(topbar).toHaveAttribute("data-sidebar-side", "left");
+    else await expect(topbar).not.toHaveAttribute("data-sidebar-side");
+  };
+  // More sits at the bar's far end, away from Home, and its menu opens under it at that edge of the screen.
+  const openMoreAt = async (edge: "left" | "right", label: string) => {
+    const moreBox = await box(more);
+    const moreCenter = moreBox.x + moreBox.width / 2;
+    if (edge === "left") expect(moreBox.x, `More at the left edge (${label})`).toBeLessThan(16);
+    else expect(moreBox.x + moreBox.width, `More at the right edge (${label})`).toBeGreaterThan(viewportWidth - 16);
+    expect((await centerX(home)) < moreCenter, `Home away from More (${label})`).toBe(edge === "right");
+    await more.click();
+    await expect(menu).toBeVisible();
+    const menuBox = await box(menu);
+    expect(menuBox.x, `menu under More (${label})`).toBeLessThanOrEqual(moreCenter);
+    expect(menuBox.x + menuBox.width, `menu under More (${label})`).toBeGreaterThanOrEqual(moreCenter);
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(viewportWidth);
+    expect(menuBox.y).toBeGreaterThanOrEqual(moreBox.y + moreBox.height - 1);
+  };
+
+  // Right, the default: Home on the left, More and its menu on the right.
+  await openMoreAt("right", "Right");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(more).toBeFocused();
+
+  // Left: More and its menu move to the left, Home to the right.
+  await setSidebarSide("left");
+  await openMoreAt("left", "Left");
+  // The keyboard works the menu as before: the first row has focus, and Escape gives it back to More.
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(more).toBeFocused();
+
+  // Right-to-left text (a downloaded pack) runs the bar the other way, like the docked sidebar: Right puts More on
+  // the left, Left on the right, and the menu follows More.
+  await page.evaluate(() => {
+    document.documentElement.dir = "rtl";
+  });
+  for (const [side, edge] of [
+    ["left", "right"],
+    ["right", "left"],
+  ] as const) {
+    await setSidebarSide(side);
+    await openMoreAt(edge, `${side === "left" ? "Left" : "Right"} in right-to-left text`);
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  }
+});
+
+test("stacked dialogs keep focus in the top dialog and IME Escape does not dismiss it", async ({ page }, testInfo) => {
   await openCleanHome(page);
   await page.locator('[data-component="TopBar"]').getByTitle("Home").focus();
 
@@ -161,9 +236,12 @@ test("stacked dialogs keep focus in the top dialog and IME Escape does not dismi
 
   const child = page.getByRole("dialog", { name: "Fixture confirmation" });
   await expect(child).toBeVisible();
-  const close = child.getByRole("button", { name: /Close/ });
+  // The main action comes first and a phone sheet has no Close beside Cancel, so the first control is Close on a
+  // computer and Confirm on a phone, and Cancel is the last one.
   const confirm = child.getByRole("button", { name: "Confirm", exact: true });
-  await close.focus();
+  const cancel = child.getByRole("button", { name: "Cancel", exact: true });
+  const first = testInfo.project.name.includes("mobile") ? confirm : child.getByRole("button", { name: /Close/ });
+  await first.focus();
   await page.evaluate(() => {
     Object.assign(window, { __fixtureFocusOwners: [] as Array<string | null> });
     document.addEventListener("focusin", (event) => {
@@ -172,8 +250,8 @@ test("stacked dialogs keep focus in the top dialog and IME Escape does not dismi
       (window as unknown as Window & { __fixtureFocusOwners: Array<string | null> }).__fixtureFocusOwners.push(owner);
     });
   });
-  await close.press("Shift+Tab");
-  await expect(confirm).toBeFocused();
+  await first.press("Shift+Tab");
+  await expect(cancel).toBeFocused();
   const focusOwners = await page.evaluate(
     () => (window as unknown as Window & { __fixtureFocusOwners: Array<string | null> }).__fixtureFocusOwners,
   );
@@ -185,7 +263,7 @@ test("stacked dialogs keep focus in the top dialog and IME Escape does not dismi
   });
   await expect(parent).not.toBeVisible();
   await expect(child).toBeVisible();
-  await expect(confirm).toBeFocused();
+  await expect(cancel).toBeFocused();
 
   await page.evaluate(() => {
     const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });

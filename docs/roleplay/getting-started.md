@@ -6,16 +6,16 @@ Pick Roleplay for a story scene. Pick [Conversation](../conversation/getting-sta
 
 ## Start a roleplay
 
-Before you start: add an account in the **Connections** panel on the right side of the app. See [Connecting to an AI Provider](../connections/connecting-to-a-provider.md).
+Before you start: add an account in the **Connections** panel. See [Connecting to an AI Provider](../connections/connecting-to-a-provider.md).
 
-1. In the chat sidebar, click the **RP** tab.
-2. Click the **+** button near the top of the sidebar. Its tooltip reads **New Roleplay**.
+1. Click **Chats** in the top bar, then click the **RP** tab.
+2. Click the **+** button near the top of the chat list. Its tooltip reads **New Roleplay**.
 
 The chat opens with **Chat Settings** and a setup wizard of five steps. Only the account is required. You can change everything later.
 
 1. **Name & Connection**. Name the roleplay (optional) and choose which connection answers.
 2. **Pick a Preset**. A preset sets the prompt structure and generation values. The default works for most chats.
-3. **Persona & Characters**. Choose your persona and the characters in the scene. In this step, a button named **Create your persona** can build a persona for you from a few questions. See [Interactive Onboarding](../characters/interactive-onboarding.md).
+3. **Persona & Characters**. Choose your persona and the characters in the scene. In this step, a button named **Create your persona** can build a persona for you from a few questions. See [Player Setup](../characters/interactive-onboarding.md).
 4. **Attach Lorebooks**. A lorebook is a set of world facts the AI reads when their keywords come up. Optional.
 5. **Enable Agents**. Pick which agents run in this chat. You can change this later in **Chat Settings → Agents**.
 
@@ -35,13 +35,13 @@ If you have saved a [Story Bundle](../story-bundle/story-bundle-overview.md), yo
 
 Open **Chat Settings** (the sliders button in the chat), go to **Agents**, and find the **Expression Engine** card. This is the agent that picks sprite expressions. These controls appear once at least one character has sprites enabled.
 
-| Control | What it does |
-| --- | --- |
-| **Sprite Source** | Choose **Expressions**, **Full-body**, or both. One must stay on. |
-| **Expression Size**, **Full-body Size** | Set how big each kind of sprite is. |
-| **Expression Opacity**, **Full-body Opacity** | Set how see-through each kind is. |
-| **Default Side** | **Left** or **Right**: the side new sprites start on. |
-| **Expression Avatars** | When on, message avatars use the character's current expression sprite. |
+| Control                                       | What it does                                                            |
+| --------------------------------------------- | ----------------------------------------------------------------------- |
+| **Sprite Source**                             | Choose **Expressions**, **Full-body**, or both. One must stay on.       |
+| **Expression Size**, **Full-body Size**       | Set how big each kind of sprite is.                                     |
+| **Expression Opacity**, **Full-body Opacity** | Set how see-through each kind is.                                       |
+| **Default Side**                              | **Left** or **Right**: the side new sprites start on.                   |
+| **Expression Avatars**                        | When on, message avatars use the character's current expression sprite. |
 
 The four size and opacity sliders are saved in this browser only. They do not sync to other devices.
 
@@ -85,6 +85,7 @@ For all agents, see [Agents: AI Helpers for Your Chats](../agents/agents-overvie
 - Roleplay has a light combat layer. Add the Combat agent, then click **Encounter** above the chat box. See [Combat Encounters (Roleplay)](combat-encounters.md).
 - A scene is a side branch for a flashback or side location. See [Scenes: Branching a Roleplay](scenes.md).
 - To steer the plot, see [Narrative Director and Secret Plot](narrative-director.md).
+- To play by tabletop rules, with dice checks and character sheets, see [Roleplay: Playing by a Ruleset](rulesets.md).
 
 ## Choosing models
 
@@ -103,9 +104,10 @@ These are optional features. Commands are actions a character can take on its ow
 - **Illustrations**, **Video clips**: add the Illustrator agent to this chat.
 - **Combat**: add the Combat agent to this chat.
 - **Soundtrack**: add the Music DJ agent, and turn agents on.
-- **Personal Notes**, **Reminders**, **Whisper**: use a solo chat, or a group chat with **Individual** generation.
-- **Sound Cues**: choose a Music & Sound Effects connection with sound effects on.
-- **Documents**, **HTML Artifacts**, **Rolls**, **Direct Messages**, **Interruptions**: nothing extra.
+- **Whisper**: use a solo chat, or a group chat with **Individual** generation.
+- **Sound Cues**: nothing extra to play sounds from Game Assets. To generate new sounds, choose a Music & Sound Effects connection with sound effects on.
+- **Gallery Pictures**: pictures with a description in each character's Gallery. Up to 20 of the newest are offered, leaving out emojis and stickers. See [Describe pictures](../characters/galleries.md#describe-pictures).
+- **Documents**, **HTML Artifacts**, **Personal Notes**, **Reminders**, **Rolls**, **Direct Messages**, **Interruptions**: nothing extra.
 
 **Rolls**, **Combat**, **Documents** and **Whisper** also ask who may use them: **All** characters, or only the **Narrator**. The narrator is the character you choose under **Narrator character**. It can use narrator-only commands and read everyone's notes, reminders and whispers.
 
@@ -121,6 +123,19 @@ Turn on **Render in-line** to show each image inside the message, where the char
 
 You can also make an illustration yourself with `/illustrate`. In Roleplay it needs the Illustrator agent.
 
+### Sound cues
+
+Turn on **Sound Cues** to let a character play a short sound with `[sound: description="..."]`. Marinara first looks for a matching sound effect in [Game Assets](../game/game-assets.md): the starter sounds, your uploads and sounds generated before. It finds one as Game Mode does, by the words in folder and file names, and by meaning when [Match assets by meaning](../game/game-assets.md#match-assets-by-meaning) is on.
+
+**Sound source** sets what happens when nothing matches:
+
+| Option                               | When no sound effect matches                                                                                                    |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Library, then generate** (default) | Marinara generates a new sound with the **Sound effects connection** and saves it in Game Assets, where later cues can find it. |
+| **Library only**                     | No sound plays. Marinara generates nothing, so you need no connection.                                                          |
+
+If it did not work: with **Library only**, upload a sound whose file name says what it is, or turn on **Match assets by meaning**.
+
 ### Artifacts on demand
 
 Turn on **HTML Artifacts** to let the narrator make one in-world object, such as a spellbook page, a sign, a sketch on a letter or a terminal readout. The command is `[html: prompt="..."]`. It needs no agent. You can also ask for one yourself with `/html <what you want>`.
@@ -131,7 +146,7 @@ The narrator does not see the artifact's HTML. In later turns it sees a short pl
 
 ### Whispers and secrets
 
-Turn on **Whisper** for private asides, secrets and visions inside a reply. The command is `[whisper: character="name" text="the secret"]`. Name exactly one character in the chat, or your persona. Only that character and the narrator get the text in their prompts. An unknown or ambiguous name is ignored, so the secret does not leak.
+Turn on **Whisper** for private asides, secrets and visions inside a reply. The command is `[whisper: character="name" text="the secret"]`. Name exactly one character in the chat, or your persona. Only that character, the narrator and the sender get the text in their prompts. The sender is the character who whispered, or your persona when you use Impersonate. An unknown or ambiguous name is ignored, so the secret does not leak.
 
 - **Reveal a secret** shows a whisper on your screen. It changes only what you see, not what characters know. Whispers to your persona are visible at once.
 - **Edit whisper** lets you change the text, then **Save**. To remove a whisper, clear its text and **Save**. **Cancel** leaves it as it was.
@@ -145,6 +160,14 @@ Agents can read whispers too:
 - Each whisper is marked private and names its recipient. What an agent writes from it, such as a lorebook entry or a tracker note, can still reach other characters.
 - In a hosted multiplayer room, agents and **Smart** response order get no whispers.
 - Relationship Tracker and Memory Nag read the chat themselves and do not see whispers yet.
+
+### Notes in a Merged group
+
+With **Merged (Narrator)** generation, one reply voices every character, so the narrator keeps all the notes and reminders:
+
+- A note that names no character is the narrator's own, for story threads it wants to keep in mind. If you picked a **Narrator character**, it is that character's note.
+- The narrator can also keep a note for one character, such as their secrets or plans. The model sees it marked as known only to that character.
+- Switch the group to **Individual** generation and each note stays with its owner. A character gets only their own notes again, and the narrator character still reads all of them.
 
 ### Your private notes
 
@@ -176,20 +199,20 @@ To get the original back, open the reply's command information and choose **Rest
 
 - On a computer, drag its title bar to move it and an edge to resize it. Pin it to keep it open. **X** closes it to a movable button.
 - On a phone, it starts as a compact window above the messages. Drag its title bar to move it, or an edge or corner to resize it. Pin keeps it open when you tap elsewhere, and lock stops accidental moves.
-- It follows your **Chat widget style** in **Settings → Appearance → App**. Each chat remembers its layout.
+- It follows your **Chat widget style** in **Settings → Appearance → App Style**. Each chat remembers its layout.
 
 ## CYOA choices
 
-CYOA means Choose Your Own Adventure. The CYOA Choices agent is off by default, and works only in Roleplay. When on, it adds clickable choice buttons after a reply, and clicking one sends it as your next message. To combine choices or edit one first, turn on **Add CYOA choices to the message box instead of sending them** in **Settings → General → Input & Editing**. Clicking a choice then adds its text to your message box.
+CYOA means Choose Your Own Adventure. The CYOA Choices agent is off by default, and works only in Roleplay. When on, it adds clickable choice buttons after a reply, and clicking one sends it as your next message. Click **Re-roll** for a new set of choices, or **Guided** to type what the new set should do. To combine choices or edit one first, turn on **Add CYOA choices to draft** in **Settings → General → Input & Editing**. Clicking a choice then adds its text to your message box.
 
 ## Troubleshooting
 
-| Symptom | Fix |
-| --- | --- |
-| A HUD value is wrong. | Edit it by hand and lock it so the next run leaves it alone. See [Roleplay HUD and Trackers](hud-and-trackers.md). If values keep drifting, use a stronger agent model. |
-| Sprites do not change. | Check that the character has a sprite library. You can also use `/emote`. |
-| The background never changes. | The **Background** agent picks from your library, so add more backgrounds. See [Roleplay Backgrounds](backgrounds.md). |
-| A regenerated reply keeps the wrong direction. | Turn on **Debug mode**, open **Agent activity → Injections**, then edit or re-run the saved snippet before you regenerate. |
+| Symptom                                        | Fix                                                                                                                                                                     |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A HUD value is wrong.                          | Edit it by hand and lock it so the next run leaves it alone. See [Roleplay HUD and Trackers](hud-and-trackers.md). If values keep drifting, use a stronger agent model. |
+| Sprites do not change.                         | Check that the character has a sprite library. You can also use `/emote`.                                                                                               |
+| The background never changes.                  | The **Background** agent picks from your library, so add more backgrounds. See [Roleplay Backgrounds](backgrounds.md).                                                  |
+| A regenerated reply keeps the wrong direction. | Turn on **Debug mode**, open **Agent activity → Injections**, then edit or re-run the saved snippet before you regenerate.                                              |
 
 For more help, see [Troubleshooting Marinara Engine](../TROUBLESHOOTING.md).
 
@@ -199,6 +222,7 @@ For more help, see [Troubleshooting Marinara Engine](../TROUBLESHOOTING.md).
 - [Roleplay HUD and Trackers](hud-and-trackers.md)
 - [Combat Encounters (Roleplay)](combat-encounters.md)
 - [Narrative Director and Secret Plot](narrative-director.md)
+- [Roleplay: Playing by a Ruleset](rulesets.md)
 - [Scenes: Branching a Roleplay](scenes.md)
 - [Character Sprites](../characters/sprites.md)
 - [Connecting a Conversation to a Roleplay or Game](../chats/connected-chats.md)

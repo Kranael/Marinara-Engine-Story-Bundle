@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Storage: Custom Emojis
-// ──────────────────────────────────────────────
 import { eq, asc } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
 import { customEmojis } from "../../db/schema/index.js";
@@ -33,6 +30,7 @@ export function createCustomEmojisStorage(db: DB) {
         filePath: input.filePath,
         width: input.width ?? null,
         height: input.height ?? null,
+        description: input.description ?? null,
         createdAt: timestamp,
         updatedAt: timestamp,
       });

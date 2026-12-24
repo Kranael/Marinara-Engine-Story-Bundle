@@ -14,12 +14,30 @@ export interface ChatMessage {
   content: string;
   /** Internal context-fitting hint: prompt data is preserved before chat history. */
   contextKind?: "prompt" | "history" | "injection";
+  /**
+   * Internal context-fitting hint: another speaker's history reply that individual group scoping sends with the user
+   * role. It is never taken for the person's newest message.
+   */
+  scopedToUserRole?: boolean;
+  /**
+   * Internal context-fitting hint: where other speakers' scoped replies sit in this message after strict formatting
+   * merged them into the person's turn (start offset and current text), so fitting can shorten them and keep the
+   * person's own words whole.
+   */
+  scopedParts?: Array<{ start: number; text: string }>;
+  /**
+   * Internal context-fitting hint: this user message holds the person's own turn, though formatting merged other
+   * content into it (a post-history section or another speaker's reply) and it is no longer plain history.
+   */
+  holdsPersonTurn?: boolean;
   /** For tool result messages */
   tool_call_id?: string;
   /** For assistant messages with tool calls */
   tool_calls?: LLMToolCall[];
   /** Base64 data URLs for multimodal image inputs */
   images?: string[];
+  /** Internal (#9342): `images` came from Professor Mari's `mari images look`, so her run's picture cap may trim them. */
+  fromImageLook?: boolean;
   /** Base64 data URLs for provider-native file/document inputs */
   files?: Array<{
     type: string;
@@ -32,9 +50,15 @@ export interface ChatMessage {
   providerMetadata?: Record<string, unknown>;
   /**
    * Cache the prompt up to and including this message (Capability API 1.814). Anthropic puts a cache breakpoint
-   * here whether or not `enableCaching` is on, keeping the last four, and then adds none of its own.
+   * here whether or not `enableCaching` is on, keeping the last four, and then adds none of its own. A package call
+   * through `api.runtime.languageModels` drops it when its connection's caching is off (1.840).
    */
   cacheBreakpoint?: boolean;
+  /**
+   * Internal: the last message of the older history part when a preset splits the history with Recent History. When
+   * the connection caches, its history cache breakpoint goes here instead of Cache depth messages back.
+   */
+  historyCacheBreakpoint?: boolean;
 }
 
 export interface ChatMediaAttachment {
@@ -68,12 +92,24 @@ export interface LLMToolDefinition {
 
 export interface ChatOptions {
   model: string;
+  /**
+   * Turn order on the built-in model: before-reply agents, then the reply, then agents
+   * that run beside or after it, then everything else. Ignored by remote providers.
+   */
+  localPriority?: "prepare" | "reply" | "turn" | "background";
   temperature?: number;
   maxTokens?: number;
   /** Total context window limit for prompt + completion tokens. */
   maxContext?: number;
   /** Managed context must fail visibly instead of silently trimming scene history or instructions. */
   preserveContext?: boolean;
+  /**
+   * A chat send: context fitting never cuts the newest user message, and a prompt that cannot fit with it whole stops
+   * with an error instead of going out without it.
+   */
+  keepLatestUserTurn?: boolean;
+  /** When history must be trimmed to fit, drop it in whole steps of this many messages (chat `historyDropStep`). */
+  historyDropStep?: number;
   topP?: number;
   topK?: number;
   minP?: number;
@@ -87,9 +123,14 @@ export interface ChatOptions {
   toolChoice?: "auto" | "required";
   /** Enable provider-native prompt caching when supported */
   enableCaching?: boolean;
-  /** Anthropic and Claude Subscription: request a 1-hour prompt-cache TTL. */
+  /** Anthropic, Claude Subscription and Claude on OpenRouter: request a 1-hour prompt-cache TTL. */
   anthropicExtendedCacheTtl?: boolean;
-  /** Anthropic cache breakpoint depth from the newest message. 0 = newest message. */
+  /**
+   * Claude Subscription: the cache time a capability package call asked for (1.815). `anthropicExtendedCacheTtl`
+   * wins; with neither, Claude's default for the account applies.
+   */
+  promptCacheTtl?: "5m" | "1h";
+  /** Anthropic (and Claude or Qwen on OpenRouter) cache breakpoint depth from the newest message. 0 = newest message. */
   cachingAtDepth?: number;
   /** Callback for streaming thinking/reasoning content */
   onThinking?: (chunk: string) => void;
@@ -109,7 +150,7 @@ export interface ChatOptions {
    * `none` is an explicit request to disable thinking; `undefined` leaves the
    * provider/model default untouched.
    */
-  reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   /** When true, previous provider-native reasoning state is not reused. */
   excludePastReasoning?: boolean;
   /** Output verbosity for GPT-5+ models */
@@ -238,6 +279,15 @@ export type GenerationFallbackNotice = {
     /** The HTTP status the failure came with, when it had one. */
     status?: number;
   };
+  /** The agents whose request failed over, every one of them for a batched request (#10017). */
+  agents?: GenerationFallbackAgent[];
+};
+
+export type GenerationFallbackAgent = {
+  id: string;
+  type: string;
+  name: string;
+  custom: boolean;
 };
 
 export type GenerationFallbackNotifier = (notice: GenerationFallbackNotice) => void | Promise<void>;
@@ -257,11 +307,25 @@ export type ConnectionAdmissionMode =
    */
   | { kind: "none" };
 
+/** Native NovelAI image edit action sent to `/ai/generate-image`. */
+export type ImageEditMode = "img2img" | "infill";
+/** @deprecated Use ImageEditMode for provider-independent editing. */
+export type NovelAiEditMode = ImageEditMode;
+
 /** A looping GIF's timing. The Engine clamps it to 2..12 frames of 20..2000 ms (see resolveOpenAIGifAnimation). */
 export interface ImageAnimation {
   frameCount?: number;
   frameDurationMs?: number;
 }
+
+/**
+ * What a reference picture is for NovelAI V5 Precise Reference:
+ * - `identity`: who the character is (avatar, Character Sheet, a Form's picture). "Prefer same outfit" off, so the
+ *   prompt dresses them.
+ * - `outfit`: the worn outfit on the character. "Prefer same outfit" on.
+ * - `outfit-only`: only the clothes, worn by someone else in the picture. Sent as NovelAI's Outfit type.
+ */
+export type NovelAiReferenceRole = "identity" | "outfit" | "outfit-only";
 
 export interface ImageGenRequest {
   prompt: string;
@@ -270,6 +334,8 @@ export interface ImageGenRequest {
   negativePrompt?: string;
   width?: number;
   height?: number;
+  /** The caller chose width and height on purpose, so NovelAI's "Choose resolution from character count" keeps them. */
+  keepRequestedSize?: boolean;
   model?: string;
   /** For endpoint-based image services (e.g. RunPod): the endpoint/instance ID. */
   imageEndpointId?: string;
@@ -285,9 +351,33 @@ export interface ImageGenRequest {
   referenceImage?: string;
   /** Optional array of base64-encoded reference images (avatars). Providers that support multiple refs use all; others use the first. */
   referenceImages?: string[];
+  /**
+   * NovelAI V5 Precise Reference: false lets the prompt dress the referenced characters ("Prefer same outfit" off),
+   * for callers whose prompt names the outfit. Default true keeps the reference's outfit, as V4.5 does.
+   */
+  preferReferenceOutfit?: boolean;
+  /**
+   * NovelAI V5 Precise Reference: what each picture in `referenceImages` is (same index), which picks its type and
+   * "Prefer same outfit". A missing entry is sent as today (Character & Style, outfit on).
+   */
+  referenceRoles?: Array<NovelAiReferenceRole | null | undefined>;
   /** The reference image already is the requested canvas (an in-place edit such as a blink picture), so
    *  providers must keep its framing rather than compose a new picture around it. */
   referenceIsCanvas?: boolean;
+  /** Explicit canvas edit. Supported operations depend on the selected image connection. */
+  editMode?: ImageEditMode;
+  /** Base64 or data-URL source canvas for img2img / inpainting edits. */
+  sourceImage?: string;
+  /** Base64 or data-URL binary mask (white = redraw, black = keep) for inpainting. */
+  maskImage?: string;
+  /** Denoising strength; each provider validates its supported range. */
+  strength?: number;
+  /** Extra noise injected before denoising in native NovelAI `img2img` (`0..0.99`). */
+  noise?: number;
+  /** Explicit seed used instead of resolving from connection defaults or random generation. */
+  seedOverride?: number;
+  /** Whether NovelAI `infill` preserves unmasked regions directly from the original image (default `true`). */
+  addOriginalImage?: boolean;
   /** Optional structured per-character prompts. NovelAI V4/V4.5 maps these to native character captions. */
   characterPrompts?: SceneIllustrationCharacterPrompt[];
   /**
@@ -298,6 +388,8 @@ export interface ImageGenRequest {
   animation?: ImageAnimation;
   /** Request a transparent image background when the provider/model supports it. */
   transparentBackground?: boolean;
+  /** The picture is a scene background (no characters). NovelAI can start it with its "background dataset" tag. */
+  sceneBackground?: boolean;
   /** Keep uncompressed provider output for sprite/portrait processing that requires its original pixels and format. */
   preserveProviderOutput?: boolean;
   /** Optional caller-owned abort signal for cancelling long image requests. */
@@ -338,6 +430,14 @@ export interface ImageGenResult {
   mimeType: string;
   /** File extension without dot */
   ext: string;
+  /** Provider seed used for this generation when known (e.g. native NovelAI). */
+  seed?: number;
+  /** Pixel width measured from the returned image, when readable. */
+  width?: number;
+  /** Pixel height measured from the returned image, when readable. */
+  height?: number;
+  /** Resolved canvas sent by adapters that record their chosen request size. */
+  requestSize?: { width: number; height: number };
   /** The provider-specific prompt used when a fallback connection rendered the image. */
   effectivePrompt?: string;
   effectiveNegativePrompt?: string;
@@ -397,6 +497,11 @@ export interface VideoGenerationRequest {
   ltxDirectorPrompt?: LtxDirectorPromptInput;
   /** Up to five connection-scoped LoRAs for custom ComfyUI workflow placeholders. */
   comfyLoras?: ComfyUiLoraSetting[];
+  /**
+   * Non-secret extra HTTP headers for local-backend requests (ComfyUI, SwarmUI).
+   * Authentication stays host-managed: use the connection's API key field for that.
+   */
+  customHeaders?: Record<string, string>;
   /** Model-specific Atlas Cloud inputs saved on the connection for the selected model. */
   atlasModelOptions?: Record<string, unknown>;
   /** ComfyUI workflow frame rate exposed through %fps% and used by the legacy %length% macro. */
@@ -423,6 +528,8 @@ export interface VideoGenerationRequest {
     model: string;
     comfyWorkflow?: string;
     comfyLoras?: ComfyUiLoraSetting[];
+    /** Non-secret extra HTTP headers for the fallback connection's local-backend requests. */
+    customHeaders?: Record<string, string>;
     atlasModelOptions?: Record<string, unknown>;
     fps?: number;
   };

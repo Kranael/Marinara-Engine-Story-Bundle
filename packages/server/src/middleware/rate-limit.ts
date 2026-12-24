@@ -1,9 +1,12 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { isApiRequest } from "../utils/api-request.js";
+import { isE2ERateLimitDisabledSetting } from "../config/env-values.js";
 
 export type MarinaraRouteRateLimit = {
   readonly max: number;
   readonly timeWindow: number;
+  /** Keep the shared allowance, optionally adding a smaller budget after access checks. */
+  readonly scope?: "shared" | "afterAccess";
 };
 
 declare module "fastify" {
@@ -22,9 +25,61 @@ type RateLimitRule = {
   limit: number;
   windowMs: number;
   key: string;
+  afterAccess?: boolean;
 };
 
-const DEFAULT_RULE: RateLimitRule = { key: "default", limit: 600, windowMs: 60_000 };
+export const DEFAULT_API_RATE_LIMIT = {
+  max: 600,
+  timeWindow: 60_000,
+  scope: "shared",
+} as const satisfies MarinaraRouteRateLimit;
+
+const DEFAULT_RULE: RateLimitRule = {
+  key: "default",
+  limit: DEFAULT_API_RATE_LIMIT.max,
+  windowMs: DEFAULT_API_RATE_LIMIT.timeWindow,
+};
+
+/** The font, Game asset and knowledge libraries each get their own allowance for reads. */
+export const RESOURCE_LIST_RATE_LIMIT = {
+  max: 120,
+  scope: "afterAccess",
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** Inline edits across all chats from one IP share a budget separate from ordinary reads. */
+export const MESSAGE_EDIT_RATE_LIMIT = {
+  max: 120,
+  scope: "afterAccess",
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/**
+ * Global gallery files read and validate a file on every request, and ?w= may write a preview with sharp, so they have
+ * a bucket of their own instead of sharing the default with every JSON call. Previews are made once per file and width,
+ * and the files are cached for a year, so an image-heavy screen asks for each picture once: 600/min leaves room for an
+ * Album page of many tiles while a scripted loop meets a wall.
+ */
+export const GLOBAL_GALLERY_FILE_RATE_LIMIT = {
+  max: 600,
+  timeWindow: 60_000,
+} as const;
+
+/**
+ * Custom notification sound: the file is read on every notification ping (and a media element may ask for it in
+ * ranges), the status is read when Settings opens, and upload/remove are clicks. One bucket sized for several tabs
+ * pinging at once; a scripted loop meets a wall.
+ */
+export const NOTIFICATION_SOUND_RATE_LIMIT = {
+  max: 600,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** Status pages poll about once a second during a download or start; sized for a few tabs or devices at once. */
+export const STATUS_POLL_RATE_LIMIT = {
+  max: 600,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
 
 /** Connection probes can submit credentials and call a paid provider. */
 export const CONNECTION_TEST_RATE_LIMIT = {
@@ -38,8 +93,20 @@ export const PROFESSOR_MARI_QUICK_RATE_LIMIT = {
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
+/** Gallery and Mari image regeneration reads local files, runs sharp, and calls a paid image provider. */
+export const GALLERY_IMAGE_REGENERATE_RATE_LIMIT = {
+  max: 30,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
 /** Bulk "skip these agent updates" writes the package catalog; a person clicks it, not a script. */
 export const PACKAGE_UPDATE_DECLINE_RATE_LIMIT = {
+  max: 30,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** Bulk enable/disable of custom tools rewrites every listed tool in one transaction; a person clicks it, not a script. */
+export const CUSTOM_TOOL_BULK_TOGGLE_RATE_LIMIT = {
   max: 30,
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
@@ -50,13 +117,17 @@ export const EXPERIENCE_FILE_IMPORT_RATE_LIMIT = {
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
-// Installing a package downloads and verifies its archive; a ruleset language switch fetches one
-// pack per installed catalog ruleset. Both are a click each, never a loop.
+// Installing a package downloads and verifies its archive. The update sheet, the Organizer's Update all
+// and its Install all send one install per package, one after another, so the wall sits above a run of
+// the whole official catalog (about 50 packages in December 2026), not at one click.
+// ponytail: a run of more than 120 installs in a minute still meets it; if catalogs grow that far, those
+// loops should wait out the 429's retryAfter and try that package again.
 export const PACKAGE_INSTALL_RATE_LIMIT = {
-  max: 20,
+  max: 120,
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
+// A ruleset language switch fetches one pack per installed catalog ruleset: a click, never a loop.
 export const RULESET_LANGUAGE_RATE_LIMIT = {
   max: 20,
   timeWindow: 60_000,
@@ -112,8 +183,26 @@ export const GAME_RULESETS_RATE_LIMIT = {
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
+/** Starting a Clear data run (the progress poll at /admin/expunge/status is not limited). */
+export const ADMIN_EXPUNGE_RATE_LIMIT = {
+  max: 10,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
 export const ADMIN_RESTART_RATE_LIMIT = {
   max: 5,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** Push notification settings: privileged reads and writes of the ntfy address, topic and switches. */
+export const PUSH_NOTIFICATION_SETTINGS_RATE_LIMIT = {
+  max: 30,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** A test notification goes out to the ntfy server, so it gets a small allowance of its own. */
+export const PUSH_NOTIFICATION_TEST_RATE_LIMIT = {
+  max: 6,
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
@@ -131,6 +220,12 @@ export const EXTENSION_REVISION_HISTORY_RATE_LIMIT = {
 /** Support snapshot of storage residency and package runtimes; a person reads it a few times, not in a loop. */
 export const RUNTIME_DIAGNOSTICS_RATE_LIMIT = {
   max: 30,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** The in-app server console polls every few seconds while it is open; leave room for two open tabs. */
+export const SERVER_LOGS_RATE_LIMIT = {
+  max: 120,
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
@@ -246,6 +341,10 @@ const ROUTE_RULES: Array<{ pattern: RegExp; rule: RateLimitRule }> = [
     rule: { key: "login-page", limit: LOGIN_PAGE_RATE_LIMIT.max, windowMs: LOGIN_PAGE_RATE_LIMIT.timeWindow },
   },
   {
+    pattern: /^\/android-login(?:\?|$)/,
+    rule: { key: "android-login-page", limit: LOGIN_PAGE_RATE_LIMIT.max, windowMs: LOGIN_PAGE_RATE_LIMIT.timeWindow },
+  },
+  {
     pattern: /^\/api\/health(?:\?|$)/,
     rule: { key: "health", limit: HEALTH_RATE_LIMIT.max, windowMs: HEALTH_RATE_LIMIT.timeWindow },
   },
@@ -262,6 +361,15 @@ const ROUTE_RULES: Array<{ pattern: RegExp; rule: RateLimitRule }> = [
   {
     pattern: /^\/api\/connections\/[^/]+\/test-image(?:\?|$)/,
     rule: { key: "image-test", limit: 20, windowMs: 60_000 },
+  },
+  // The import window polls its progress about once a second; that must not share the start/scan bucket.
+  {
+    pattern: /^\/api\/import\/st-bulk\/status(?:\?|$)/,
+    rule: {
+      key: "bulk-import-status",
+      limit: STATUS_POLL_RATE_LIMIT.max,
+      windowMs: STATUS_POLL_RATE_LIMIT.timeWindow,
+    },
   },
   { pattern: /^\/api\/import\/st-bulk(?:\/|$)/, rule: { key: "bulk-import", limit: 20, windowMs: 60_000 } },
   {
@@ -309,6 +417,10 @@ const ROUTE_RULES: Array<{ pattern: RegExp; rule: RateLimitRule }> = [
     },
   },
   {
+    pattern: /^\/api\/admin\/(?:expunge|clear-all)(?:\?|$)/,
+    rule: { key: "admin-expunge", limit: ADMIN_EXPUNGE_RATE_LIMIT.max, windowMs: ADMIN_EXPUNGE_RATE_LIMIT.timeWindow },
+  },
+  {
     pattern: /^\/api\/admin\/restart(?:\?|$)/,
     rule: { key: "admin-restart", limit: ADMIN_RESTART_RATE_LIMIT.max, windowMs: ADMIN_RESTART_RATE_LIMIT.timeWindow },
   },
@@ -327,6 +439,10 @@ const ROUTE_RULES: Array<{ pattern: RegExp; rule: RateLimitRule }> = [
       limit: RUNTIME_DIAGNOSTICS_RATE_LIMIT.max,
       windowMs: RUNTIME_DIAGNOSTICS_RATE_LIMIT.timeWindow,
     },
+  },
+  {
+    pattern: /^\/api\/admin\/logs(?:\?|$)/,
+    rule: { key: "server-logs", limit: SERVER_LOGS_RATE_LIMIT.max, windowMs: SERVER_LOGS_RATE_LIMIT.timeWindow },
   },
   {
     pattern: /^\/api\/personal-extensions\/revision-history\/?$/,
@@ -469,7 +585,7 @@ let lastSweepAt = 0;
  * every bucket counting down to a reset hours away, locking all clients out for that long.
  */
 const monotonicNow = () => performance.now();
-const isE2ERateLimitDisabled = process.env.MARINARA_E2E_DISABLE_RATE_LIMIT === "true";
+const isE2ERateLimitDisabled = isE2ERateLimitDisabledSetting();
 
 function selectRule(request: FastifyRequest): RateLimitRule {
   // Match rules against the route the router dispatched to, not the raw target:
@@ -485,10 +601,15 @@ function selectRule(request: FastifyRequest): RateLimitRule {
   const tableRule = ROUTE_RULES.find((entry) => entry.pattern.test(routePath ?? request.url))?.rule;
   if (tableRule) return tableRule;
   const declared = config?.rateLimit;
-  if (!declared || routePath === undefined) return DEFAULT_RULE;
+  if (!declared || declared.scope === "shared" || routePath === undefined) return DEFAULT_RULE;
   // A route the table does not cover keeps the limit it declares, in a bucket of its own; HEAD shares GET's.
   const method = request.method === "HEAD" ? "GET" : request.method;
-  return { key: `route:${method} ${routePath}`, limit: declared.max, windowMs: declared.timeWindow };
+  return {
+    key: `route:${method} ${routePath}`,
+    limit: declared.max,
+    windowMs: declared.timeWindow,
+    afterAccess: declared.scope === "afterAccess",
+  };
 }
 
 function sweepExpired(now: number) {
@@ -502,9 +623,22 @@ function sweepExpired(now: number) {
 export function rateLimitHook(request: FastifyRequest, reply: FastifyReply, done: () => void) {
   if (isE2ERateLimitDisabled) return done();
   const rule = selectRule(request);
-  // Pages and assets are not throttled, except the sign-in pages that check passwords and codes.
-  if (!isApiRequest(request) && rule.key !== "login-page") return done();
+  // Only the web and Android sign-in pages are throttled outside the API.
+  if (!isApiRequest(request) && rule.key !== "login-page" && rule.key !== "android-login-page") return done();
 
+  // A proxy can give signed-in users and rejected requests the same IP. Keep the original cap on both.
+  return enforceRateLimit(request, reply, done, rule.afterAccess ? DEFAULT_RULE : rule);
+}
+
+export function rateLimitAfterAccessHook(request: FastifyRequest, reply: FastifyReply, done: () => void) {
+  if (isE2ERateLimitDisabled || request.routeOptions.config?.rateLimit?.scope !== "afterAccess") return done();
+  const rule = selectRule(request);
+  // A table rule takes precedence and has already charged the request.
+  if (!rule.afterAccess || !isApiRequest(request)) return done();
+  return enforceRateLimit(request, reply, done, rule);
+}
+
+function enforceRateLimit(request: FastifyRequest, reply: FastifyReply, done: () => void, rule: RateLimitRule) {
   const now = monotonicNow();
   sweepExpired(now);
 

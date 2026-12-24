@@ -1,9 +1,7 @@
-// ──────────────────────────────────────────────
-// Game: HUD Widget Setup Editor
-// ──────────────────────────────────────────────
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Copy, Download, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   normalizeTextForMatch,
   type HudWidget,
@@ -14,9 +12,12 @@ import { downloadJsonFile } from "../../lib/download-json";
 import { cn } from "../../lib/utils";
 import { translate } from "../../localization/i18n";
 import { DraftNumberInput } from "../ui/DraftNumberInput";
+import { Select } from "../ui/Select";
 import { ColorPicker } from "../ui/ColorPicker";
 import { AgentSettingsActionButton } from "../chat/AgentSettingsControls";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Checkbox } from "../ui/Checkbox";
+import { pickFiles } from "../../lib/pick-files";
 
 export const MAX_GAME_SETUP_WIDGETS = 4;
 const GAME_WIDGET_EXPORT_KIND = "marinara-game-hud-widgets";
@@ -359,7 +360,6 @@ export function GameWidgetFileControls({
   importSuccessMessage,
 }: GameWidgetFileControlsProps) {
   const { t: localizeUi } = useUiTranslation();
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const normalizedWidgets = useMemo(() => normalizeGameHudWidgets(widgets, { mode: "draft" }), [widgets]);
   const canExport = normalizedWidgets.length > 0 && !disabled;
 
@@ -375,26 +375,17 @@ export function GameWidgetFileControls({
           }),
       );
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : localizeUi("ui.game.gamewidgetfilecontrols.failedToImportGameWidgets"),
-      );
-    } finally {
-      if (inputRef.current) inputRef.current.value = "";
+      toastError(error, localizeUi("ui.game.gamewidgetfilecontrols.failedToImportGameWidgets"));
     }
   };
 
   return (
     <div className={cn("flex flex-wrap items-center justify-end gap-2", className)}>
-      <input
-        ref={inputRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        onChange={(event) => void handleImport(event.target.files?.[0])}
-      />
       <button
         type="button"
-        onClick={() => inputRef.current?.click()}
+        onClick={() =>
+          pickFiles({ accept: "application/json,.json", onSelect: (files) => void handleImport(files[0]) })
+        }
         disabled={disabled}
         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-50"
       >
@@ -493,18 +484,14 @@ export function GameWidgetSetupEditor({
           {normalizedWidgets.length}/{MAX_GAME_SETUP_WIDGETS} {localizeUi("ui.game.gamewidgetsetupeditor.widgets")}
         </span>
         <div className="flex min-w-0 items-center gap-2">
-          <select
+          <Select
+            label={localizeUi("ui.panels.gameassetssettings.type")}
             value={newWidgetType}
-            onChange={(event) => setNewWidgetType(event.target.value as HudWidgetType)}
+            onChange={(next) => setNewWidgetType(next as HudWidgetType)}
             disabled={disabled || !canAddWidget}
             className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] disabled:opacity-50"
-          >
-            {WIDGET_TYPES.map((type) => (
-              <option key={type} value={type}>
-                {formatWidgetTypeLabel(type)}
-              </option>
-            ))}
-          </select>
+            options={WIDGET_TYPES.map((type) => ({ value: type, label: formatWidgetTypeLabel(type) }))}
+          />
           <AgentSettingsActionButton
             type="button"
             variant="primary"
@@ -556,23 +543,19 @@ export function GameWidgetSetupEditor({
                     className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 text-xs text-[var(--foreground)]"
                   />
                 </label>
-                <label className="space-y-1">
+                <div className="space-y-1">
                   <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                     {localizeUi("ui.panels.gameassetssettings.type")}
                   </span>
-                  <select
+                  <Select
+                    label={localizeUi("ui.panels.gameassetssettings.type")}
                     value={widget.type}
                     disabled={disabled}
-                    onChange={(event) => replaceWidget(widget.id, { type: event.target.value as HudWidgetType })}
+                    onChange={(next) => replaceWidget(widget.id, { type: next as HudWidgetType })}
                     className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 text-xs text-[var(--foreground)]"
-                  >
-                    {WIDGET_TYPES.map((type) => (
-                      <option key={type} value={type}>
-                        {formatWidgetTypeLabel(type)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={WIDGET_TYPES.map((type) => ({ value: type, label: formatWidgetTypeLabel(type) }))}
+                  />
+                </div>
                 <div className="flex gap-1.5">
                   <button
                     type="button"
@@ -617,25 +600,26 @@ export function GameWidgetSetupEditor({
                     className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 text-xs text-[var(--foreground)]"
                   />
                 </label>
-                <label className="space-y-1">
+                <div className="space-y-1">
                   <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                     {localizeUi("ui.game.gamewidgetsetupeditor.side")}
                   </span>
-                  <select
+                  <Select
+                    label={localizeUi("ui.game.gamewidgetsetupeditor.side")}
                     value={widget.position}
                     disabled={disabled}
-                    onChange={(event) =>
-                      replaceWidget(widget.id, {
-                        position: event.target.value === "hud_right" ? "hud_right" : "hud_left",
-                      })
+                    onChange={(next) =>
+                      replaceWidget(widget.id, { position: next === "hud_right" ? "hud_right" : "hud_left" })
                     }
                     className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 text-xs text-[var(--foreground)]"
-                  >
-                    <option value="hud_left">{localizeUi("ui.game.gamewidgetsetupeditor.leftHud")}</option>
-                    <option value="hud_right">{localizeUi("ui.game.gamewidgetsetupeditor.rightHud")}</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: "hud_left", label: localizeUi("ui.game.gamewidgetsetupeditor.leftHud") },
+                      { value: "hud_right", label: localizeUi("ui.game.gamewidgetsetupeditor.rightHud") },
+                    ]}
+                  />
+                </div>
                 <ColorPicker
+                  opacity={false}
                   compact
                   label={localizeUi("ui.game.gamewidgetsetupeditor.accent")}
                   value={widget.accent === DEFAULT_ACCENTS[widget.type] ? "" : (widget.accent ?? "")}
@@ -852,8 +836,7 @@ function WidgetConfigFields({
         />
       </label>
       <label className="flex items-center gap-2 self-end rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-xs text-[var(--foreground)]">
-        <input
-          type="checkbox"
+        <Checkbox
           checked={widget.config.running === true}
           disabled={disabled}
           onChange={(event) => onConfigChange({ running: event.target.checked })}

@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Request as PlaywrightRequest } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { chooseCharacter } from "./character-picker.js";
 import { seedUIState } from "./ui-state-fixture.js";
@@ -116,6 +116,7 @@ test("mobile character reordering keeps Settings still and restores scrolling", 
       touchPoints: [{ x: edge.x + edge.width / 2, y: edge.y + edge.height / 2 }],
     });
     await expect(preview).toBeVisible();
+    // A fixed wait: the held drag must not scroll Settings in this time.
     await page.waitForTimeout(200);
     expect(
       await scroller.evaluate((el) => el.scrollTop),
@@ -193,7 +194,7 @@ for (const [mode, style] of [
       await page.locator("textarea[data-chat-composer]").fill("I remember.");
       if (isMobile && mode === "conversation") {
         await page.getByRole("button", { name: "Emoji, GIFs, stickers & tools", exact: true }).click();
-        await page.getByRole("button", { name: "Tools", exact: true }).click();
+        await page.getByRole("tab", { name: "Tools", exact: true }).click();
       }
       const quick = page.getByRole("button", { name: "Quick replies", exact: true });
       if (await quick.isVisible()) {
@@ -253,7 +254,7 @@ test("Roleplay omits Reply from message actions and keeps the restored DM contro
     const connected = page.locator('[data-chat-settings-section="roleplay-connected-chats"]');
     const header = connected.locator('[role="button"][aria-expanded]').first();
     if ((await header.getAttribute("aria-expanded")) === "false") await header.click();
-    const toggle = connected.getByRole("checkbox", { name: /^Allow character DMs/ });
+    const toggle = connected.getByRole("switch", { name: /^Allow character DMs/ });
     const label = connected.locator(`label[for="${await toggle.getAttribute("id")}"]`).first();
     await expect(toggle).not.toBeChecked();
     await label.click();
@@ -280,7 +281,7 @@ test("Roleplay omits Reply from message actions and keeps the restored DM contro
   }
 });
 
-test("Roleplay streaming applies matching regex immediately and keeps incomplete fragments", async ({
+test("Roleplay streaming applies matching regex immediately and keeps incomplete fragments @desktop-only", async ({
   page,
   request,
 }) => {
@@ -356,7 +357,10 @@ test("4K maximum display and chat font keep the composer and scrolling usable", 
   }
 });
 
-test("Game setup offers library cards in both the GM and party pickers", async ({ page, request }, info) => {
+test("Game setup offers library cards in both the GM and party pickers @desktop-only", async ({
+  page,
+  request,
+}, info) => {
   // A name of its own: the pickers list the whole library, which may hold another spec's leftover Dottore.
   const name = `Dottore ${Date.now()}`;
   const data = await fixture(request, "game", name);
@@ -641,7 +645,10 @@ for (const mode of ["roleplay", "conversation"] as const) {
   });
 }
 
-test("Echo Chamber rejects malformed saved and live reactions without crashing the chat", async ({ page, request }) => {
+test("Echo Chamber rejects malformed saved and live reactions without crashing the chat @desktop-only", async ({
+  page,
+  request,
+}) => {
   const data = await fixture(request, "roleplay");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -829,6 +836,7 @@ test("Agent results for a reply deleted while its stream is live stay turned awa
 }) => {
   const data = await fixture(request, "conversation");
   const skipped = collectSkippedAgentLogs(page);
+  let releaseReload = () => {};
   try {
     expect(
       (
@@ -874,13 +882,45 @@ test("Agent results for a reply deleted while its stream is live stay turned awa
     await emit({ type: "token", data: reply.content }, { type: "message_saved", data: reply });
     const row = page.locator(`[data-message-id="${reply.id}"]`);
     await expect(row).toBeVisible();
+    // Hold the transcript reload the delete starts: until a reload lands, the deleted reply is only hidden on read
+    // and is still in the cache, which is the window the checks must cover. (The saved part below cancels this
+    // reload, so none lands before the stream's end.)
+    const transcript = `/api/chats/${data.chat.id}/messages`;
+    const reloadHeld = new Promise<void>((resolve) => (releaseReload = resolve));
+    const heldReloads: PlaywrightRequest[] = [];
+    await page.route(
+      (url) => url.pathname === transcript,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          heldReloads.push(route.request());
+          await reloadHeld;
+        }
+        await route.fallback();
+      },
+    );
+    const deleted = page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" && new URL(response.url()).pathname === `${transcript}/${reply.id}`,
+    );
     if (isMobile) await row.click({ position: { x: 80, y: 24 } });
     else await row.hover();
     await row.getByRole("button", { name: "Delete" }).click();
     await page
       .getByRole("dialog", { name: "Delete message" })
-      .getByRole("button", { name: "Delete this message" })
+      .getByRole("button", { name: "Delete message", exact: true })
       .click();
+    expect((await deleted).ok()).toBeTruthy();
+    await expect(row).toHaveCount(0);
+    const addMessage = async (content: string) =>
+      (
+        await request.post(`/api/chats/${data.chat.id}/messages`, {
+          data: { role: "assistant", characterId: data.character.id, content },
+        })
+      ).json();
+    // Another saved part rewrites the cached transcript before any reload lands: the deleted reply stays hidden.
+    const followUp = await addMessage("The hinges settle.");
+    await emit({ type: "message_saved", data: followUp });
+    await expect(page.locator(`[data-message-id="${followUp.id}"]`)).toBeVisible();
     await expect(row).toHaveCount(0);
 
     // The stream is still live, but the deleted reply is no longer on screen, so its result is turned away.
@@ -894,11 +934,24 @@ test("Agent results for a reply deleted while its stream is live stay turned awa
     await expect
       .poll(() => skipped)
       .toEqual([expect.stringContaining(`[Agent] Skipped Echo Chamber (echo-chamber): reply ${reply.id} swipe 0 `)]);
+    // Let the held reloads go and settle (the app cancelled them), so none reaches the server after the note below.
+    expect(heldReloads.length).toBeGreaterThan(0);
+    releaseReload();
+    await Promise.all(heldReloads.map((held) => held.response()));
+
+    // The stream's end writes its saved parts back and refreshes the chat. The deleted reply must stay off screen:
+    // a note saved only on the server shows when that refresh has landed. This checks the screen only; keeping the
+    // reply out of the cache itself (use-generate.ts) is not visible here.
+    const note = await addMessage("Footsteps fade down the hall.");
     await emit({ type: "done", data: {} });
     await page.evaluate(() =>
       (window as unknown as { echoStream: ReadableStreamDefaultController }).echoStream.close(),
     );
+    await expect(page.locator(`[data-message-id="${note.id}"]`)).toBeVisible();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(row).toHaveCount(0);
   } finally {
+    releaseReload();
     await data.cleanup();
   }
 });
@@ -918,11 +971,17 @@ test("Roleplay recipient actions share the tray and keep their menus visible", a
     ).toBeTruthy();
     await open(page, data.chat.id);
     const row = page.locator(`[data-message-id="${data.message.id}"]`).first();
-    if (isMobile) await row.getByText(/A quiet laboratory/).tap();
-    else await row.hover();
     const actions = row.locator(".mari-message-actions");
     const hide = actions.getByRole("button", { name: "Choose who to hide this from", exact: true });
     const start = actions.getByRole("button", { name: "Mark as new start", exact: true });
+    const menu = page.getByRole("menu", { name: "Choose which characters cannot see this message" });
+    if (isMobile) {
+      // A tap on the hidden bar only reveals it; the button under the finger must not run.
+      await expect(actions).toHaveCSS("opacity", "0");
+      await hide.tap();
+      await expect(actions).toHaveCSS("opacity", "1");
+      await expect(menu).toHaveCount(0);
+    } else await row.hover();
     for (const button of [hide, start]) {
       expect(
         await button.evaluate((element) => element.parentElement?.classList.contains("mari-message-actions")),
@@ -930,7 +989,6 @@ test("Roleplay recipient actions share the tray and keep their menus visible", a
     }
     if (isMobile) await hide.tap();
     else await hide.click();
-    const menu = page.getByRole("menu", { name: "Choose which characters cannot see this message" });
     await expect(menu).toBeVisible();
     await menu.getByRole("menuitemcheckbox", { name: "Hide from Narrator", exact: true }).click();
     await expect(menu.getByRole("menuitemcheckbox", { name: "Hide from Narrator", exact: true })).toBeChecked();

@@ -104,7 +104,7 @@ try {
   const legacyManifest = capabilityPackageManifestSchema.parse(installedPackage("legacy", ["agent"]).manifest);
   assert.equal(legacyManifest.schemaVersion, 1, "Existing manifest v1 packages must remain readable");
   assert.equal(getCapabilityApiCompatibilityIssue(legacyManifest), null);
-  assert.deepEqual(supportedCapabilityApi, { major: 1, minor: 816 });
+  assert.deepEqual(supportedCapabilityApi, { major: 1, minor: 876 });
 
   const manifestV2 = capabilityPackageManifestSchema.parse({
     ...legacyManifest,
@@ -140,7 +140,7 @@ try {
   });
   assert.match(
     getCapabilityApiCompatibilityIssue(unsupportedMajorManifest) ?? "",
-    /requires capability API 2\.0; this Engine supports 1\.816/,
+    /requires capability API 2\.0; this Engine supports 1\.876/,
   );
   const currentMinorManifest = capabilityPackageManifestSchema.parse({
     ...manifestV2,
@@ -237,6 +237,7 @@ try {
     [390, "let the Engine draw an agent page header"],
     [391, "Advanced Memory scene summaries and the memory block"],
     [814, "package prompt cache breakpoints"],
+    [846, "agent detail onOpenDocs callback"],
   ];
   for (const [minor, label] of supportedMinors) {
     assert.equal(
@@ -426,6 +427,7 @@ try {
     resolveCapabilityCatalogUrl,
     resolveCapabilityPackageArtifactUrl,
     resolveCapabilityPackageIconUrl,
+    resolveCapabilityPackageDocumentationUrl,
     validatePackageArchiveEntries,
   } = await import("../../packages/server/src/services/capability-packages/package-manager.service.js");
   const validInstalled = installedPackage("conversation-calls", ["agent", "conversation-calls"]);
@@ -688,7 +690,8 @@ try {
     server: routeServer,
     hasRoute: () => false,
     addContentTypeParser: () => routeApp,
-    route: () => {
+    get: (path: string) => {
+      assert.equal(path, "/api/long-term-memory/status");
       registeredRoutes++;
     },
   } as Parameters<typeof registerCapabilityPrivilegedRoutes>[0];
@@ -727,7 +730,7 @@ try {
     server: { listening: false },
     hasRoute: () => false,
     addContentTypeParser: () => rootRouteApp,
-    route: (definition: { url: string }) => assert.equal(definition.url, "/api/root-package"),
+    get: (path: string) => assert.equal(path, "/api/root-package"),
   } as Parameters<typeof registerCapabilityPrivilegedRoutes>[0];
   const rootRoutePackage = installedPackage("root-package", ["agent"]);
   rootRoutePackage.manifest.permissions = ["routes"];
@@ -782,22 +785,34 @@ try {
     "Capability model calls must not discard an explicit reasoning disable request",
   );
 
-  const chatSettingsSource = readFileSync(
-    join(repositoryRoot, "packages/client/src/components/chat/ChatSettingsDrawer.tsx"),
-    "utf8",
-  );
+  const roleplayAgentsSource = ["RoleplayAgentsSection.tsx", "GameAgentsSection.tsx", "agents-section-parts.tsx"]
+    .map((name) =>
+      readFileSync(join(repositoryRoot, `packages/client/src/features/chat-settings/agents/${name}`), "utf8"),
+    )
+    .join("\n");
   assert.match(
-    chatSettingsSource,
-    /gameAgentPool\.map\(\(agent\)[\s\S]{0,7000}agent\.id === "long-term-memory" && ltmPackage[\s\S]{0,2500}<CapabilityElement/u,
+    roleplayAgentsSource,
+    /gameAgentPool\.map\(\(agent\)[\s\S]{0,7000}agent\.id === "long-term-memory" && ltmPackage[\s\S]{0,2500}<LongTermMemoryCapabilitySettings/u,
     "Game chat settings must render the Long-Term Memory package controls",
   );
   assert.match(
-    chatSettingsSource,
+    readFileSync(
+      join(repositoryRoot, "packages/client/src/features/chat-settings/agents/LongTermMemorySettings.tsx"),
+      "utf8",
+    ),
+    /<CapabilityElement\s+packageId=\{packageId\}\s+view="settings"/u,
+    "the shared Long-Term Memory settings must render the package's own settings view",
+  );
+  assert.match(
+    readFileSync(
+      join(repositoryRoot, "packages/client/src/features/chat-settings/agents/ConversationAgentsSection.tsx"),
+      "utf8",
+    ),
     /callsPackage \?\s[\s\S]{0,2200}ltmPackage \?\s[\s\S]{0,1800}setLtmEnabledForChat/u,
     "Conversation chat settings must place Long-Term Memory below Calls with its activation control",
   );
   assert.match(
-    chatSettingsSource,
+    readFileSync(join(repositoryRoot, "packages/client/src/features/chat-settings/agents/use-chat-agents.ts"), "utf8"),
     /const setLtmEnabledForChat = useCallback\([\s\S]{0,900}activeAgentIds: enabled[\s\S]{0,300}filter\(\(id\) => id !== ltmPackageId\)/u,
     "Long-Term Memory activation must preserve other active agents while toggling its own ID",
   );
@@ -860,6 +875,63 @@ try {
     "The catalog response must expose artwork normalized through the active catalog URL",
   );
   assert.equal(getCapabilityPackageArtifactSourceIssue(canonicalArtifactEntry, officialCatalogUrl), null);
+  const guideUrl = "https://github.com/Pasta-Devs/Marinara-Engine/blob/main/docs/agents/avatars.md#setup";
+  assert.equal(
+    resolveCapabilityPackageDocumentationUrl(guideUrl, stagingCatalogUrl),
+    guideUrl.replace("/main/", "/staging/"),
+  );
+  assert.equal(resolveCapabilityPackageDocumentationUrl(guideUrl, "https://example.org/catalog.json"), guideUrl);
+  assert.equal(
+    resolveCapabilityPackageDocumentationUrl("https://example.org/main/guide", stagingCatalogUrl),
+    "https://example.org/main/guide",
+  );
+  const guideCatalog = await capabilityPackageManager.catalog(
+    async (url) => {
+      assert.ok(!String(url).endsWith("store.json"), "guide metadata must not request store decoration");
+      return Response.json({
+        schemaVersion: 1,
+        generatedAt: "2026-08-01T00:00:00.000Z",
+        packages: [{ ...canonicalArtifactEntry, documentationUrl: guideUrl }],
+      });
+    },
+    null,
+    false,
+  );
+  assert.equal(guideCatalog.packages[0]?.documentationUrl, guideUrl.replace("/main/", "/staging/"));
+  const cacheKey = JSON.stringify([activeCatalogUrl, "offline-guide", "overview"]);
+  const cacheContent = "# Offline guide\nSaved user help.";
+  const documentationCache = join(packagesRoot, "documentation-cache-v1");
+  mkdirSync(documentationCache, { recursive: true });
+  writeFileSync(
+    join(documentationCache, `${createHash("sha256").update(cacheKey).digest("hex")}.json`),
+    JSON.stringify({
+      key: cacheKey,
+      sourceIdentity: "",
+      sha256: createHash("sha256").update(cacheContent).digest("hex"),
+      value: {
+        packageId: "offline-guide",
+        packageVersion: "1.0.0",
+        guideId: "overview",
+        title: "Overview",
+        topics: [],
+        status: "available",
+        content: cacheContent,
+        sourceUrl: guideUrl,
+        retrievedAt: new Date().toISOString(),
+      },
+    }),
+  );
+  const catalogBeforeOfflineRead = capabilityPackageManager.catalog;
+  capabilityPackageManager.catalog = async () => new Promise(() => {});
+  try {
+    const started = performance.now();
+    const cachedGuide = await capabilityPackageManager.documentation("offline-guide");
+    assert.equal(cachedGuide.status, "cached");
+    assert.equal(cachedGuide.content, cacheContent);
+    assert.ok(performance.now() - started < 1_400, "cold catalog lookup cannot consume Mari's cached-read budget");
+  } finally {
+    capabilityPackageManager.catalog = catalogBeforeOfflineRead;
+  }
   assert.equal(
     getCapabilityPackageArtifactSourceIssue(canonicalArtifactEntry, stagingCatalogUrl),
     null,

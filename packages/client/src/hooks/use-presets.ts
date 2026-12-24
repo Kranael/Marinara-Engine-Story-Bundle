@@ -1,13 +1,20 @@
-// ──────────────────────────────────────────────
-// React Query: Preset, Group, Section & Choice hooks
-// ──────────────────────────────────────────────
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { toastError } from "../lib/error-text";
 import { api } from "../lib/api-client";
 import { libraryFolderKeys } from "./use-library-folders";
-import type { PromptPreset, PromptGroup, PromptSection, ChoiceBlock } from "@marinara-engine/shared";
+import { chatKeys, chatPresetKeys } from "../lib/chat-keys";
+import { translate } from "../localization/i18n";
+import { remapChatWizardDefaultsChoices } from "../lib/chat-wizard-defaults";
+import { useUIStore } from "../stores/ui.store";
+import type {
+  PromptPreset,
+  PromptGroup,
+  PromptSection,
+  ChoiceBlock,
+  RestoredStockPreset,
+} from "@marinara-engine/shared";
 
-// ── Query Keys ──
+// Query Keys
 
 export const presetKeys = {
   all: ["presets"] as const,
@@ -17,12 +24,11 @@ export const presetKeys = {
   sections: (presetId: string) => [...presetKeys.all, "sections", presetId] as const,
   groups: (presetId: string) => [...presetKeys.all, "groups", presetId] as const,
   choiceBlocks: (presetId: string) => [...presetKeys.all, "choices", presetId] as const,
-  sectionChoice: (sectionId: string) => [...presetKeys.all, "section-choice", sectionId] as const,
   default: () => [...presetKeys.all, "default"] as const,
 };
 
-function mutationErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
+function invalidatePresetCaches(qc: QueryClient, ...queryKeys: ReadonlyArray<readonly unknown[]>) {
+  for (const queryKey of queryKeys) qc.invalidateQueries({ queryKey });
 }
 
 const pendingPresetDuplicates = new Map<string, Promise<PromptPreset>>();
@@ -40,9 +46,7 @@ export function duplicatePresetOnce(id: string): Promise<PromptPreset> {
   return request;
 }
 
-// ═══════════════════════════════════════════════
-//  Presets
-// ═══════════════════════════════════════════════
+// Presets
 
 export function usePresets() {
   return useQuery({
@@ -62,6 +66,8 @@ export function usePresetFull(id: string | null) {
         sections: PromptSection[];
         groups: PromptGroup[];
         choiceBlocks: ChoiceBlock[];
+        /** Set for the built-in preset only: true once it differs from its bundled version. */
+        stockCustomized?: boolean;
       }>(`/prompts/${id}/full`),
     enabled: !!id,
     staleTime: 5 * 60_000,
@@ -83,12 +89,10 @@ export function useUpdatePreset() {
     mutationFn: ({ id, ...data }: { id: string } & Record<string, unknown>) =>
       api.patch<PromptPreset>(`/prompts/${id}`, data),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.list() });
-      qc.invalidateQueries({ queryKey: presetKeys.detail(variables.id) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.id) });
+      invalidatePresetCaches(qc, presetKeys.list(), presetKeys.detail(variables.id), presetKeys.full(variables.id));
     },
     onError: (error) => {
-      toast.error(mutationErrorMessage(error, "Failed to update preset."));
+      toastError(error, "Failed to update preset.");
     },
   });
 }
@@ -99,21 +103,54 @@ export function useUploadPresetImage() {
     mutationFn: ({ id, image }: { id: string; image: string }) =>
       api.post<PromptPreset>(`/prompts/${id}/image`, { image }),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.list() });
-      qc.invalidateQueries({ queryKey: presetKeys.detail(variables.id) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.id) });
-      qc.invalidateQueries({ queryKey: presetKeys.default() });
+      invalidatePresetCaches(
+        qc,
+        presetKeys.list(),
+        presetKeys.detail(variables.id),
+        presetKeys.full(variables.id),
+        presetKeys.default(),
+      );
     },
   });
+}
+
+/**
+ * Restoring the built-in preset moved the selections stored for it to its rewritten option text on the server.
+ * Refetch the chats and settings profiles that hold them, and move this tab's saved chat setup defaults too.
+ */
+function adoptRestoredPresetChoices(qc: QueryClient, restored: RestoredStockPreset | undefined) {
+  if (!restored?.choiceRemaps?.length) return;
+  qc.invalidateQueries({ queryKey: chatKeys.list() });
+  qc.invalidateQueries({ queryKey: chatKeys.details() });
+  qc.invalidateQueries({ queryKey: chatPresetKeys.all });
+  const { chatWizardDefaults } = useUIStore.getState();
+  const remapped = remapChatWizardDefaultsChoices(chatWizardDefaults, restored.id, restored.choiceRemaps);
+  if (remapped) useUIStore.setState({ chatWizardDefaults: remapped });
 }
 
 export function useDeletePreset() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.delete(`/prompts/${id}`),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: presetKeys.all });
-      qc.invalidateQueries({ queryKey: libraryFolderKeys.list("presets") });
+    // Deleting the built-in preset restores it and answers it; any other answers nothing.
+    mutationFn: (id: string) => api.delete<RestoredStockPreset | undefined>(`/prompts/${id}`),
+    onSuccess: (restored) => {
+      invalidatePresetCaches(qc, presetKeys.all, libraryFolderKeys.list("presets"));
+      adoptRestoredPresetChoices(qc, restored);
+    },
+  });
+}
+
+/** Puts the bundled version back in the built-in preset. Its sections, groups and choices all change. */
+export function useRestorePresetDefaults() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<RestoredStockPreset>(`/prompts/${id}/restore-defaults`),
+    onSuccess: (restored) => {
+      invalidatePresetCaches(qc, presetKeys.all);
+      adoptRestoredPresetChoices(qc, restored);
+    },
+    onError: (error) => {
+      toastError(error, translate("presets.builtIn.restoreFailed"));
     },
   });
 }
@@ -133,15 +170,12 @@ export function useSetDefaultPreset() {
   return useMutation({
     mutationFn: (id: string) => api.post<PromptPreset>(`/prompts/${id}/set-default`),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: presetKeys.list() });
-      qc.invalidateQueries({ queryKey: presetKeys.default() });
+      invalidatePresetCaches(qc, presetKeys.list(), presetKeys.default());
     },
   });
 }
 
-// ═══════════════════════════════════════════════
-//  Groups
-// ═══════════════════════════════════════════════
+// Groups
 
 export function useCreateGroup() {
   const qc = useQueryClient();
@@ -149,8 +183,7 @@ export function useCreateGroup() {
     mutationFn: ({ presetId, ...data }: { presetId: string } & Record<string, unknown>) =>
       api.post<PromptGroup>(`/prompts/${presetId}/groups`, data),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.groups(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.groups(variables.presetId), presetKeys.full(variables.presetId));
     },
   });
 }
@@ -161,8 +194,7 @@ export function useUpdateGroup() {
     mutationFn: ({ presetId, groupId, ...data }: { presetId: string; groupId: string } & Record<string, unknown>) =>
       api.patch<PromptGroup>(`/prompts/${presetId}/groups/${groupId}`, data),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.groups(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.groups(variables.presetId), presetKeys.full(variables.presetId));
     },
   });
 }
@@ -173,16 +205,17 @@ export function useDeleteGroup() {
     mutationFn: ({ presetId, groupId }: { presetId: string; groupId: string }) =>
       api.delete(`/prompts/${presetId}/groups/${groupId}`),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.groups(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.sections(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(
+        qc,
+        presetKeys.groups(variables.presetId),
+        presetKeys.sections(variables.presetId),
+        presetKeys.full(variables.presetId),
+      );
     },
   });
 }
 
-// ═══════════════════════════════════════════════
-//  Sections
-// ═══════════════════════════════════════════════
+// Sections
 
 export function useCreateSection() {
   const qc = useQueryClient();
@@ -190,8 +223,7 @@ export function useCreateSection() {
     mutationFn: ({ presetId, ...data }: { presetId: string } & Record<string, unknown>) =>
       api.post<PromptSection>(`/prompts/${presetId}/sections`, data),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.sections(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.sections(variables.presetId), presetKeys.full(variables.presetId));
     },
   });
 }
@@ -202,8 +234,7 @@ export function useUpdateSection() {
     mutationFn: ({ presetId, sectionId, ...data }: { presetId: string; sectionId: string } & Record<string, unknown>) =>
       api.patch<PromptSection>(`/prompts/${presetId}/sections/${sectionId}`, data),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.sections(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.sections(variables.presetId), presetKeys.full(variables.presetId));
     },
   });
 }
@@ -214,8 +245,7 @@ export function useDeleteSection() {
     mutationFn: ({ presetId, sectionId }: { presetId: string; sectionId: string }) =>
       api.delete(`/prompts/${presetId}/sections/${sectionId}`),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.sections(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.sections(variables.presetId), presetKeys.full(variables.presetId));
     },
   });
 }
@@ -240,15 +270,12 @@ export function useReorderSections() {
       if (ctx?.prev) qc.setQueryData(presetKeys.full(presetId), ctx.prev);
     },
     onSettled: (_data, _err, { presetId }) => {
-      qc.invalidateQueries({ queryKey: presetKeys.sections(presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(presetId) });
+      invalidatePresetCaches(qc, presetKeys.sections(presetId), presetKeys.full(presetId));
     },
   });
 }
 
-// ═══════════════════════════════════════════════
-//  Preset Variables (Choice Blocks)
-// ═══════════════════════════════════════════════
+// Preset Variables (Choice Blocks)
 
 export function useCreateVariable() {
   const qc = useQueryClient();
@@ -256,11 +283,10 @@ export function useCreateVariable() {
     mutationFn: ({ presetId, ...data }: { presetId: string } & Record<string, unknown>) =>
       api.post<ChoiceBlock>(`/prompts/${presetId}/variables`, data),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.choiceBlocks(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.choiceBlocks(variables.presetId), presetKeys.full(variables.presetId));
     },
     onError: (error) => {
-      toast.error(mutationErrorMessage(error, "Failed to create preset variable."));
+      toastError(error, "Failed to create preset variable.");
     },
   });
 }
@@ -275,11 +301,10 @@ export function useUpdateVariable() {
     }: { presetId: string; variableId: string } & Record<string, unknown>) =>
       api.patch<ChoiceBlock>(`/prompts/${presetId}/variables/${variableId}`, data),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.choiceBlocks(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.choiceBlocks(variables.presetId), presetKeys.full(variables.presetId));
     },
     onError: (error) => {
-      toast.error(mutationErrorMessage(error, "Failed to update preset variable."));
+      toastError(error, "Failed to update preset variable.");
     },
   });
 }
@@ -290,8 +315,7 @@ export function useDeleteVariable() {
     mutationFn: ({ presetId, variableId }: { presetId: string; variableId: string }) =>
       api.delete(`/prompts/${presetId}/variables/${variableId}`),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: presetKeys.choiceBlocks(variables.presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(variables.presetId) });
+      invalidatePresetCaches(qc, presetKeys.choiceBlocks(variables.presetId), presetKeys.full(variables.presetId));
     },
   });
 }
@@ -317,8 +341,7 @@ export function useReorderVariables() {
       if (ctx?.prev) qc.setQueryData(presetKeys.full(presetId), ctx.prev);
     },
     onSettled: (_data, _err, { presetId }) => {
-      qc.invalidateQueries({ queryKey: presetKeys.choiceBlocks(presetId) });
-      qc.invalidateQueries({ queryKey: presetKeys.full(presetId) });
+      invalidatePresetCaches(qc, presetKeys.choiceBlocks(presetId), presetKeys.full(presetId));
     },
   });
 }

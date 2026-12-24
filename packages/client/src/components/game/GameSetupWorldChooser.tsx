@@ -1,4 +1,4 @@
-// The World choice of the Game setup wizard (worldgen W1), under the setting kit: off, or a world made
+// The World choice of the Game setup wizard, under the setting kit: off, or a world made
 // from a seed in the kit's words. The places the player's lore states are read first and kept; the
 // model writes the brief (what else exists); code lays the world out, and the preview here is that
 // same compile, run in the browser. The game keeps the world it was created with.
@@ -25,13 +25,15 @@ import {
   worldSnapshot,
   type WorldSnapshot,
 } from "@marinara-engine/shared";
-import { ApiError, api } from "../../lib/api-client";
+import { ApiError, postGameStream } from "../../lib/api-client";
 import { downloadJsonFile } from "../../lib/download-json";
 import { parseExperienceSeed } from "../../lib/game-experience-setup";
 import { cn } from "../../lib/utils";
 import { useUIStore } from "../../stores/ui.store";
 import { WordsField, useWritingSeconds } from "./GameSetupWorldKitChooser";
 import { GAME_SETUP_GHOST_BUTTON_CLASS, GAME_SETUP_INPUT_CLASS as INPUT } from "./game-setup-classes";
+import { Checkbox } from "../ui/Checkbox";
+import { Select } from "../ui/Select";
 
 /** What the wizard holds while a world is being made. */
 export interface WorldDraft {
@@ -40,19 +42,19 @@ export interface WorldDraft {
   lorebookIds: string[];
   /** The places read from the lore, kept exactly by the brief. */
   canon: WorldBriefPlace[];
-  /** The dated events read from the lore (worldgen W3), kept exactly by the brief. Absent in drafts
+  /** The dated events read from the lore, kept exactly by the brief. Absent in drafts
    *  made before events were read. */
   canonEvents?: WorldBriefEvent[];
   /** The brief the model wrote, as the player has changed it; null until one is written. */
   brief: WorldBriefInput | null;
-  /** The hand edits (worldgen W9c) of a world read from a file, and the seed, grounding and brief they
+  /** The hand edits of a world read from a file, and the seed, grounding and brief they
    *  were made for: kept while those stay as they are and the edits fit them. */
   edits?: WorldEdits;
   editsFor?: string;
-  /** The world's story script (worldgen W10), kept on the same terms as the hand edits: while the seed,
+  /** The world's story script, kept on the same terms as the hand edits: while the seed,
    *  grounding and brief stay as they were, and it fits the world. */
   story?: StoryScript;
-  /** The world as it was made (W11), for a world from a file another generator made: kept on the same
+  /** The world as it was made, for a world from a file another generator made: kept on the same
    *  terms, since changing the seed or brief makes a new world with this Engine's generator. */
   snapshot?: WorldSnapshot;
   /** The generator version of a world read from a file, a setup or a map pack: kept on the same terms
@@ -139,7 +141,7 @@ export function worldDraftConfig(
       };
       /** The world's story, when it fits the world as made. */
       story?: StoryScript;
-      /** The world as another generator made it (W11), played as it is. */
+      /** The world as another generator made it, played as it is. */
       snapshot?: WorldSnapshot;
       /** What of the brief the kit no longer fits, left out or changed. */
       repairs: string[];
@@ -151,7 +153,7 @@ export function worldDraftConfig(
   | { ok: false; issues: string[] } {
   const seed = parseExperienceSeed(draft.seed);
   if (seed === null) return { ok: false, issues: ["seed"] };
-  // A world another generator made is the snapshot's while the draft keeps its seed, brief and kit (W11);
+  // A world another generator made is the snapshot's while the draft keeps its seed, brief and kit;
   // another kit, like another seed, makes a new world with this Engine's generator.
   const snapshot = draft.snapshot;
   if (
@@ -276,7 +278,11 @@ export function GameSetupWorldChooser({
     setBusy(kind);
     setMessage(null);
     try {
-      const value = await api.post<T>(path, { ...body, debugMode: useUIStore.getState().debugMode });
+      const value = await postGameStream<T>(
+        path,
+        { ...body, debugMode: useUIStore.getState().debugMode },
+        t("game.world.setup.failed"),
+      );
       if (latest.current !== asked) return;
       const next = structuredClone(asked);
       apply(value, next);
@@ -353,8 +359,7 @@ export function GameSetupWorldChooser({
         </div>
       ) : (
         <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border)] p-3 text-sm text-[var(--foreground)]">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={Boolean(draft)}
             onChange={(event) => onChange(event.target.checked ? newWorldDraft() : null)}
             className="mt-1 size-4 accent-[var(--primary)]"
@@ -401,7 +406,7 @@ export function GameSetupWorldChooser({
                     kit,
                     config.world,
                     config.story,
-                    // The world as made (W11), so the file reads the same after the generator changes.
+                    // The world as made, so the file reads the same after the generator changes.
                     config.snapshot ?? (preview ? worldSnapshot({ kit, ...config.world, world: preview }) : null),
                   ),
                   `${`${kit.label} ${config.world.seed}`.replace(/[^\w.-]+/g, "_")}.world.json`,
@@ -438,8 +443,7 @@ export function GameSetupWorldChooser({
               <legend className={FIELD_LABEL}>{t("game.world.setup.lore")}</legend>
               {lorebooks.map((book) => (
                 <label key={book.id} className="flex items-center gap-2 text-[var(--foreground)]">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={draft.lorebookIds.includes(book.id)}
                     onChange={(event) =>
                       edit((next) => {
@@ -458,17 +462,17 @@ export function GameSetupWorldChooser({
                   <label htmlFor="world-grounding" className={FIELD_LABEL}>
                     {t("game.world.setup.grounding")}
                   </label>
-                  <select
+                  <Select
                     id="world-grounding"
+                    label={t("game.world.setup.grounding")}
                     value={draft.grounding}
-                    onChange={(event) =>
-                      edit((next) => (next.grounding = event.target.value as WorldDraft["grounding"]))
-                    }
+                    onChange={(next) => edit((draft) => (draft.grounding = next as WorldDraft["grounding"]))}
                     className={INPUT}
-                  >
-                    <option value="expand">{t("game.world.setup.groundingExpand")}</option>
-                    <option value="strict">{t("game.world.setup.groundingStrict")}</option>
-                  </select>
+                    options={[
+                      { value: "expand", label: t("game.world.setup.groundingExpand") },
+                      { value: "strict", label: t("game.world.setup.groundingStrict") },
+                    ]}
+                  />
                 </div>
                 <button
                   type="button"

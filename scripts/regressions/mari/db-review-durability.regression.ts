@@ -13,10 +13,14 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFileNativeDB } from "../../../packages/server/src/db/file-backed-store.js";
-import { eq } from "../../../packages/server/src/db/file-query.js";
-import { personas } from "../../../packages/server/src/db/schema/characters.js";
 import { lorebookEntries } from "../../../packages/server/src/db/schema/lorebooks.js";
+import { eq } from "../../../packages/server/src/db/file-query.js";
+import { selectPersonaRow } from "../fixtures/persona-card-rows.js";
 import { MariDbService } from "../../../packages/server/src/services/mari-db/mari-db.service.js";
+import {
+  personaRowFromStored,
+  type StoredPersonaRow,
+} from "../../../packages/server/src/services/personas/persona-card-storage.js";
 
 // Mirrors PENDING_REVIEW_LIMIT in mari-db.service.ts (module-local constant).
 const PENDING_REVIEW_LIMIT = 50;
@@ -28,6 +32,21 @@ function tempStorageDir() {
 }
 
 const previousFileStorageDir = process.env.FILE_STORAGE_DIR;
+
+// Mari previews show the stored persona row (card JSON parsed in `data`); decode it to the flat view.
+function decodePreviewPersona(after: unknown) {
+  const row = after as Record<string, unknown>;
+  return personaRowFromStored({
+    ...row,
+    data: typeof row.data === "string" ? row.data : JSON.stringify(row.data),
+  } as StoredPersonaRow);
+}
+
+// persona.get returns the character shape (#10015); read its fields flat, extensions and comment included.
+function cardView(output: unknown): Record<string, unknown> {
+  const row = output as { comment?: unknown; data: Record<string, unknown> & { extensions?: Record<string, unknown> } };
+  return { ...row.data, ...(row.data.extensions ?? {}), comment: row.comment };
+}
 
 const sidecarPath = (dir: string, id: string) => join(dir, "journal", "pending", `${id}.json`);
 
@@ -77,7 +96,7 @@ try {
       });
       assert.equal(preview.ok, true, "an empty alternatives default passes preview validation");
       assert.equal(preview.mode, "dry-run");
-      assert.deepEqual(preview.summary?.preview[0]?.after?.cardFieldAlternatives, []);
+      assert.deepEqual(JSON.parse(decodePreviewPersona(preview.summary?.preview[0]?.after).cardFieldAlternatives), []);
       const created = await mari.executeAction({
         action: "persona.create",
         personaId: "created-persona",
@@ -99,24 +118,36 @@ try {
 
       const fetched = await mari.executeAction({ action: "persona.get", personaId: "created-persona" });
       assert.equal(fetched.ok, true, "the created persona is persisted");
-      assert.deepEqual(created.summary?.preview[0]?.after?.cardFieldAlternatives, []);
-      assert.deepEqual((fetched.output as Record<string, unknown>).cardFieldAlternatives, []);
-      const [stored] = await db.select().from(personas).where(eq(personas.id, "created-persona"));
-      assert.equal(stored?.cardFieldAlternatives, "[]", "alternatives use the JSON-text storage contract");
-      assert.equal(
-        (fetched.output as Record<string, unknown>).summary,
-        "",
-        "a legacy create defaults summary",
+      assert.deepEqual(JSON.parse(decodePreviewPersona(created.summary?.preview[0]?.after).cardFieldAlternatives), []);
+      const stored = await selectPersonaRow(db, "created-persona");
+      // persona.get returns the card (#10015); the storage defaults are checked on the flat view.
+      const fetchedView = stored ? (personaRowFromStored(stored) as unknown as Record<string, unknown>) : {};
+      assert.deepEqual(
+        (fetched.output as { data: { extensions: Record<string, unknown> } }).data.extensions.cardFieldAlternatives,
+        [],
       );
       assert.equal(
-        (fetched.output as Record<string, unknown>).mes_example,
-        "",
-        "a legacy create defaults dialogue",
+        stored && personaRowFromStored(stored).cardFieldAlternatives,
+        "[]",
+        "alternatives use the JSON-text storage contract",
       );
+      assert.equal(fetchedView.summary, "", "a legacy create defaults summary");
+      assert.equal(fetchedView.mes_example, "", "a legacy create defaults dialogue");
       assert.equal(
-        (fetched.output as Record<string, unknown>).useCharacterSheetAsReference,
+        fetchedView.useCharacterSheetAsReference,
         "false",
         "the persona stores the required character-sheet reference default",
+      );
+      // The same defaults on the persona.get response, in its card shape.
+      const fetchedCard = (
+        fetched.output as { data: Record<string, unknown> & { extensions: Record<string, unknown> } }
+      ).data;
+      assert.equal(fetchedCard.summary, "", "persona.get shows the summary default");
+      assert.equal(fetchedCard.mes_example, "", "persona.get shows the dialogue default");
+      assert.equal(
+        fetchedCard.extensions.useCharacterSheetAsReference,
+        false,
+        "persona.get shows the character-sheet reference default (a boolean in the card)",
       );
 
       const authored = { summary: "A scientist's library summary.", mes_example: "{{user}}: Observe carefully." };
@@ -130,11 +161,8 @@ try {
       const authoredRead = await mari.executeAction({ action: "persona.get", personaId: "authored-persona" });
       assert.equal(authoredRead.ok, true);
       for (const [field, value] of Object.entries(authored)) {
-        assert.equal(
-          (authoredRead.output as Record<string, unknown>)[field],
-          value,
-          `${field} survives creation`,
-        );
+        const card = (authoredRead.output as { data: Record<string, unknown> }).data;
+        assert.equal(card[field], value, `${field} survives creation`);
       }
 
       const directCreate = await mari.executeAction({
@@ -150,7 +178,7 @@ try {
       const assertDirectFields = async () => {
         const result = await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" });
         assert.equal(result.ok, true);
-        const row = result.output as Record<string, unknown>;
+        const row = (result.output as { data: Record<string, unknown> }).data;
         assert.equal(row.description, "Preserve this description.");
         for (const [field, value] of Object.entries(expectedFields)) {
           assert.equal(row[field], value, `${field} survives the Persona command`);
@@ -201,11 +229,7 @@ try {
         expectedFields[field] = "";
         await assertDirectFields();
       }
-      for (const payload of [
-        {},
-        { summary: null, mes_example: 17 },
-        { patch: { summary: 17, mes_example: null } },
-      ]) {
+      for (const payload of [{}, { summary: null, mes_example: 17 }, { patch: { summary: 17, mes_example: null } }]) {
         const ignored = await mari.executeAction({
           action: "persona.update",
           personaId: "direct-fields-persona",
@@ -232,8 +256,9 @@ try {
       });
       assert.equal(besideName.ok, true, JSON.stringify(besideName));
       assert.match(JSON.stringify(besideName), /verified/, "read-back verifies the cleared aboutMe");
-      const afterBeside = (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" }))
-        .output as Record<string, unknown>;
+      const afterBeside = cardView(
+        (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" })).output,
+      );
       assert.equal(afterBeside.aboutMe, "");
       assert.equal(afterBeside.name, "Direct Fields Renamed");
       const loneClear = await mari.executeAction({
@@ -244,8 +269,9 @@ try {
         apply: true,
       });
       assert.equal(loneClear.ok, true);
-      const afterLone = (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" }))
-        .output as Record<string, unknown>;
+      const afterLone = cardView(
+        (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" })).output,
+      );
       assert.equal(afterLone.aboutMe, "Bio again.");
       assert.equal(afterLone.comment, "", "whitespace-only clears");
       const aloneEmpty = await mari.executeAction({
@@ -255,8 +281,9 @@ try {
         apply: true,
       });
       assert.equal(aloneEmpty.ok, true, "a lone empty aboutMe counts as a patch field");
-      const afterAlone = (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" }))
-        .output as Record<string, unknown>;
+      const afterAlone = cardView(
+        (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" })).output,
+      );
       assert.equal(afterAlone.aboutMe, "");
       await mari.executeAction({
         action: "persona.update",
@@ -264,8 +291,9 @@ try {
         patch: { name: "", description: "Still applied." },
         apply: true,
       });
-      const afterName = (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" }))
-        .output as Record<string, unknown>;
+      const afterName = cardView(
+        (await mari.executeAction({ action: "persona.get", personaId: "direct-fields-persona" })).output,
+      );
       assert.equal(afterName.name, "Direct Fields Renamed", 'name: "" is not applied');
       expectedFields.description = "Still applied.";
 
@@ -275,9 +303,9 @@ try {
       assert.equal(cliCreate.ok, true, "the CLI create also receives every required persona default");
       const cliRead = await mari.executeAction({ action: "persona.get", personaId: "cli-persona" });
       assert.equal(cliRead.ok, true);
-      assert.equal((cliRead.output as Record<string, unknown>).summary, "");
-      assert.equal((cliRead.output as Record<string, unknown>).mes_example, "");
-      assert.deepEqual((cliRead.output as Record<string, unknown>).cardFieldAlternatives, []);
+      assert.equal(cardView(cliRead.output).summary, "");
+      assert.equal(cardView(cliRead.output).mes_example, "");
+      assert.deepEqual(cardView(cliRead.output).cardFieldAlternatives, []);
 
       await mari.keepAppliedReview(reviewId);
       const renamed = await mari.executeAction({
@@ -292,10 +320,14 @@ try {
       await restarted.restoreAppliedReview(renamed.approval.id);
       const restored = await restarted.executeAction({ action: "persona.get", personaId: "created-persona" });
       assert.equal(restored.ok, true);
-      assert.equal((restored.output as Record<string, unknown>).name, "Created Persona");
-      assert.deepEqual((restored.output as Record<string, unknown>).cardFieldAlternatives, []);
-      const [restoredRow] = await db.select().from(personas).where(eq(personas.id, "created-persona"));
-      assert.equal(restoredRow?.cardFieldAlternatives, "[]", "restored alternatives remain serialized JSON text");
+      assert.equal(cardView(restored.output).name, "Created Persona");
+      assert.deepEqual(cardView(restored.output).cardFieldAlternatives, []);
+      const restoredRow = await selectPersonaRow(db, "created-persona");
+      assert.equal(
+        restoredRow && personaRowFromStored(restoredRow).cardFieldAlternatives,
+        "[]",
+        "restored alternatives remain serialized JSON text",
+      );
     } finally {
       if (db) await db._fileStore.close();
       if (previousBlockStorageDir === undefined) delete process.env.FILE_STORAGE_DIR;
@@ -479,7 +511,11 @@ try {
           apply: true,
         }),
       );
-      assert.equal(appliedPastLockedCap.approval?.status, "pending", "retention cleanup cannot report an applied mutation as failed");
+      assert.equal(
+        appliedPastLockedCap.approval?.status,
+        "pending",
+        "retention cleanup cannot report an applied mutation as failed",
+      );
       assert.equal(
         mari.getPendingApprovals().length,
         PENDING_REVIEW_LIMIT + 1,
@@ -520,9 +556,11 @@ try {
       const reviewId = updated.approval?.id;
       assert.ok(reviewId, "an update registers a pending review");
       const readName = async (service: MariDbService) =>
-        ((await service.executeAction({ action: "character.get", id: "revert-durable" })).output as {
-          data?: { name?: string };
-        })?.data?.name;
+        (
+          (await service.executeAction({ action: "character.get", id: "revert-durable" })).output as {
+            data?: { name?: string };
+          }
+        )?.data?.name;
       assert.equal(await readName(mari), "Changed", "the update is applied before the undo");
 
       const restarted = new MariDbService(db);
@@ -602,7 +640,7 @@ try {
     }
   }
 
-  // ── F2: Restoring a stale review whose row a newer write already changed is refused ──
+  // ── Restoring a stale review whose row a newer write already changed is refused ──
   // A→B (review R1, left pending), then B→C (kept). Restoring R1 would write B over C, so it must
   // abort with outcome "state_changed", leave C in place, and keep R1 pending for a fresh review,
   // instead of the old behavior, which unconditionally clobbered C back to B.
@@ -612,9 +650,11 @@ try {
     try {
       const mari = new MariDbService(db);
       const readName = async (service: MariDbService) =>
-        ((await service.executeAction({ action: "character.get", id: "sc-durable" })).output as {
-          data?: { name?: string };
-        })?.data?.name;
+        (
+          (await service.executeAction({ action: "character.get", id: "sc-durable" })).output as {
+            data?: { name?: string };
+          }
+        )?.data?.name;
 
       const created = await mari.executeAction({
         action: "character.create",
@@ -653,7 +693,11 @@ try {
         outcome && "outcome" in outcome && outcome.outcome === "state_changed",
         "Restoring a superseded review reports state_changed instead of clobbering",
       );
-      assert.equal(await readName(mari), "Newer", "the newer write is left untouched (the stale Restore did not clobber it)");
+      assert.equal(
+        await readName(mari),
+        "Newer",
+        "the newer write is left untouched (the stale Restore did not clobber it)",
+      );
       assert.ok(
         mari.getPendingApprovals().some((approval) => approval.id === staleReviewId),
         "a refused (state_changed) Restore leaves its pending review in place for a fresh review",
@@ -680,9 +724,15 @@ try {
       const reviewId = created.approval?.id;
       assert.ok(reviewId);
       await withRenameFailure(sidecarPath(dir, reviewId), async () => {
-        await assert.rejects(mari.keepAppliedReview(reviewId), (error: unknown) => (error as NodeJS.ErrnoException).code === "EBUSY");
+        await assert.rejects(
+          mari.keepAppliedReview(reviewId),
+          (error: unknown) => (error as NodeJS.ErrnoException).code === "EBUSY",
+        );
       });
-      assert.ok(mari.getPendingApprovals().some((approval) => approval.id === reviewId), "failed Keep stays pending");
+      assert.ok(
+        mari.getPendingApprovals().some((approval) => approval.id === reviewId),
+        "failed Keep stays pending",
+      );
       assert.ok(
         new MariDbService(db).getPendingApprovals().some((approval) => approval.id === reviewId),
         "failed Keep survives restart",
@@ -720,13 +770,25 @@ try {
         ) ?? -1;
       assert.ok(approval && index >= 0);
       const change = approval.diffPreview[index]!;
-      const tempPath = `${sidecarPath(dir, reviewId)}.${process.pid}.tmp`;
-      mkdirSync(tempPath);
+      // Refuse only the final rename, so the write fails whatever the temp file is called.
+      const sidecar = sidecarPath(dir, reviewId);
+      const originalRename = fs.promises.rename;
+      fs.promises.rename = (async (source, destination) => {
+        if (destination === sidecar) {
+          throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${String(source)}'`), {
+            code: "EBUSY",
+            syscall: "rename",
+          });
+        }
+        return originalRename(source, destination);
+      }) as typeof fs.promises.rename;
+      syncBuiltinESMExports();
       await assert.rejects(
         mari.rejectRows(reviewId, [{ index, table: change.table, id: change.id, action: change.action }]),
         /remaining review could not be saved safely/iu,
       );
-      rmSync(tempPath, { recursive: true, force: true });
+      fs.promises.rename = originalRename;
+      syncBuiltinESMExports();
       assert.ok(!existsSync(sidecarPath(dir, reviewId)), "obsolete sidecar is not hydratable");
       assert.ok(
         !new MariDbService(db).getPendingApprovals().some((candidate) => candidate.id === reviewId),
@@ -756,7 +818,9 @@ try {
           items: Array<{ id: string }>;
         }
       ).items[0]!;
-      const deleted = await mari.executeCli({ argv: ["lorebooks", "delete", "cascade-supersede", "--cascade", "--apply"] });
+      const deleted = await mari.executeCli({
+        argv: ["lorebooks", "delete", "cascade-supersede", "--cascade", "--apply"],
+      });
       const reviewId = deleted.approval?.id;
       assert.ok(reviewId);
       const timestamp = new Date().toISOString();

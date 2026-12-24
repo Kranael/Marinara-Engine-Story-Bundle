@@ -1,4 +1,4 @@
-// A party member's temperament is theirs for the whole game (Alyssa 2026-10-31): read once from their
+// A party member's temperament is theirs for the whole game: read once from their
 // description, kept on their game card, and the same in every fight until the story changes it.
 
 import {
@@ -72,7 +72,7 @@ export function keepPartyTemperaments<T extends { name?: unknown; aiHints?: Comb
  * named exactly, else the one card a variant of the name matches (a first name, a name without its
  * title). A variant two cards match finds neither, so no card is given another's temperament.
  */
-function gameCardFor<T extends { name: string }>(cards: readonly T[], name: string): T | undefined {
+export function gameCardFor<T extends { name: string }>(cards: readonly T[], name: string): T | undefined {
   if (hasExactNamedEntry(cards, name, (card) => card.name)) return findNamedEntry(cards, name, (card) => card.name);
   const variants = cards.filter((card) => characterNamesMatch(card.name, name));
   return variants.length === 1 ? variants[0] : undefined;

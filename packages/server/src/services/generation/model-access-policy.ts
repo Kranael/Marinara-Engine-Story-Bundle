@@ -5,6 +5,7 @@ import {
   type ContextFitSummary,
 } from "@marinara-engine/shared";
 import {
+  estimateMessagesTokens,
   fitMessagesToContext,
   type ChatMessage,
   type ChatOptions,
@@ -57,16 +58,16 @@ export function resolveStoredModelContextLimit(
   return normalizeMaxContext(params.maxContext);
 }
 
-export function modelAccessOptions<T extends ChatOptions>(options: T, policy: ModelAccessPolicy): T {
-  return policy.suppressModelParameters ? { ...options, suppressModelParameters: true } : options;
-}
-
 export function fitMessagesToModelAccessContext(args: {
   messages: ChatMessage[];
   policy: ModelAccessPolicy;
   maxTokens?: number;
   tools?: ChatOptions["tools"];
   responseFormat?: ChatOptions["responseFormat"];
+  /** A chat send: never cut the newest user message; stop with an error when it cannot fit. */
+  keepLatestUserTurn?: boolean;
+  /** Chat setting "Drop Old Messages in Steps": trimmed history leaves this many messages at a time. */
+  historyDropStep?: number;
 }): ContextFitResult {
   return fitMessagesToContext(
     args.messages,
@@ -76,6 +77,8 @@ export function fitMessagesToModelAccessContext(args: {
       tools: args.tools,
       responseFormat: args.responseFormat,
       suppressModelParameters: false,
+      keepLatestUserTurn: args.keepLatestUserTurn,
+      historyDropStep: args.historyDropStep,
     },
     args.policy.connectionMaxContext,
   );
@@ -85,7 +88,7 @@ function countHistoryMessages(messages: ChatMessage[]): number {
   return messages.filter((message) => message.contextKind === "history").length;
 }
 
-/** Summarize what a context fit cut, for `generationInfo.contextFit` (slice 60, R1). */
+/** Summarize what a context fit cut, for `generationInfo.contextFit`. */
 function summarizeContextFit(originalMessages: ChatMessage[], fit: ContextFitResult): ContextFitSummary {
   const replyBudgetFrom = fit.requestedMaxTokens ?? fit.maxTokens ?? 0;
   return {
@@ -105,11 +108,27 @@ export function fitMessagesForModelAccess(args: {
   maxTokens?: number;
   tools?: ChatOptions["tools"];
   responseFormat?: ChatOptions["responseFormat"];
+  keepLatestUserTurn?: boolean;
+  historyDropStep?: number;
 }): { messages: ChatMessage[]; maxTokensForSend?: number; contextFit: ContextFitSummary } {
   const fit = fitMessagesToModelAccessContext(args);
   return {
     messages: fit.messages,
     maxTokensForSend: fit.maxTokens ?? args.maxTokens,
     contextFit: summarizeContextFit(args.messages, fit),
+  };
+}
+
+/**
+ * Count history left out before the fit (Memory Recall removes what it makes room for), so the reply's checkup still
+ * says how many older messages were not sent and how large the prompt was.
+ */
+export function withHistoryLeftOutEarlier(summary: ContextFitSummary, leftOut: ChatMessage[]): ContextFitSummary {
+  if (leftOut.length === 0) return summary;
+  return {
+    ...summary,
+    trimmed: true,
+    droppedHistory: summary.droppedHistory + leftOut.length,
+    tokensBefore: summary.tokensBefore + estimateMessagesTokens(leftOut),
   };
 }

@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { isolateSyncedUISettings } from "../../../e2e/ui-state-fixture.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { version: string }
@@ -26,6 +27,9 @@ if (!Number.isInteger(UI_STORE_VERSION)) {
  * need the first-run experience instead can opt back in via sessionStorage.
  */
 export async function prepareFreshClient(page: Page) {
+  // UI settings sync through the shared e2e server since 2.5.4, so another
+  // worker's open sidebar or panel would otherwise replace the seed below.
+  await isolateSyncedUISettings(page);
   await page.addInitScript(
     ({ appVersion, uiStoreVersion }) => {
       if (sessionStorage.getItem("marinara:e2e:show-whats-new") !== "true") {

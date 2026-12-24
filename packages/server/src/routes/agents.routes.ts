@@ -1,11 +1,6 @@
-// ──────────────────────────────────────────────
-// Routes: Agents
-// ──────────────────────────────────────────────
-import type { FastifyInstance } from "fastify";
-import { existsSync } from "fs";
-import { mkdir, readFile, writeFile } from "fs/promises";
-import { extname, join } from "path";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
+  addsMusicDjFolderPath,
   agentSuiteRewriteSchema,
   customAgentImportPolicyUpdateSchema,
   createAgentConfigSchema,
@@ -34,13 +29,17 @@ import { createChatsStorage } from "../services/storage/chats.storage.js";
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
 import { withLongTermMemoryEmbeddingChange } from "../services/generation/long-term-memory-runtime.js";
 import { applyIllustratorChatRunInterval } from "../services/generation/agent-cadence.js";
+import { summarizeAgentModels } from "../services/generation/agent-model-summary.js";
 import { createLLMProvider } from "../services/llm/provider-registry.js";
 import { normalizeBeholderState } from "../services/agents/beholder-state.js";
-import { DATA_DIR } from "../utils/data-dir.js";
-import { assertInsideDir, extensionFromImageMime, isAllowedImageBuffer } from "../utils/security.js";
+import { openMediaStore } from "../platform/media-store.js";
+import { extensionFromImageMime, isAllowedImageBuffer } from "../utils/security.js";
+import { sendStoredPicture } from "../utils/media-file-security.js";
+import { parseImageUpload } from "../utils/image-sniffing.js";
+import { notFound } from "../utils/not-found.js";
 import { z } from "zod";
 
-const AGENT_IMAGES_DIR = join(DATA_DIR, "agents", "images");
+const agentImages = openMediaStore("agentImages");
 const IMPORT_UNSAFE_AGENT_SETTING_KEYS = new Set([
   "spotifyAccessToken",
   "spotifyRefreshToken",
@@ -181,26 +180,19 @@ function normalizeRunInterval(value: unknown, fallback: number, max = 100): numb
   return Number.isFinite(parsed) && parsed >= 1 ? Math.min(max, Math.floor(parsed)) : fallback;
 }
 
-function parseImageUpload(image: string): { buffer: Buffer; hintedExt: string } {
-  let base64 = image;
-  let hintedExt = "png";
-  if (base64.startsWith("data:")) {
-    const match = base64.match(/^data:image\/([\w.+-]+);base64,/i);
-    if (match?.[1]) {
-      hintedExt = match[1].replace("+xml", "");
-      base64 = base64.slice(base64.indexOf(",") + 1);
-    }
-  }
-  return { buffer: Buffer.from(base64, "base64"), hintedExt };
-}
-
-function getSafeAgentImagePath(filename: string): string | null {
-  if (!filename || filename.includes("..") || filename.includes("/") || filename.includes("\\")) return null;
-  try {
-    return assertInsideDir(AGENT_IMAGES_DIR, join(AGENT_IMAGES_DIR, filename));
-  } catch {
-    return null;
-  }
+/**
+ * A typed Music DJ folder path is saved only with the folder picker's access, because the Music DJ lists and plays
+ * the files in it (#8901). Keeping a saved folder or clearing one is not gated.
+ */
+async function allowsMusicDjFolderPaths(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  nextSettings: unknown,
+  readPreviousSettings: () => Promise<unknown>,
+): Promise<boolean> {
+  if (!addsMusicDjFolderPath({}, nextSettings)) return true;
+  if (!addsMusicDjFolderPath(await readPreviousSettings(), nextSettings)) return true;
+  return requirePrivilegedAccess(req, reply, { feature: "Custom music folder" });
 }
 
 export async function agentsRoutes(app: FastifyInstance) {
@@ -233,6 +225,17 @@ export async function agentsRoutes(app: FastifyInstance) {
 
   app.get("/import-policy", async () => getCustomAgentImportPolicy(app.db));
 
+  // Each agent's model, fallback and budgets for the Agents list, read in a chat when chatId is given (#10017).
+  app.get<{ Querystring: { chatId?: string } }>("/model-summary", async (req) => {
+    const chat = req.query.chatId ? await chats.getById(req.query.chatId) : null;
+    return summarizeAgentModels({
+      connections,
+      configuredAgents: await storage.list(),
+      chatMetadata: chat ? parseAgentSettings(chat.metadata) : undefined,
+      chatConnectionId: chat?.connectionId && chat.connectionId !== "random" ? chat.connectionId : null,
+    });
+  });
+
   app.patch("/import-policy", async (req, reply) => {
     if (!requirePrivilegedAccess(req, reply, { feature: "Custom Agent imports" })) return;
     const { enabled } = customAgentImportPolicyUpdateSchema.parse(req.body);
@@ -257,19 +260,9 @@ export async function agentsRoutes(app: FastifyInstance) {
     }
   });
 
-  app.get<{ Params: { filename: string } }>("/images/file/:filename", async (req, reply) => {
-    const filepath = getSafeAgentImagePath(req.params.filename);
-    if (!filepath || !existsSync(filepath)) return reply.status(404).send({ error: "Image not found" });
-
-    const buffer = await readFile(filepath);
-    const imageInfo = isAllowedImageBuffer(buffer, extname(filepath));
-    if (!imageInfo) return reply.status(404).send({ error: "Image not found" });
-
-    return reply
-      .header("Content-Type", imageInfo.mimeType)
-      .header("Cache-Control", "public, max-age=31536000, immutable")
-      .send(buffer);
-  });
+  app.get<{ Params: { filename: string } }>("/images/file/:filename", (req, reply) =>
+    sendStoredPicture(reply, agentImages, req.params.filename),
+  );
 
   /** Get editable custom-agent outputs for a roleplay chat. */
   app.get<{ Params: { chatId: string }; Querystring: { limit?: string } }>("/runs/:chatId/custom", async (req) => {
@@ -316,7 +309,7 @@ export async function agentsRoutes(app: FastifyInstance) {
       const state = normalizeBeholderState(body?.state);
       if (!state) return reply.status(400).send({ error: "Invalid Beholder state" });
       const run = await storage.getLastSuccessfulRunByType("beholder", req.params.chatId);
-      if (!run) return reply.status(404).send({ error: "No Beholder run to correct yet" });
+      if (!run) return notFound(reply, "No Beholder run to correct yet");
       // The run can be deleted between the lookup and the write. Reporting success then
       // would tell the operator their correction was saved when it was discarded.
       const updated = await storage.updateRunResultData(run.id, state, req.params.chatId);
@@ -427,11 +420,11 @@ export async function agentsRoutes(app: FastifyInstance) {
   app.get<{ Params: { agentType: string; chatId: string } }>("/cadence/:agentType/:chatId", async (req, reply) => {
     const { agentType, chatId } = req.params;
     const builtIn = BUILT_IN_AGENTS.find((agent) => agent.id === agentType);
-    if (!builtIn) return reply.status(404).send({ error: "Unknown agent type" });
+    if (!builtIn) return notFound(reply, "Unknown agent type");
 
     const defaults = getDefaultBuiltInAgentSettings(agentType);
     if (defaults.runInterval === undefined) {
-      return reply.status(404).send({ error: "Agent does not use run intervals" });
+      return notFound(reply, "Agent does not use run intervals");
     }
     const fallback = normalizeRunInterval(defaults.runInterval, 1);
     const config = await storage.getByType(agentType);
@@ -480,7 +473,7 @@ export async function agentsRoutes(app: FastifyInstance) {
   app.patch<{ Params: { runId: string } }>("/runs/:runId", async (req, reply) => {
     const input = updateAgentRunSchema.parse(req.body);
     const run = await storage.getRunWithConfig(req.params.runId, input.chatId);
-    if (!run) return reply.status(404).send({ error: "Agent run not found" });
+    if (!run) return notFound(reply, "Agent run not found");
     if (BUILT_IN_AGENTS.some((agent) => agent.id === run.agentType)) {
       return reply.status(403).send({ error: "Built-in agent runs are not editable here" });
     }
@@ -489,27 +482,30 @@ export async function agentsRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>("/:id", async (req, reply) => {
     const agent = await storage.getById(req.params.id);
-    if (!agent) return reply.status(404).send({ error: "Agent not found" });
+    if (!agent) return notFound(reply, "Agent not found");
     return agent;
   });
 
   app.get<{ Params: { id: string; widgetId: string } }>("/:id/home-widgets/:widgetId/state", async (req, reply) => {
     const state = await storage.readHomeWidgetState(req.params.id, req.params.widgetId);
-    if (!state) return reply.status(404).send({ error: "Widget unavailable" });
+    if (!state) return notFound(reply, "Widget unavailable");
     return state;
   });
 
-  app.post("/", async (req) => {
+  app.post("/", async (req, reply) => {
     const input = createAgentConfigSchema.parse(req.body);
+    const previous = async () => (await storage.getByType(input.type))?.settings;
+    if (!(await allowsMusicDjFolderPaths(req, reply, input.settings, previous))) return;
     return storage.create(input);
   });
 
   app.patch<{ Params: { agentType: string } }>("/type/:agentType", async (req, reply) => {
     const config = await getOrCreateConfigByType(req.params.agentType);
     if (!config) {
-      return reply.status(404).send({ error: "Agent is not configured" });
+      return notFound(reply, "Agent is not configured");
     }
     const data = updateAgentConfigSchema.parse(req.body);
+    if (!(await allowsMusicDjFolderPaths(req, reply, data.settings, async () => config.settings))) return;
     if (config.type === "long-term-memory" && data.connectionId !== undefined) {
       return withLongTermMemoryEmbeddingChange(app.db, reply, () => storage.update(config.id, data));
     }
@@ -518,6 +514,8 @@ export async function agentsRoutes(app: FastifyInstance) {
 
   app.patch<{ Params: { id: string } }>("/:id", async (req, reply) => {
     const data = updateAgentConfigSchema.parse(req.body);
+    const previous = async () => (await storage.getById(req.params.id))?.settings;
+    if (!(await allowsMusicDjFolderPaths(req, reply, data.settings, previous))) return;
     if (data.connectionId !== undefined && (await storage.getById(req.params.id))?.type === "long-term-memory") {
       return withLongTermMemoryEmbeddingChange(app.db, reply, () => storage.update(req.params.id, data));
     }
@@ -526,7 +524,7 @@ export async function agentsRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string } }>("/:id/image", async (req, reply) => {
     const config = (await storage.getById(req.params.id)) ?? (await getOrCreateConfigByType(req.params.id));
-    if (!config) return reply.status(404).send({ error: "Agent not found" });
+    if (!config) return notFound(reply, "Agent not found");
 
     const body = req.body as { image?: string };
     if (!body.image) return reply.status(400).send({ error: "No image data provided" });
@@ -536,15 +534,13 @@ export async function agentsRoutes(app: FastifyInstance) {
     if (!imageInfo) return reply.status(400).send({ error: "Unsupported or invalid agent image" });
 
     const ext = extensionFromImageMime(imageInfo.mimeType);
-    await mkdir(AGENT_IMAGES_DIR, { recursive: true });
     const filename = `agent-${config.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-${Date.now()}-${Math.random()
       .toString(36)
       .slice(2, 8)}.${ext}`;
-    const filepath = assertInsideDir(AGENT_IMAGES_DIR, join(AGENT_IMAGES_DIR, filename));
-    await writeFile(filepath, buffer);
+    await agentImages.write(filename, buffer);
 
     const updated = await storage.update(config.id, { imagePath: `/api/agents/images/file/${filename}` });
-    if (!updated) return reply.status(404).send({ error: "Agent not found" });
+    if (!updated) return notFound(reply, "Agent not found");
     return updated;
   });
 
@@ -572,7 +568,7 @@ export async function agentsRoutes(app: FastifyInstance) {
     const { agentType } = req.params;
     const builtIn = BUILT_IN_AGENTS.find((a) => a.id === agentType);
     if (!builtIn) {
-      return reply.status(404).send({ error: "Unknown agent type" });
+      return notFound(reply, "Unknown agent type");
     }
 
     const existing = await storage.getByType(agentType);
@@ -601,7 +597,6 @@ export async function agentsRoutes(app: FastifyInstance) {
     return storage.getEchoMessages(req.params.chatId);
   });
 
-  /** Clear all echo chamber messages for a chat. */
   app.delete<{ Params: { chatId: string } }>("/echo-messages/:chatId", async (req, reply) => {
     await storage.clearEchoMessages(req.params.chatId);
     return reply.status(204).send();
@@ -649,7 +644,7 @@ export async function agentsRoutes(app: FastifyInstance) {
   app.get<{ Params: { agentType: string; chatId: string } }>("/memory/:agentType/:chatId", async (req, reply) => {
     const config = await storage.getByType(req.params.agentType);
     if (!config) {
-      return reply.status(404).send({ error: "Agent is not configured" });
+      return notFound(reply, "Agent is not configured");
     }
     const memory = await storage.getMemory(config.id, req.params.chatId);
     return { agentConfigId: config.id, memory };
@@ -662,7 +657,7 @@ export async function agentsRoutes(app: FastifyInstance) {
   }>("/memory/:agentType/:chatId", async (req, reply) => {
     const config = await getOrCreateConfigByType(req.params.agentType);
     if (!config) {
-      return reply.status(404).send({ error: "Agent is not configured" });
+      return notFound(reply, "Agent is not configured");
     }
     const body = (req.body ?? {}) as { patch?: Record<string, unknown> };
     const patch = body.patch;

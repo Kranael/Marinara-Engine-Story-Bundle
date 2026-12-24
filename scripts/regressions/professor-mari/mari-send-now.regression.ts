@@ -2,6 +2,7 @@
 // provider: no network, no real model. Covers the checkpoint rows, the reset per reply, waiting wins, the round limit,
 // what may join a run (words alone, the run's subject and mode, no armed "yes") and the keys.
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ assert.equal(key(false, { ctrl: true, shift: true }), "queue");
 assert.equal(key(false, { shift: true }), "none");
 
 type Call = { name: string; args: Record<string, unknown> };
-type Step = { say: string; calls?: Call[]; ask?: boolean; onCall?: () => Promise<void> };
+type Step = { say: string; calls?: Call[]; ask?: boolean; chips?: boolean; onCall?: () => Promise<void> };
 
 try {
   const store = await import("../../../packages/server/src/services/professor-mari/workspace-pending-store.js");
@@ -146,7 +147,13 @@ try {
         const ask = step.ask ? { ask: [{ question: step.say, options: [{ label: "A" }, { label: "B" }] }] } : {};
         const commands = calls.map((call) => ({ name: call.name, arguments: call.args }));
         return {
-          content: JSON.stringify({ say: step.say, commands, stop: calls.length === 0, ...ask }),
+          content: JSON.stringify({
+            say: step.say,
+            commands,
+            stop: calls.length === 0,
+            suggestions: step.chips ? [{ label: "Continue", prompt: "Continue" }] : undefined,
+            ...ask,
+          }),
           toolCalls: [],
           finishReason: "stop",
           usage,
@@ -206,7 +213,7 @@ try {
       },
     });
     let latestChatId = "";
-    const scenario = async (label: string, steps: Step[]) => {
+    const scenario = async (label: string, steps: Step[], mariPresetId?: string) => {
       const chat = await chats.create({ name: `${runtime} ${label}`, mode: "conversation", characterIds: [] });
       latestChatId = chat.id;
       script = steps;
@@ -214,6 +221,7 @@ try {
       const events: Array<{ type: string; data?: unknown }> = [];
       const outcome = await service.prompt({
         chatId: chat.id,
+        mariPresetId,
         text: "Do the thing.",
         onEvent: (event) => events.push(event),
       });
@@ -231,6 +239,131 @@ try {
     const asked = (messages: ChatMessage[] | undefined, text: string) => JSON.stringify(messages ?? []).includes(text);
     const shape = (rows: Array<{ role: string; content: string }>) => rows.map((row) => `${row.role}: ${row.content}`);
 
+    // A completed checkpoint can be the only answer to a regenerated request.
+    const original = await scenario("replacement at checkpoint", [{ say: "Old answer." }]);
+    const [request, prior] = await chats.listMessages(original.chatId);
+    script = [{ say: "New answer.", calls: [read], onCall: steer("Continue here") }, { say: "Continuing." }];
+    await service.prompt({
+      chatId: original.chatId,
+      text: request!.content,
+      existingUserMessageId: request!.id,
+      replacement: { editRevision: null, replyIds: [prior!.id] },
+      onEvent: () => {},
+    });
+    assert.deepEqual(shape(await chats.listMessages(original.chatId)), [
+      "user: Do the thing.",
+      "assistant: New answer.",
+      "user: Continue here",
+      "assistant: Continuing.",
+    ]);
+    const delivered = JSON.parse(String((await chats.listMessages(original.chatId))[1]!.extra));
+    assert.equal(delivered.mariFailedReplacement, null);
+    assert.equal(delivered.mariRunError, null);
+
+    // Simulate Stop during publication, and a promoted request that cannot be written after a successful publication.
+    for (const stop of [true, false]) {
+      const before = await scenario("interrupted replacement", [{ say: "First answer." }]);
+      const [question, previous] = await chats.listMessages(before.chatId);
+      const regenerate = {
+        chatId: before.chatId,
+        text: question!.content,
+        existingUserMessageId: question!.id,
+        replacement: { editRevision: null, replyIds: [previous!.id] },
+        onEvent: () => {},
+      };
+      let interrupted = false;
+      const insert = db.insert;
+      db.insert = (...args: Parameters<typeof insert>) => {
+        const builder = insert.apply(db, args);
+        const values = builder.values.bind(builder);
+        builder.values = (rows: Record<string, unknown> | Record<string, unknown>[]) => {
+          if (!interrupted && !Array.isArray(rows)) {
+            if (stop && rows.role === "assistant") {
+              interrupted = true;
+              void service.abort();
+            } else if (!stop && rows.role === "user" && rows.content === "Save this later") {
+              interrupted = true;
+              throw new Error("Steer insert interrupted");
+            }
+          }
+          return values(rows);
+        };
+        return builder;
+      };
+      try {
+        if (stop) {
+          script = [{ say: "Stopped answer." }];
+          await service.prompt(regenerate);
+        } else {
+          script = [
+            {
+              say: "Checkpoint answer.",
+              calls: [read],
+              onCall: async () => {
+                await steer("First in batch")();
+                await steer("Save this later")();
+              },
+            },
+          ];
+          await assert.rejects(service.prompt(regenerate), /Steer insert interrupted/);
+        }
+      } finally {
+        db.insert = insert;
+      }
+      assert.ok(interrupted);
+      const rows = await chats.listMessages(before.chatId);
+      if (stop) {
+        assert.deepEqual(
+          rows.map((row) => row.content),
+          ["Do the thing.", "First answer.", "Stopped answer."],
+        );
+        const interruptedTurn = JSON.parse(String(rows[2]!.extra)).mariFailedReplacement;
+        assert.deepEqual(interruptedTurn.replyIds, [previous!.id, rows[2]!.id]);
+        script = [{ say: "Resumed." }];
+        await service.prompt({ ...regenerate, retrySavedMessage: true, replacement: interruptedTurn });
+        assert.deepEqual(
+          (await chats.listMessages(before.chatId)).map((row) => row.content),
+          ["Do the thing.", "Resumed."],
+        );
+      } else {
+        assert.deepEqual(
+          rows.map((row) => row.content),
+          ["Do the thing.", "Checkpoint answer."],
+        );
+        const failed = JSON.parse(String(rows[1]!.extra));
+        assert.deepEqual(failed.mariFailedReplacement.replyIds, [rows[1]!.id]);
+        assert.equal((await store.takeNextPending(before.chatId))?.text, "First in batch");
+        assert.equal((await store.takeNextPending(before.chatId))?.text, "Save this later");
+        script = [{ say: "Recovered." }];
+        await service.prompt({ ...regenerate, retrySavedMessage: true, replacement: failed.mariFailedReplacement });
+        assert.deepEqual(
+          (await chats.listMessages(before.chatId)).map((row) => row.content),
+          ["Do the thing.", "Recovered."],
+        );
+      }
+    }
+
+    // A promotion admitted on a prior run can finish writing after a different speaker starts.
+    const changedVoice = await scenario(
+      "preset changed",
+      [
+        {
+          say: "Still here.",
+          onCall: async () => {
+            const row = await store.addPending(latestChatId, { text: "For Office", mariPresetId: "office" });
+            await store.promotePendingToSteer(latestChatId, row.id);
+            await store.addPending(latestChatId, { text: "For Golden", mariPresetId: "golden", steer: true });
+          },
+        },
+        { say: "Got it." },
+      ],
+      "golden",
+    );
+    assert.ok(asked(requests[1], "For Golden"));
+    assert.ok(!asked(requests[1], "For Office"));
+    assert.equal((await store.takeNextPending(changedVoice.chatId))?.mariPresetId, "office");
+    assert.equal(await service.canSteerNow(changedVoice.chatId, undefined, "office"), true);
+
     // Mid-work: her words and steps are saved, your message follows, and the same run carries on with a new reply.
     const midWork = await scenario("mid work", [
       { say: "Reading it.", calls: [read], onCall: steer("Use the other file") },
@@ -244,6 +377,10 @@ try {
     );
     assert.ok(asked(requests[1], "Use the other file"), `${runtime}: the model reads it in the next round`);
     assert.equal(midWork.events.filter((event) => event.type === "checkpoint").length, 1);
+    assert.deepEqual(
+      (midWork.events.find((event) => event.type === "checkpoint")!.data as { text: string }).text,
+      "Use the other file",
+    );
     assert.ok(
       JSON.stringify(midWork.rows[1]!.extra.mariWorkspaceTimeline).includes("read"),
       `${runtime}: the first reply keeps its steps`,
@@ -347,7 +484,15 @@ try {
     // The prompt is built once, so a message about another subject waits for a run that reads it.
     const characterA = { source: "character-editor", capability: "explain", resource: { kind: "character", id: "a" } };
     const onSubject = { chatId: "subject-chat" };
-    Object.assign(service, { activeSteerRun: { chatId: onSubject.chatId, mode: "auto", context: characterA } });
+    Object.assign(service, {
+      activeSteerRun: { chatId: onSubject.chatId, mode: "auto", context: characterA, mariPresetId: "office" },
+    });
+    assert.equal(await service.canSteerNow(onSubject.chatId, undefined, "office"), true);
+    assert.equal(
+      await service.canSteerNow(onSubject.chatId, undefined, "raccoon"),
+      false,
+      "another voice needs a fresh turn",
+    );
     const askAbout = (id: string) =>
       service.canSteerNow(onSubject.chatId, {
         ...characterA,
@@ -402,13 +547,130 @@ try {
     assert.equal(wordless.rows[1]!.extra.mariCheckpointFiller, true);
     assert.equal(wordless.rows[3]!.extra.mariCheckpointFiller, undefined, `${runtime}: the mark does not stick`);
 
+    // Classic can reject a claim next to a held write before any step runs. A wordless repair
+    // still needs a checkpoint row if Send now arrives before the next assistant reply.
+    if (runtime === "classic") {
+      mode = "manual";
+      const blocked = "Done! I updated the file.";
+      const afterDraft = await scenario("blocked draft checkpoint", [
+        { say: blocked, calls: [{ name: "write", args: { path: "held.txt", content: "x", reason: "Update file" } }] },
+        { say: "", chips: true, onCall: steer("Now the farewell") },
+        { say: "Here is a farewell draft." },
+      ]);
+      mode = "auto";
+      assert.deepEqual(shape(afterDraft.rows).slice(1), [
+        "assistant: Still working",
+        "user: Now the farewell",
+        "assistant: Here is a farewell draft.",
+      ]);
+      const beforeSteer = afterDraft.rows[1]!.extra.mariWorkspaceTimeline as Array<{ type: string; content?: string }>;
+      assert.ok(beforeSteer.some((item) => item.type === "blocked_draft" && item.content === blocked));
+      assert.ok(!beforeSteer.some((item) => item.type === "tool"));
+      assert.equal(afterDraft.rows[3]!.extra.mariWorkspaceTimeline instanceof Array, true);
+      const afterSteer = afterDraft.rows[3]!.extra.mariWorkspaceTimeline as Array<{ type: string }>;
+      assert.ok(!afterSteer.some((item) => item.type === "blocked_draft"));
+      assert.equal(requests[2]?.filter((msg) => msg.role === "user").at(-1)?.content, "Now the farewell");
+
+      mode = "manual";
+      const failedSteer = "Keep this queued";
+      const retryDraft = await scenario("regenerated blocked draft", [{ say: "Earlier reply." }]);
+      const [question, priorReply] = await chats.listMessages(retryDraft.chatId);
+      // A read in the transaction itself would see its own uncommitted writes.
+      const outsideTransaction = AsyncLocalStorage.snapshot();
+      const insert = db.insert;
+      db.insert = (...args: Parameters<typeof insert>) => {
+        const builder = insert.apply(db, args);
+        const values = builder.values.bind(builder);
+        builder.values = (rows: Record<string, unknown> | Record<string, unknown>[]) => {
+          if (!Array.isArray(rows) && rows.role === "user" && rows.content === failedSteer) {
+            if (latestChatId === retryDraft.chatId) {
+              // Read the last commit while the next write is still in flight, before any catch can repair it.
+              return outsideTransaction(() =>
+                db.readCommitted(async () => {
+                  const current = (await chats.listMessages(latestChatId)).at(-1)!;
+                  const extra = JSON.parse(String(current.extra));
+                  assert.equal(extra.mariCheckpointFiller, true);
+                  assert.deepEqual(extra.mariFailedReplacement.replyIds, [priorReply!.id, current.id]);
+                  assert.ok(extra.mariRunError.message);
+                  throw new Error("Regression: queued message could not be saved");
+                }),
+              );
+            }
+            throw new Error("Regression: queued message could not be saved");
+          }
+          return values(rows);
+        };
+        return builder;
+      };
+      try {
+        script = [
+          { say: blocked, calls: [{ name: "write", args: { path: "held.txt", content: "x", reason: "Update file" } }] },
+          { say: "", chips: true, onCall: steer(failedSteer) },
+        ];
+        await assert.rejects(
+          service.prompt({
+            chatId: retryDraft.chatId,
+            text: question!.content,
+            existingUserMessageId: question!.id,
+            replacement: { editRevision: null, replyIds: [priorReply!.id] },
+            onEvent: () => {},
+          }),
+          /queued message could not be saved/u,
+        );
+        const partial = await chats.listMessages(retryDraft.chatId);
+        assert.equal(partial.length, 3);
+        assert.equal(partial[1]!.id, priorReply!.id);
+        assert.match(partial[2]!.content, /stopped on an error/u);
+        assert.deepEqual(JSON.parse(String(partial[2]!.extra)).mariFailedReplacement.replyIds, [
+          priorReply!.id,
+          partial[2]!.id,
+        ]);
+        await assert.rejects(
+          scenario("blocked draft checkpoint write failure", [
+            {
+              say: blocked,
+              calls: [{ name: "write", args: { path: "held.txt", content: "x", reason: "Update file" } }],
+            },
+            { say: "", chips: true, onCall: steer(failedSteer) },
+          ]),
+          /queued message could not be saved/u,
+        );
+      } finally {
+        db.insert = insert;
+        mode = "auto";
+      }
+      const failedRows = await chats.listMessages(latestChatId);
+      assert.deepEqual(
+        failedRows.map((row) => row.role),
+        ["user", "assistant"],
+      );
+      const failedReply = failedRows[1]!;
+      assert.match(failedReply.content, /stopped on an error/u);
+      const [failedSwipe] = await chats.getSwipes(failedReply.id);
+      assert.equal(failedSwipe?.content, failedReply.content);
+      for (const rawExtra of [failedReply.extra, failedSwipe?.extra]) {
+        const extra = JSON.parse(String(rawExtra ?? "{}"));
+        assert.ok(!extra.mariCheckpointFiller);
+        assert.match(extra.mariRunError.message, /queued message could not be saved/u);
+        assert.ok(
+          extra.mariWorkspaceTimeline.some(
+            (item: { type: string; content?: string }) => item.type === "blocked_draft" && item.content === blocked,
+          ),
+        );
+      }
+      assert.deepEqual(
+        (await store.listPending(latestChatId)).map((message) => message.text),
+        [failedSteer],
+      );
+    }
+
     // #8711: the notice flag rides the reply a claim check flagged, a checkpoint reply too, and never the next one.
     const flaggedFirst = await scenario("flagged checkpoint", [
       { say: "Done! Your greeting has been updated.", onCall: steer("Now the farewell") },
       { say: "Here is a farewell draft." },
     ]);
     assert.deepEqual(shape(flaggedFirst.rows).slice(1), [
-      "assistant: Done! Your greeting has been updated.",
+      "assistant: I can’t verify that I made that change.",
       "user: Now the farewell",
       "assistant: Here is a farewell draft.",
     ]);
@@ -420,6 +682,7 @@ try {
     ]);
     assert.equal(flaggedLast.rows[1]!.extra.mariNothingChanged, undefined, `${runtime}: unflagged narration has none`);
     assert.equal(flaggedLast.rows[3]!.extra.mariNothingChanged, true, `${runtime}: the flagged reply has it`);
+    assert.equal(flaggedLast.rows[3]!.content, "I can’t verify that I made that change.");
 
     // Waiting wins: a question ends the run with the message still in the list, for its own Send.
     const question = await scenario("question", [{ say: "Which way?", ask: true, onCall: steer("Never mind") }]);

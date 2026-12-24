@@ -1,5 +1,4 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ActivityOverview } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal";
@@ -14,6 +13,9 @@ import {
   type HeatmapCell,
 } from "../../lib/chat-insights-display";
 import { SectionTitle, StatTile } from "./ChatStatsModal";
+import { Select } from "../ui/Select";
+import { Spinner } from "../ui/Spinner";
+import { formatNumber, uiLocale } from "../../lib/format";
 
 const LEVEL_CLASSES: Record<HeatmapCell["level"], string> = {
   0: "bg-[var(--foreground)]/8",
@@ -44,31 +46,29 @@ function ActivityHeatmap({ overview }: { overview: ActivityOverview }) {
     const element = scrollRef.current;
     if (element) element.scrollLeft = element.scrollWidth;
   }, [range.start, range.end]);
-  const monthFormatter = useMemo(() => new Intl.DateTimeFormat(undefined, { month: "short", timeZone: "UTC" }), []);
+  const locale = uiLocale();
+  const monthFormatter = useMemo(() => new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" }), [locale]);
   const dayFormatter = useMemo(
-    () => new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }),
-    [],
+    () => new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }),
+    [locale],
   );
 
   return (
     <section>
       <div className="mb-2 flex items-center gap-2">
         <SectionTitle>
-          {t("chatInsights.activity.heatmap", { count: grid.total, value: grid.total.toLocaleString() })}
+          {t("chatInsights.activity.heatmap", { count: grid.total, value: formatNumber(grid.total) })}
         </SectionTitle>
-        <select
+        <Select
           value={String(selection)}
-          onChange={(event) => setSelection(event.target.value === "recent" ? "recent" : Number(event.target.value))}
-          aria-label={t("chatInsights.activity.range")}
+          onChange={(next) => setSelection(next === "recent" ? "recent" : Number(next))}
+          label={t("chatInsights.activity.range")}
           className="mb-2 ml-auto h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs text-[var(--foreground)] outline-none focus:border-[var(--primary)]"
-        >
-          <option value="recent">{t("chatInsights.activity.lastYear")}</option>
-          {years.map((year) => (
-            <option key={year} value={year}>
-              {year}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "recent", label: t("chatInsights.activity.lastYear") },
+            ...years.map((year) => ({ value: String(year), label: String(year) })),
+          ]}
+        />
       </div>
       <div
         ref={scrollRef}
@@ -135,7 +135,6 @@ function ActivityHeatmap({ overview }: { overview: ActivityOverview }) {
 
 function ActivityBody({ overview, onOpenChat }: { overview: ActivityOverview; onOpenChat: (chatId: string) => void }) {
   const { t } = useTranslation();
-  const number = (value: number) => value.toLocaleString();
 
   if (overview.totalMessages === 0) {
     return (
@@ -148,10 +147,10 @@ function ActivityBody({ overview, onOpenChat }: { overview: ActivityOverview; on
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <StatTile
           label={t("chatInsights.stats.messages")}
-          value={number(overview.totalMessages)}
+          value={formatNumber(overview.totalMessages)}
           hint={t("chatInsights.activity.wordsHint", {
             count: overview.totalWords,
-            value: overview.totalWords.toLocaleString(),
+            value: formatNumber(overview.totalWords),
           })}
         />
         <StatTile
@@ -159,15 +158,15 @@ function ActivityBody({ overview, onOpenChat }: { overview: ActivityOverview; on
           value={formatPlayDuration(overview.playTime.totalMs)}
           hint={t("chatInsights.stats.sittings", {
             count: overview.playTime.sittings,
-            value: overview.playTime.sittings.toLocaleString(),
+            value: formatNumber(overview.playTime.sittings),
           })}
         />
         <StatTile
           label={t("chatInsights.stats.activeDays")}
-          value={number(overview.activeDays)}
+          value={formatNumber(overview.activeDays)}
           hint={t("chatInsights.activity.chatsHint", {
             count: overview.activeChats,
-            value: overview.activeChats.toLocaleString(),
+            value: formatNumber(overview.activeChats),
           })}
         />
         <StatTile
@@ -197,7 +196,7 @@ function ActivityBody({ overview, onOpenChat }: { overview: ActivityOverview; on
                       {" · "}
                       {t("chatInsights.activity.messagesCount", {
                         count: chat.messages,
-                        value: chat.messages.toLocaleString(),
+                        value: formatNumber(chat.messages),
                       })}
                     </span>
                   </span>
@@ -224,7 +223,7 @@ export function ActivityOverviewModal({ open, onClose }: { open: boolean; onClos
     <Modal open={open} onClose={onClose} title={t("chatInsights.activity.title")} width="max-w-2xl" mobileFullscreen>
       {activity.isLoading ? (
         <div className="flex items-center justify-center gap-2 py-10 text-sm text-[var(--muted-foreground)]">
-          <Loader2 size="0.875rem" className="animate-spin" />
+          <Spinner size="sm" />
           {t("chatInsights.activity.loading")}
         </div>
       ) : activity.isError || !activity.data ? (

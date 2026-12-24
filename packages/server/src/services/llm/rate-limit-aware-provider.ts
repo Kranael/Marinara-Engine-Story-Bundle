@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Rate-limit-aware provider decorator
-// ──────────────────────────────────────────────
 // Three behaviours, all keyed by connection id so they cover every caller of a connection
 // (Professor Mari's rapid tool-call loop, normal chat generation, embeddings, …):
 //
@@ -17,7 +15,7 @@
 //
 // Mirrors the ConnectionAdmissionProvider decorator shape and installs alongside it.
 import type { ChatCompletionResult, ChatMessage, ChatOptions, LLMUsage } from "./base-provider.js";
-import { BaseLLMProvider, LLMHttpError, isRateLimitError } from "./base-provider.js";
+import { BaseLLMProvider, LLMHttpError, isRateLimitError, waitInLlmQueue } from "./base-provider.js";
 import { acquireAccountSlot } from "./account-budget.js";
 import {
   getAccountScopeRateLimit,
@@ -26,6 +24,7 @@ import {
 } from "./connection-rate-limit-registry.js";
 import { isFeatureEnabled } from "../features/feature-settings.js";
 import { logger } from "../../lib/logger.js";
+import { sleep } from "../../utils/sleep.js";
 
 export const MAX_RATE_LIMIT_RETRIES = 6;
 /** Transient transport / gateway failures get a much smaller budget than rate limits. */
@@ -95,25 +94,10 @@ type RetryContext = { signal?: AbortSignal; onRateLimitPause?: (info: RateLimitP
 // a slot pushes the cursor forward by the min interval so concurrent requests queue fairly.
 const nextAllowedAt = new Map<string, number>();
 
+/** Shared abortable wait that still rejects with the signal's own reason, as callers expect. */
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? new Error("Aborted"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      cleanup();
-      reject(signal?.reason ?? new Error("Aborted"));
-    };
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
+  return sleep(ms, signal).catch(() => {
+    throw signal?.reason ?? new Error("Aborted");
   });
 }
 
@@ -315,11 +299,11 @@ export class RateLimitAwareProvider extends BaseLLMProvider {
       // pacing. Unthrottled and uncapped, both return synchronously, so the first attempt still
       // starts the wrapped provider in the same microtask (keeping admission-slot acquisition
       // synchronous).
-      let release = acquireAccountSlot(this.connectionId, options.signal);
-      if (typeof release !== "function") release = await release;
+      let release = acquireAccountSlot(this.connectionId, options.signal, options.localPriority);
+      if (typeof release !== "function") release = await waitInLlmQueue(release);
       try {
         const throttleWait = reservePacing(this.connectionId, options);
-        if (throttleWait) await throttleWait;
+        if (throttleWait) await waitInLlmQueue(throttleWait);
         let yieldedAny = false;
         const transient = this.transientRetryActive();
         const tracked = transient ? trackStreamedOutput(options) : { options, emitted: () => false };
@@ -357,11 +341,11 @@ export class RateLimitAwareProvider extends BaseLLMProvider {
   async chatComplete(messages: ChatMessage[], options: ChatOptions): Promise<ChatCompletionResult> {
     const counts: RetryCounts = { rate_limit: 0, transient: 0 };
     for (;;) {
-      let release = acquireAccountSlot(this.connectionId, options.signal);
-      if (typeof release !== "function") release = await release;
+      let release = acquireAccountSlot(this.connectionId, options.signal, options.localPriority);
+      if (typeof release !== "function") release = await waitInLlmQueue(release);
       try {
         const throttleWait = reservePacing(this.connectionId, options);
-        if (throttleWait) await throttleWait;
+        if (throttleWait) await waitInLlmQueue(throttleWait);
         const transient = this.transientRetryActive();
         const tracked = transient ? trackStreamedOutput(options) : { options, emitted: () => false };
         try {
@@ -381,16 +365,25 @@ export class RateLimitAwareProvider extends BaseLLMProvider {
   }
 
   async embed(texts: string[], model: string, signal?: AbortSignal): Promise<number[][]> {
+    return this.paced(signal, () => this.provider.embed(texts, model, signal));
+  }
+
+  async embedContent(documents: unknown[][], model: string, signal?: AbortSignal): Promise<number[][]> {
+    return this.paced(signal, () => this.provider.embedContent(documents, model, signal));
+  }
+
+  /** One embedding request under this account's slot, pacing and retry rules. */
+  private async paced(signal: AbortSignal | undefined, request: () => Promise<number[][]>): Promise<number[][]> {
     const context: RetryContext = { signal };
     const counts: RetryCounts = { rate_limit: 0, transient: 0 };
     for (;;) {
       let release = acquireAccountSlot(this.connectionId, signal);
-      if (typeof release !== "function") release = await release;
+      if (typeof release !== "function") release = await waitInLlmQueue(release);
       try {
         const throttleWait = reservePacing(this.connectionId, context);
-        if (throttleWait) await throttleWait;
+        if (throttleWait) await waitInLlmQueue(throttleWait);
         try {
-          return await this.provider.embed(texts, model, signal);
+          return await request();
         } catch (error) {
           const kind = this.nextRetry(error, counts, signal, this.transientRetryActive());
           if (!kind) throw error;

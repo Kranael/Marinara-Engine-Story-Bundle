@@ -1,8 +1,12 @@
-// ──────────────────────────────────────────────
-// Prompt Zod Schemas
-// ──────────────────────────────────────────────
 import { z } from "zod";
+import { REASONING_EFFORT_LEVELS } from "../types/prompt.js";
 import { partialInput } from "../utils/zod-input.js";
+import {
+  GAME_CONTENT_BOUNDARIES_MAX_CHARS,
+  GAME_STORY_STYLES,
+  GAME_VIOLENCE_LEVELS,
+} from "../constants/game-story-style.js";
+import { STORED_SECRET_MASK, STORED_SECRET_PREFIX } from "../constants/stored-secrets.js";
 
 export const managedGenerationParameterValueSchema = z.object({
   enabled: z.boolean(),
@@ -41,8 +45,14 @@ export const customRequestHeadersSchema = z
     z.string(),
     z
       .string()
-      .max(2048)
-      .regex(/^[\t\x20-\x7e\x80-\xff]*$/),
+      // A saved value comes back as the mask and is stored encrypted (longer than the value it holds).
+      .max(4400)
+      .refine(
+        (value) =>
+          value === STORED_SECRET_MASK ||
+          (/^[\t\x20-\x7e\x80-\xff]*$/.test(value) && (value.length <= 2048 || value.startsWith(STORED_SECRET_PREFIX))),
+        { message: "Invalid header value." },
+      ),
   )
   .superRefine((headers, ctx) => {
     if (Object.keys(headers).length > 32)
@@ -61,25 +71,44 @@ export const customRequestHeadersSchema = z
     }
   });
 
+/**
+ * Validated non-secret custom headers, or undefined when absent, empty, or invalid. Never throws,
+ * so hand-edited or imported connection data degrades to no extra headers instead of failing.
+ */
+export function normalizeCustomRequestHeaders(value: unknown): Record<string, string> | undefined {
+  const parsed = customRequestHeadersSchema.safeParse(value);
+  if (!parsed.success || Object.keys(parsed.data).length === 0) return undefined;
+  return { ...parsed.data };
+}
+
 export const injectionPositionSchema = z.enum(["ordered", "depth"]);
 
 export const wrapFormatSchema = z.enum(["xml", "markdown", "none"]);
 export const scopedRegexModeSchema = z.enum(["disabled", "exclusive", "chat"]);
+
+/** Recent History marker: how many of the newest chat messages it takes from Chat History. */
+export const RECENT_HISTORY_DEFAULT_MESSAGES = 4;
+export const RECENT_HISTORY_MAX_MESSAGES = 50;
 
 export const markerTypeSchema = z.enum([
   "character",
   "lorebook",
   "persona",
   "chat_history",
+  "recent_history",
   "chat_summary",
+  "older_summaries",
   "current_scene_summary",
   "recalled_scenes",
   "recalled_messages",
+  "memory_recall",
+  "other_public_faces",
   "id_macro_cards",
   "world_info_before",
   "world_info_after",
   "dialogue_examples",
   "agent_data",
+  "current_wardrobe",
 ]);
 
 export const markerConfigSchema = z.object({
@@ -92,8 +121,15 @@ export const markerConfigSchema = z.object({
       includeSystemMessages: z.boolean().optional(),
     })
     .optional(),
+  recentHistoryOptions: z
+    .object({
+      recentMessages: z.number().int().min(1).max(RECENT_HISTORY_MAX_MESSAGES).optional(),
+    })
+    .optional(),
   agentType: z.string().optional(),
 });
+
+export const reasoningEffortSchema = z.enum(REASONING_EFFORT_LEVELS).nullable();
 
 export const generationParametersSchema = z.object({
   temperature: z.number().min(0).max(2).default(1),
@@ -104,7 +140,7 @@ export const generationParametersSchema = z.object({
   maxContext: z.number().int().min(1).default(128000),
   frequencyPenalty: z.number().min(-2).max(2).default(0),
   presencePenalty: z.number().min(-2).max(2).default(0),
-  reasoningEffort: z.enum(["low", "medium", "high", "xhigh", "maximum"]).nullable().default(null),
+  reasoningEffort: reasoningEffortSchema.default(null),
   verbosity: z.enum(["low", "medium", "high"]).nullable().default(null),
   serviceTier: z.enum(["flex", "priority"]).nullable().default(null),
   assistantPrefill: z.string().default(""),
@@ -152,7 +188,7 @@ export const promptVariableGroupSchema = z.object({
   options: z.array(promptVariableOptionSchema),
 });
 
-// ── Choice blocks (preset variables) ──
+// Choice blocks (preset variables)
 
 export const choiceOptionSchema = z.object({
   id: z.string(),
@@ -177,7 +213,7 @@ export const createChoiceBlockSchema = z.object({
 
 export const updateChoiceBlockSchema = partialInput(createChoiceBlockSchema.omit({ presetId: true }));
 
-// ── Groups ──
+// Groups
 
 export const createPromptGroupSchema = z.object({
   presetId: z.string(),
@@ -189,7 +225,14 @@ export const createPromptGroupSchema = z.object({
 
 export const updatePromptGroupSchema = partialInput(createPromptGroupSchema.omit({ presetId: true }));
 
-// ── Presets ──
+// Presets
+
+/** Story style, violence and boundaries a preset carries into Game Mode; null carries none. */
+export const gamePresetStorySettingsSchema = z.object({
+  storyStyle: z.enum(GAME_STORY_STYLES),
+  violence: z.enum(GAME_VIOLENCE_LEVELS).nullable(),
+  contentBoundaries: z.string().max(GAME_CONTENT_BOUNDARIES_MAX_CHARS),
+});
 
 export const createPromptPresetSchema = z.object({
   name: z.string().min(1).max(200),
@@ -197,6 +240,7 @@ export const createPromptPresetSchema = z.object({
   imagePath: z.string().nullable().default(null),
   conversationPrompt: z.string().default(""),
   gamePrompt: z.string().default(""),
+  gameStorySettings: gamePresetStorySettingsSchema.nullable().default(null),
   variableGroups: z.array(promptVariableGroupSchema).default([]),
   variableValues: z.record(z.string(), z.string()).prefault({}),
   parameters: generationParametersSchema.prefault({}),
@@ -212,6 +256,7 @@ export const updatePromptPresetSchema = z.object({
   imagePath: z.string().nullable().optional(),
   conversationPrompt: z.string().optional(),
   gamePrompt: z.string().optional(),
+  gameStorySettings: gamePresetStorySettingsSchema.nullable().optional(),
   sectionOrder: z.array(z.string()).optional(),
   groupOrder: z.array(z.string()).optional(),
   variableGroups: z.array(promptVariableGroupSchema).optional(),
@@ -223,7 +268,7 @@ export const updatePromptPresetSchema = z.object({
   defaultChoices: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(),
 });
 
-// ── Sections ──
+// Sections
 
 export const createPromptSectionSchema = z.object({
   presetId: z.string(),
@@ -246,7 +291,7 @@ export const updatePromptSectionSchema = partialInput(
   createPromptSectionSchema.omit({ presetId: true, identifier: true, isMarker: true }),
 );
 
-// ── Exported input types ──
+// Exported input types
 
 export type CreatePromptPresetInput = z.input<typeof createPromptPresetSchema>;
 export type UpdatePromptPresetInput = z.infer<typeof updatePromptPresetSchema>;

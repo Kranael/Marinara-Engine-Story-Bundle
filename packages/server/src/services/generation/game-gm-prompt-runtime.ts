@@ -4,7 +4,10 @@ import {
   gameStoryFromMetadata,
   gameWorldKitFromMetadata,
   gameWorldBattlefields,
+  MARINARA_CLASSES,
+  marinaraClass,
   normalizeAgentPromptTemplateOptions,
+  readMarinaraCardProgression,
   normalizeTextForMatch,
   resolveGameSetupArtStylePrompt,
   rulesetBestiaryNamedIn,
@@ -18,23 +21,28 @@ import {
   type GameNpc,
   type SessionSummary,
   type GameWorld,
+  resolveGameContentBoundaries,
+  resolveGameStoryStyle,
+  resolveGameViolenceLevel,
+  readCardFields,
 } from "@marinara-engine/shared";
 import { buildGmSystemPrompt, type GmPromptContext } from "../game/gm-prompts.js";
 import { listPartySprites } from "../game/sprite.service.js";
 import { generatePerceptionHints, formatPerceptionHints, type PerceptionContext } from "../game/perception.service.js";
 import { getMoraleTier, formatMoraleContext } from "../game/morale.service.js";
-import { sidecarModelService } from "../sidecar/sidecar-model.service.js";
+import { localModels } from "../sidecar/local-models.js";
 import { isInferenceAvailable as isSidecarInferenceAvailable } from "../sidecar/sidecar-inference.service.js";
 import { cardPromptText } from "../prompt/card-text.js";
 import { buildPartyNpcId, isPartyNpcId } from "./game-party-utils.js";
 import { loadRulesetCatalogEntries } from "../game/ruleset-catalog.service.js";
 import { logger } from "../../lib/logger.js";
+import { parseJsonOrNull } from "../../utils/large-json.js";
 
 /** The bestiaries read for a turn's hint, by ruleset and package, the latest few kept. */
 const turnBestiaries = new Map<string, Promise<RulesetCatalogEntriesById>>();
 
 /**
- * The bestiary creatures some words of the story name (laptop 2026-10-26: a player's "the Giant
+ * The bestiary creatures some words of the story name (a player's "the Giant
  * Crocodile from the river, the real beast itself" met an "Enraged River Queen" the Game Master made
  * up). Only for a ruleset that resolves its own fights and holds a bestiary; empty on any failure.
  */
@@ -115,15 +123,6 @@ function parseExtra(extra: unknown): Record<string, unknown> {
   }
 }
 
-function parseMaybeJson(value: unknown): unknown {
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
-}
-
 export function resolveGameGmPromptTemplate(
   chatMetadata: Record<string, unknown>,
   setupConfig?: Record<string, unknown> | null,
@@ -172,7 +171,31 @@ export function gameGmPromptDecisionTexts(chatMetadata: Record<string, unknown>,
 
 function appendGameCardDetails(parts: string[], card: Record<string, unknown> | undefined): void {
   if (!card) return;
-  if (card.class) parts.push(`Class: ${card.class}`);
+  // MRPG classes: the class they fight as, which the fights and the sheet go by. A
+  // class text the story gave them that says something else is kept as their role in the story.
+  const progression = readMarinaraCardProgression(card.marinara);
+  const mrpg = progression && marinaraClass(progression.activeClass);
+  if (progression && mrpg) {
+    const level = progression.classLevels?.[progression.activeClass];
+    parts.push(
+      `Class: ${mrpg.label} (MRPG class${level ? `, class level ${level}` : ""}; character level ${progression.level}${progression.fallen ? "; fallen" : ""})`,
+    );
+    const story = typeof card.class === "string" ? card.class.trim() : "";
+    // An MRPG class name there (the upgrade wrote the one they started in) is no role of its own.
+    if (story && !MARINARA_CLASSES.some((def) => def.label.toLowerCase() === story.toLowerCase()))
+      parts.push(`Role in the story: ${story}`);
+  } else if (card.class) parts.push(`Class: ${card.class}`);
+  // Beasts they tamed in Classic fights (Tracker): the active one follows them; the rest are kept.
+  const tamed = card.marinara as
+    { companions?: Array<{ id?: unknown; name?: unknown }>; activeCompanion?: unknown } | undefined;
+  const stable = (Array.isArray(tamed?.companions) ? tamed.companions : []).filter(
+    (one) => typeof one?.name === "string" && one.name.trim(),
+  );
+  const active = stable.find((one) => one.id === tamed?.activeCompanion);
+  if (active)
+    parts.push(`Companion: ${String(active.name).trim()} (a beast they tamed; it follows them and helps them fight)`);
+  const kept = stable.filter((one) => one !== active).map((one) => String(one.name).trim());
+  if (kept.length) parts.push(`Other tamed beasts, kept back: ${kept.join(", ")}`);
   if ((card.abilities as string[])?.length) parts.push(`Abilities: ${(card.abilities as string[]).join(", ")}`);
   if ((card.strengths as string[])?.length) parts.push(`Strengths: ${(card.strengths as string[]).join(", ")}`);
   if ((card.weaknesses as string[])?.length) parts.push(`Weaknesses: ${(card.weaknesses as string[]).join(", ")}`);
@@ -207,7 +230,7 @@ export async function injectGameGmPromptRuntime(args: {
   chatId: string;
   chat: ChatLike;
   chatMetadata: Record<string, unknown>;
-  /** The game's world (worldgen W1), as `loadGameWorld` reads it. */
+  /** The game's world, as `loadGameWorld` reads it. */
   world: GameWorld | null;
   ruleset?: GmPromptContext["ruleset"];
   /** The package the ruleset came from, for its bestiary. */
@@ -231,6 +254,8 @@ export async function injectGameGmPromptRuntime(args: {
   const gameActiveState = (args.chatMetadata.gameActiveState as string) || "exploration";
   const sessionNumber = (args.chatMetadata.gameSessionNumber as number) || 1;
   const storyArc = (args.chatMetadata.gameStoryArc as string) || null;
+  const worldOverview =
+    typeof args.chatMetadata.gameWorldOverview === "string" ? args.chatMetadata.gameWorldOverview : null;
   const plotTwists = Array.isArray(args.chatMetadata.gamePlotTwists)
     ? (args.chatMetadata.gamePlotTwists as string[])
     : null;
@@ -254,7 +279,7 @@ export async function injectGameGmPromptRuntime(args: {
     try {
       const gmChar = await args.chars.getById(gmCharId, args.chatId);
       if (gmChar) {
-        const gmData = parseMaybeJson(gmChar.data) as any;
+        const gmData = parseJsonOrNull(gmChar.data) as any;
         const { parts } = buildLibraryCardParts(gmData);
         gmCharacterCard = parts.join("\n");
       }
@@ -282,7 +307,7 @@ export async function injectGameGmPromptRuntime(args: {
     try {
       const pc = await args.chars.getById(pcId, args.chatId);
       if (pc) {
-        const pcData = parseMaybeJson(pc.data) as any;
+        const pcData = parseJsonOrNull(pc.data) as any;
         const { name, parts } = buildLibraryCardParts(pcData);
         partyNames.push(name);
         partyIdNamePairs.push({ id: pcId, name });
@@ -322,7 +347,7 @@ export async function injectGameGmPromptRuntime(args: {
       try {
         const linkedChar = await args.chars.getById(npc.characterId);
         if (linkedChar) {
-          const linkedData = parseMaybeJson(linkedChar.data) as any;
+          const linkedData = parseJsonOrNull(linkedChar.data) as any;
           const { name, parts } = buildLibraryCardParts(linkedData, npc.name);
           appendGameCardDetails(parts, gameCardByName.get(normalizeTextForMatch(name)));
           knownNpcCards.push({ name, card: parts.join("\n") });
@@ -340,7 +365,8 @@ export async function injectGameGmPromptRuntime(args: {
   const roomPersona = roomHostIdentity();
   if (playerPersonaId || roomPersona) {
     try {
-      const persona = roomPersona ?? (await args.chars.getPersona(playerPersonaId!, args.chatId));
+      const stored = roomPersona ? null : await args.chars.getPersona(playerPersonaId!, args.chatId);
+      const persona = roomPersona ?? (stored ? readCardFields(stored.data) : null);
       if (persona) {
         const parts = [`Name: ${persona.name}`];
         const description = cardPromptText(persona.description);
@@ -351,7 +377,7 @@ export async function injectGameGmPromptRuntime(args: {
         if (personality) parts.push(`Personality: ${personality}`);
         if (backstory) parts.push(`Backstory: ${backstory}`);
         if (appearance) parts.push(`Appearance: ${appearance}`);
-        const example = cardPromptText(persona.mesExample ?? persona.mes_example);
+        const example = cardPromptText(persona.mesExample);
         if (example) parts.push(`Example dialogue: ${example}`);
         appendGameCardDetails(parts, gameCardByName.get(normalizeTextForMatch(persona.name)));
         playerCard = parts.join("\n");
@@ -370,7 +396,7 @@ export async function injectGameGmPromptRuntime(args: {
       participant.persona.description,
     ];
     appendGameCardDetails(parts, gameCardByName.get(normalizeTextForMatch(name)));
-    // Never among the ones the Game Master "also plays" (laptop room playtest 2026-10-30: told so, it
+    // Never among the ones the Game Master "also plays" (told so, it
     // gave a seated guest's Guest Hero lines of their own).
     partyIdNamePairs.push({ id: participant.id, name });
     partyCards.push({ name, card: parts.join("\n") });
@@ -390,7 +416,7 @@ export async function injectGameGmPromptRuntime(args: {
   }
 
   const sceneConnectionId = (setupConfig?.sceneConnectionId as string) || null;
-  const sidecarCfg = sidecarModelService.getConfig();
+  const sidecarCfg = localModels.chat.getConfig();
   const sidecarHandlesScene = sidecarCfg.useForGameScene && (await isSidecarInferenceAvailable());
   const hasSceneModel = !!sceneConnectionId || sidecarHandlesScene;
   const gameTurnNumber = args.mappedMessages.filter((message) => message.role === "user").length + 1;
@@ -437,14 +463,14 @@ export async function injectGameGmPromptRuntime(args: {
   let perceptionHintsBlock: string | undefined;
   try {
     const latestSnapshot = await args.selectedGameStateSnapshotPromise;
-    const parsedPlayerStats = latestSnapshot?.playerStats ? parseMaybeJson(latestSnapshot.playerStats) : null;
+    const parsedPlayerStats = latestSnapshot?.playerStats ? parseJsonOrNull(latestSnapshot.playerStats) : null;
     const playerStats =
       parsedPlayerStats && typeof parsedPlayerStats === "object" && !Array.isArray(parsedPlayerStats)
         ? (parsedPlayerStats as Record<string, any>)
         : null;
     if (playerStats) {
       const parsedPresentCharacters = latestSnapshot?.presentCharacters
-        ? parseMaybeJson(latestSnapshot.presentCharacters)
+        ? parseJsonOrNull(latestSnapshot.presentCharacters)
         : null;
       const presentNpcs = Array.isArray(parsedPresentCharacters)
         ? parsedPresentCharacters
@@ -459,7 +485,7 @@ export async function injectGameGmPromptRuntime(args: {
         weather: latestSnapshot?.weather ?? null,
         timeOfDay: latestSnapshot?.time ?? null,
         presentNpcNames: presentNpcs,
-        // The setting's own scenes (worldgen W6d), so its places read as the kind of place they are.
+        // The setting's own scenes, so its places read as the kind of place they are.
         scenes: gameWorldBattlefields(args.chatMetadata)?.scenes,
       };
       const hints = generatePerceptionHints(perceptionContext);
@@ -475,6 +501,7 @@ export async function injectGameGmPromptRuntime(args: {
   const gmCtx: GmPromptContext = {
     gameActiveState: gameActiveState as GameActiveState,
     ruleset: args.ruleset,
+    worldOverview,
     storyArc,
     plotTwists,
     map: gameMap,
@@ -497,11 +524,15 @@ export async function injectGameGmPromptRuntime(args: {
       gameActiveState === "combat" && resolvedCombatStyle === "tactical"
         ? summarizeTacticalBattlefield(args.chatMetadata.gameTacticalCombatSnapshot)
         : undefined,
-    // A game with a setting kit is never "fantasy" by default (worldgen W6f).
+    // A game with a setting kit is never "fantasy" by default.
     genre: (setupConfig?.genre as string) || gameWorldKitFromMetadata(args.chatMetadata)?.label || "fantasy",
     setting: (setupConfig?.setting as string) || "original",
     tone: (setupConfig?.tone as string) || "balanced",
     rating: (setupConfig?.rating as "sfw" | "nsfw") || "sfw",
+    ratingGuidelines: typeof setupConfig?.ratingGuidelines === "string" ? setupConfig.ratingGuidelines : null,
+    storyStyle: resolveGameStoryStyle(setupConfig),
+    violence: resolveGameViolenceLevel(setupConfig),
+    contentBoundaries: resolveGameContentBoundaries(setupConfig),
     enableQuickTimeEvents: setupConfig?.enableQuickTimeEvents !== false,
     campaignPlan: gameBlueprint?.campaignPlan ?? null,
     canGenerateBackgrounds:

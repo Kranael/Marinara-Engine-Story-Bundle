@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Tactical Combat — public API
-// ──────────────────────────────────────────────
 // Curated surface consumed by the server endpoints (Phase B) and the client
 // TacticalCombatUI (Phase C). Internal helpers used only by ai.ts stay in
 // engine.ts and are intentionally not re-exported here.
@@ -15,6 +13,7 @@ export {
   rollTacticalInitiative,
   getUnit,
   getMovementRange,
+  canTraverseTile,
   getTargetsInRange,
   forecastAttack,
   forecastFrom as forecastTacticalAttack,
@@ -49,6 +48,7 @@ export {
   TACTICAL_BATTLEFIELD_GENERATOR_VERSION,
   generateTacticalBattlefield,
   gridDimensions,
+  MARINARA_BOARD_NARROWING,
   madeTacticalBattlefield,
   foothillElevation,
   tacticalMadeBoardIssues,

@@ -1,12 +1,11 @@
-// ──────────────────────────────────────────────
 // Chat Settings Profile Types
 // Legacy exported type names retain "ChatPreset" for storage/API compatibility.
-// ──────────────────────────────────────────────
 // Reusable bundles of chat settings that the user can apply as defaults
 // when creating new chats. One "active" profile per chat mode determines
 // the starting state for any newly created chat in that mode.
 //
-// What profiles DO carry: connection, prompt preset selection, and most metadata
+// What profiles DO carry: connection, prompt preset selection with the choices made for its preset
+// variables (presetVariables, applied only to a chat on that preset), and most metadata
 // (agents, tools, lorebook settings, translation, advanced parameters,
 // context limit, memory recall, discord mirror, etc.). Exported profile files leave out the outside
 // addresses and keys (CHAT_METADATA_LOCAL_DESTINATION_KEYS), and imported ones never bring them.
@@ -18,7 +17,7 @@
 // profile never receive them.
 //
 // What profiles DO NOT carry: per-chat identity (name, characters,
-// group, sprites, scene prompt, generated summaries, tags,
+// group, sprites, scene prompt, Author's Notes, generated summaries, tags,
 // ephemeral lorebook overrides, generated schedules, scene lifecycle
 // state, connected chat link, hierarchical map state, folder/sort placement,
 // or running state such as multiplayer rooms and macro variables).
@@ -34,8 +33,25 @@ export interface ChatPresetSettings {
   personaId?: string | null;
   /** Starting pick: lorebooks switched on in the chat when the profile is applied by hand. */
   lorebookIds?: string[];
+  /** The chat's preset variable choices, kept only while they belong to `promptPresetId`. Never in exported files. */
+  presetVariables?: ChatPresetVariables;
   /** Subset of ChatMetadata — chat-specific keys (sprites, summary, tags, etc.) are stripped before saving. */
   metadata?: Partial<ChatMetadata>;
+}
+
+/** Preset variable choices (a chat's `presetChoices`) and the prompt preset they were made for. */
+export interface ChatPresetVariables {
+  presetId: string;
+  choices: Record<string, string | string[]>;
+}
+
+/** The profile's preset variable choices for a chat on this prompt preset; none for any other preset. */
+export function chatPresetVariablesFor(
+  settings: ChatPresetSettings | null | undefined,
+  promptPresetId: string | null | undefined,
+): Record<string, string | string[]> | undefined {
+  const saved = settings?.presetVariables;
+  return saved && promptPresetId && saved.presetId === promptPresetId ? saved.choices : undefined;
 }
 
 /** A chat settings profile stored in the database. */
@@ -71,7 +87,11 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "branchParentMessageId",
   "branchMessageId",
   "agentVariables",
+  // Saved apart, with the preset they belong to (ChatPresetSettings.presetVariables).
   "presetChoices",
+  // The Author's Notes are written for this one chat.
+  "authorNotes",
+  "authorNotesDepth",
   "spriteCharacterIds",
   "spritePlacements",
   "spriteCharacterVisualSettings",
@@ -84,6 +104,14 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "scheduleWeekStart",
   "spotifyRecentTracks",
   "autonomousUnreadCount",
+  "autonomousExchangeRunsUnseen", // Character Exchange caps (#10835): per-chat counters
+  "autonomousExchangeRunsSinceUserMessage",
+  // Counting a linked Roleplay or Game as time together belongs to one linked Conversation (#10811).
+  "conversationFollowRoleplayTime",
+  // So does whether that link is part of the story (#11192).
+  "linkedRoleplayInStory",
+  // And whether it shares the Roleplay's scene and characters (#11206).
+  "linkedRoleplayStateShared",
   "autonomousUnreadCharacterIds",
   "autonomousUnreadAt",
   "sceneOriginChatId",
@@ -111,11 +139,13 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   // Generated Game state is session identity/history, not reusable setup.
   "gameId",
   "gameSessionNumber",
+  "gameSoloOriginChatId",
   "gameSessionStatus",
   "gameIntroPresented",
   "gameCurrentSessionStartedAt",
   "gameActiveState",
   "gameGmCharacterId",
+  "gameGmVoice",
   "gamePartyCharacterIds",
   "gamePartyChatId",
   "gameMap",
@@ -155,6 +185,7 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "multiplayerGameSetup",
   "multiplayerCharacterMemories",
   "multiplayerGameAppliedMessages",
+  "multiplayerGamePending",
   "multiplayerGameTurn",
   "advancedMemoryState",
   "macroVariables",
@@ -188,6 +219,9 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   // This chat's latest scene video and the message its last automatic video joined (the Video Run Interval anchor).
   "sceneLastVideoId",
   "lastAutomaticVideoMessageId",
+  // A Music DJ folder on this device (#8901) or Game Assets music subfolder (#8916) chosen for this one chat.
+  "customMusicExternalFolder",
+  "customMusicGameAssetsFolder",
 ] as const;
 
 /**
@@ -218,12 +252,15 @@ export const CHAT_PRESET_EXCLUDED_PACKAGE_METADATA_KEYS: readonly string[] = [
  * defaults. Character schedules change only when the profile has a value, because without one they
  * follow each chat's own characters. The agents each chat sets up itself (knowledge sources, a target
  * lorebook, sprite characters) stay on or off, with their prompt templates, as the chat has them.
- * Older names of listed settings are listed too, so a chat's old value cannot come back.
+ * Older names of listed settings are listed too, so a chat's old value cannot come back. Preset
+ * variable choices are not listed: they reach only chats on the profile's prompt preset, and only when
+ * the profile saved some (see applyToChat).
  */
 export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   // Generation and context
   "chatParameters", // Advanced Parameters: only for chats on the profile's connection
   "contextMessageLimit", // How many messages go into the context
+  "historyDropStep", // How many old messages leave the context at once
   "excludePastReasoning", // Leave earlier reasoning out of the context
   "pastReasoningLimit", // How many earlier reasoning blocks to keep
   "lorebookTokenBudget", // Token budget for lorebook entries
@@ -235,6 +272,8 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "activeToolIds", // Tools the model may call
   "cardCssMode", // How character card styles apply
   "colorInlineNames", // Colour character names in message text
+  "colorPersonaInlineNames", // Colour the persona's names in message text
+  "personaPublicFaceEnabled", // Send the persona's Public Face in place of its card
   "scopedRegexMode", // Which scoped regex scripts run
   // Group chats
   "groupChatMode", // Merged or individual narration
@@ -242,6 +281,7 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "groupTurnPromptEnabled", // Tell each character it is their turn
   "groupSpeakerColors", // Colour speaker names
   "groupSpeakerNamesInHistory", // Speaker names in the history
+  "groupPublicFacesEnabled", // Other characters' Public Faces in each turn
   "autoActiveCharacters", // Who keeps the active characters current
   // Conversation features
   "crossChatAwareness", // Characters remember their other chats
@@ -265,8 +305,10 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   // Roleplay commands
   "roleplayCommandsEnabled", // Roleplay commands on or off
   "roleplayDmCommandsEnabled", // Older switch for character DMs, read when roleplayCommandsEnabled is missing
+  "roleplayCommandNoticeDisplay", // How roleplay command notices are shown under messages
   "roleplayCommandToggles", // Which Roleplay commands are on
   "roleplaySoundConnectionId", // Connection for sound effects
+  "roleplaySoundSource", // Sound cues from the Game Assets library only, or the library and then generation
   "roleplayIllustrateInline", // Illustrate command images shown where the command was written
   // Agents
   "enableAgents", // Agents on or off
@@ -282,9 +324,19 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "illustratorPromptConnectionId", // Illustrator: prompt connection
   "illustratorIncludeCharacterAppearance", // Illustrator: add card appearance
   "illustratorUseAvatarReferences", // Illustrator: send avatars as references
+  "illustratorReferencePictureTarget", // Illustrator: avatar references go to the image model, the writer, or both
   "illustratorVideoIncludeCharacterAppearance", // Illustrator: add card appearance to video prompts
   "illustratorVideoUseAvatarReferences", // Illustrator: a Prompt only clip starts from the avatar
   "illustratorAutoBackgroundsEnabled", // Illustrator: make a background when the scene moves
+  "illustratorWeatherBackgroundsEnabled", // Illustrator: weather versions of the background
+  "illustratorDecisionLocationCheck", // Illustrator: Decision model checks for a new place
+  "illustratorDecisionWeatherCheck", // Illustrator: Decision model checks for a weather change
+  "illustratorTimeBackgroundsEnabled", // Illustrator: time of day versions of the background
+  "illustratorDecisionTimeCheck", // Illustrator: Decision model checks for a time of day change
+  "pictureCheck", // Illustrator and selfies: a decision model that reads pictures checks each one
+  "pictureCheckLines", // Illustrator and selfies: what else the picture check asks
+  "illustratorSkipShownScene", // Illustrator: skip a picture the newest one already shows
+  "illustratorReuseByLooking", // Illustrator: reuse a library background that looks like the place
   "illustratorVideoMode", // Illustrator: pictures, pictures and clips, or clips only
   "illustratorImagesPerGeneration", // Illustrator: images per run
   "illustratorRunInterval", // Illustrator: run interval
@@ -298,7 +350,6 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "proseGuardianStyleInstructions", // Prose Guardian: preferred style
   "proseGuardianHoldForRewrite", // Hold a reply until it is rewritten
   "lorebookKeeperReadBehindMessages", // Lorebook Keeper: how far behind it reads
-  "customMusicFolder", // Music DJ: music folder
   "spotifySourceType", // Music DJ: playlist or artist
   "spotifyPlaylistId", // Music DJ: playlist
   "spotifyPlaylistName", // Music DJ: playlist name
@@ -341,6 +392,7 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "longTermMemoryMaxChunks", // Long-term memory: most memories per reply
   // Memory and summaries
   "enableMemoryRecall", // Memory Recall on or off
+  "enableMemoryRecallWholeChat", // Memory Recall: also recall messages the prompt still sends
   "advancedMemory", // Advanced Memory settings; each chat keeps its own knowledge anchors and narrator
   "summaryConnectionId", // Summary connection
   "summaryMaxTokens", // Summary length
@@ -390,15 +442,16 @@ export function chatFollowsChatPreset(
 export const CHAT_PRESET_INCLUDED_CHAT_KEYS: readonly string[] = ["connectionId", "promptPresetId"] as const;
 
 /**
- * Chat settings that send chat text to an address outside the app, or hold the key for one. They stay
- * on the install where the user entered them: profiles saved there keep them, but chat logs, settings
- * profiles and full profiles are exported without them, and imports drop them.
+ * Chat settings that send chat text to an address outside the app, hold the key for one, or name a folder
+ * on the server device. They stay on the install where the user entered them: profiles saved there keep
+ * them, but chat logs, settings profiles and full profiles are exported without them, and imports drop them.
  */
 export const CHAT_METADATA_LOCAL_DESTINATION_KEYS: readonly string[] = [
   "discordWebhookUrl", // Discord mirror
   "translationDeeplxUrl", // DeepLX address
   "translationDeeplApiKey", // DeepL key
   "hapticIntifaceUrl", // Haptics: device server address
+  "customMusicExternalFolder", // Music DJ: this chat's folder on the server device
 ] as const;
 
 /** A copy of chat metadata without the settings that stay on this install. */

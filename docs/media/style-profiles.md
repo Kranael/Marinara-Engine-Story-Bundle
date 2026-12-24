@@ -6,7 +6,7 @@ A style profile is a reusable "house style" that shapes every image prompt befor
 
 Every generated image starts as a text prompt: avatars, portraits, Conversation selfies, scene backgrounds, illustrations and sprites. A style profile is a saved set of rules Marinara adds to that prompt. It can add positive words (what you want), negative words (what you want to avoid) and a preferred prompt style. You pick one profile as the app-wide default. You can override it for one chat or one image model.
 
-To find the editor, open **Settings → Generations → Image Generation** and scroll to **Style Profiles**.
+To find the editor, open **Settings → Images & Video → Style Profiles**. In the sidebar you pick the profile from a dropdown. In a wide Settings window, the profiles are listed beside the editor, with a search box.
 
 ## The built-in profiles
 
@@ -20,7 +20,7 @@ Terms used below:
 
 The built-in profiles are:
 
-- **Off**: adds no house style. Your prompt is sent almost as you wrote it.
+- **Off**: adds no house style and defaults to **Off** grammar, which preserves assembled prompt text without cleanup. If you have a saved version of this profile, select **Off** under **Prompt grammar** or use **Reset** to get the new default.
 - **Auto**: infers a consistent look from the character, game, scene, and selected image model. This is the default profile.
 - **Anime**: general anime-style tags for clean character art.
 - **Danbooru / Illustrious**: Danbooru-style tags aimed at SDXL anime checkpoints such as Illustrious, Pony, and NovelAI.
@@ -35,9 +35,9 @@ The built-in profiles are:
 
 The default profile applies to every image unless a chat or image model overrides it.
 
-1. Open **Settings → Generations → Image Generation → Style Profiles**.
-2. Open the **Default style** list.
-3. Pick a profile.
+1. Open **Settings → Images & Video → Style Profiles**.
+2. Pick a profile.
+3. Click **Use as default**. The button then reads **Default style**.
 
 Your choice saves at once, and new images use it.
 
@@ -45,14 +45,14 @@ Your choice saves at once, and new images use it.
 
 You can edit a built-in profile in place, or use **Clone** to keep the original and build your own.
 
-1. Open the **Editing** dropdown and pick the profile closest to what you want.
-2. Click **Clone**. Marinara makes a copy, selects it for editing, and immediately makes the copy your app-wide default style.
-3. Change the **Name** field to something you will recognize.
+1. Pick the profile closest to what you want. Picking a profile only opens it for editing; your default stays the same.
+2. Click **Clone**. Marinara makes a copy and opens it for editing. Your default style stays the same.
+3. On the **General** tab, change the **Name** field to something you will recognize.
 4. Pick a **Prompt grammar** (explained in the next section).
 5. Fill in **Style text** with a plain description of the look you want. When an AI writes the image prompt, as the Illustrator, selfies and Noodle do, it follows your Style text instead of copying it. Other images, such as avatars, may get the Style text added as written.
-6. Add **Positive tags** (words to include) and **Negative tags** (words to avoid).
-7. Open the **Per-image tags** section to add extra tags for each image kind (avatar, portrait, selfie, background, illustration, sprite).
-8. Your clone became the app-wide default in step 2. To hand that role back to another profile, open **Default style** and pick the profile you want.
+6. Under **Base tags**, add words to include on the **Positive** tab and words to avoid on the **Negative** tab. A dot marks a tab that has tags.
+7. Open the **Per-image tags** tab to add extra tags for each image kind (avatar, portrait, selfie, background, illustration, sprite).
+8. To make your clone the app-wide default, click **Use as default**. A chat or image model with its own style profile keeps using that one.
 
 Two buttons help you manage profiles:
 
@@ -67,20 +67,37 @@ Two buttons help you manage profiles:
 - **Danbooru tags**: short comma-separated Danbooru-style tags. Best for anime SDXL checkpoints like Illustrious, Pony, and NovelAI.
 - **Tags**: short comma-separated keywords, without the Danbooru convention.
 - **Natural language**: plain sentences. Best for models that read prose, such as DALL-E and Z-Image Turbo models.
+- **Off**: keeps assembled prompt text in its original order, including repeated tags. Choose this when your image model needs exact tag sequences.
 
-## The Test bench
+### Prompt grammar: Off
 
-The **Test bench**, inside the Style Profiles editor, previews exactly what Marinara would send, with no real image made.
+Choose **Off** to disable grammar processing and prompt cleanup for any style profile. Marinara does not split or rewrite the supplied text, remove duplicates, reconcile gender tags, or move phrases such as `no watermark` into the negative prompt. Spaces, line breaks and punctuation inside each source stay as supplied.
+
+For example, this sequence keeps every participant marker next to its description:
+
+```text
+2boys, 3girls, 1boy, black hair, 1boy, brown hair, 1girl, long hair, 1girl, short hair, 1girl, red hair
+```
+
+Marinara still assembles configured sources, such as connection prefixes, profile tags, generated text and your appearance overrides. It adds a comma and space between sources. **Off** also disables removal of copied style guidance from image prompt writers. It does not control what the prompt-writing model generates.
+
+With **Off**, Illustrator keeps your configured **Illustration** tags even when its prompt template mentions panels or comic layouts. It also leaves the assembled negative prompt unchanged instead of removing repeated negatives or adding default text bans.
+
+You can select **Off** grammar on a profile that adds style tags. The built-in **Off** profile also leaves its style fields empty. Your saved profiles keep their existing grammar until you change it.
+
+## Preview prompt
+
+The **Preview prompt** tab of the Style Profiles editor previews exactly what Marinara would send, with no real image made.
 
 1. Pick an **Image kind** (for example, portrait or background).
 2. Type a rough prompt into **Sample input**.
 3. Read the **Final positive prompt** and **Final negative prompt** boxes.
 
-The Test bench also shows a short note about cleanup. When it changes nothing, it says "No cleanup needed for this sample." When it edits your prompt, it says how many duplicate or misplaced fragments it cleaned.
+The tab also shows a short note about cleanup. When it changes nothing, it says "No cleanup needed for this sample." When it edits your prompt, it says how many duplicate or misplaced fragments it cleaned.
 
 ## How Marinara cleans the prompt
 
-Before any image request leaves Marinara, it compiles your prompt with the active profile. The compiler:
+Before any image request leaves Marinara, it compiles your prompt with the active profile. With **Off** grammar, it assembles sources without cleanup. With the other grammar modes, the compiler:
 
 - removes near-duplicate tags, such as a repeated quality tag;
 - moves simple negative phrases like "avoid text" or "no watermark" into the negative prompt;
@@ -95,7 +112,7 @@ Say you pick the **Danbooru / Illustrious** profile, set **Image kind** to portr
 masterpiece, masterpiece, red-haired knight, no watermark
 ```
 
-The Test bench then shows this **Final positive prompt**:
+The tab then shows this **Final positive prompt**:
 
 ```
 detailed eyes, solo, upper body, portrait, looking at viewer, anime screencap, masterpiece, best quality, absurdres
@@ -118,6 +135,14 @@ Marinara can pick a style profile from three places. The most specific choice wi
 3. The global **Default style** in **Settings**.
 
 The **Local image defaults** section appears only for AUTOMATIC1111 / SD Web UI, ComfyUI and NovelAI. For every other service the choice falls through to the global **Default style**. To set a per-model profile, open the image model, expand **Local image defaults** and pick a profile in the style profile list. Leave it on **Use global default** to follow the global choice. When Marinara can guess a good profile from the model's name, it shows a "Use ..." button that applies it in one click.
+
+## Images Professor Mari makes
+
+Professor Mari writes her image prompts herself, so her `mari images` command sends them to your image model exactly as she wrote them. No style profile, per-image tags or connection prompt prefix is added. Ask her to use your style and she adds `--style`, which applies the profile chosen above (the image model's own, then the global **Default style**), or `--style <name>` for a particular profile. She can list your profiles and read one in full before she picks.
+
+Every image she makes records her original prompt, the profile used (if any) and the exact prompt sent, so she can show you what a style changed.
+
+On a NovelAI V4 or newer model she gives each character in the picture their own prompt, following the same rules as the Illustrator, so their looks don't mix. The size she asks for is kept even when the model's **Choose resolution from character count** setting is on; that setting only picks a size when she leaves it to the model.
 
 ## Related guides
 

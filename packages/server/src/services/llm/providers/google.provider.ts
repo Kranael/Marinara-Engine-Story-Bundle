@@ -1,7 +1,4 @@
-// ──────────────────────────────────────────────
-// LLM Provider — Google Gemini
-// ──────────────────────────────────────────────
-import { createHash, createSign } from "crypto";
+import { createHash, createSign } from "node:crypto";
 import {
   ASSISTANT_CONTINUATION_PROMPT,
   BaseLLMProvider,
@@ -15,18 +12,23 @@ import {
   type LLMToolCall,
   type LLMToolDefinition,
   type LLMUsage,
+  readSseData,
 } from "../base-provider.js";
 import {
   capabilityModelId,
-  isGeminiArgonModel,
+  isGeminiArgonOrCarbonModel,
   isGeminiStrictRequestModel,
+  isGeminiSamplingIgnoredModel,
   isGeminiThinkingLevelModel,
+  supportsGeminiThinking,
+  resolveProviderReasoningEffort,
   shouldSuppressUnknownModelParameters,
   type GenerationParameterSendKey,
 } from "@marinara-engine/shared";
 import { getEmbeddingRequestTimeoutMs, isDebugAgentsEnabled } from "../../../config/runtime-config.js";
 import { debugJson, logDebugOverride } from "../../../lib/logger.js";
 import { decodePossiblyCompressedBody } from "../../../utils/security.js";
+import { isRecord, parseJsonRecord } from "../../../utils/large-json.js";
 
 /** A single Gemini response part (text, thought summary, or signature-only). */
 interface GeminiFunctionCall {
@@ -147,9 +149,10 @@ function supportsGoogleThinkingStreaming(baseUrl: string, model: string): boolea
   try {
     const host = new URL(baseUrl).hostname;
     if (host === "generativelanguage.googleapis.com") return true;
-    // Argon stops a non-streamed reply at 32,768 tokens, half its streamed limit, so it streams on Vertex too.
+    // Argon and Carbon stop a non-streamed reply at 32,768 tokens, half their streamed limit, so they stream on Vertex
+    // too.
     // ponytail: other models still buffer thinking on Vertex; drop the model check once Vertex is verified for them.
-    return isGeminiArgonModel(model) && host.endsWith(".googleapis.com");
+    return isGeminiArgonOrCarbonModel(model) && host.endsWith(".googleapis.com");
   } catch {
     return false;
   }
@@ -309,29 +312,27 @@ export function resolveGeminiThinkingConfig(
   options: Pick<ChatOptions, "enableThinking" | "reasoningEffort">,
   maxOutputTokens: number,
 ): Record<string, unknown> | undefined {
-  if (options.reasoningEffort === "none") {
+  if (!supportsGeminiThinking(model)) return undefined;
+  const effort = resolveProviderReasoningEffort({
+    provider: "google",
+    model,
+    reasoningEffort: options.reasoningEffort,
+  });
+  if (!effort && options.reasoningEffort === "none") {
     return supportsGeminiThinkingDisable(model) ? { thinkingBudget: 0, includeThoughts: false } : undefined;
   }
-  if (!options.enableThinking && !options.reasoningEffort) return undefined;
+  if (!options.enableThinking && !effort) return undefined;
 
   if (isGeminiThinkingLevelModel(model)) {
-    const levelMap = { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" } as const;
-    return {
-      thinkingLevel: options.reasoningEffort ? levelMap[options.reasoningEffort] : "high",
-      includeThoughts: true,
-    };
+    // The shared resolver already maps the saved effort to a level this model accepts.
+    return { thinkingLevel: effort ?? "high", includeThoughts: true };
   }
 
-  const budgetMap = { low: 1024, medium: 8192, high: 24576, xhigh: 24576, max: 24576 } as const;
-  const requestedBudget = options.reasoningEffort ? budgetMap[options.reasoningEffort] : 8192;
+  const requestedBudget = !effort || effort === "medium" ? 8192 : effort === "low" ? 1024 : 24576;
   return {
     thinkingBudget: capGeminiThinkingBudget(requestedBudget, maxOutputTokens),
     includeThoughts: true,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 function formatGeminiApiError(error: GeminiApiError | undefined): string | null {
@@ -434,15 +435,6 @@ function assertGeminiUsableResponse(
   if (finishError) throw finishError;
 
   if (!hasOutput) throw new Error("Gemini returned no content.");
-}
-
-function parseToolArguments(value: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
 }
 
 function sanitizeGeminiSchema(value: unknown, depth = 0): unknown {
@@ -561,7 +553,7 @@ function formatGoogleContents(
       for (const call of message.tool_calls) {
         emittedToolIds.add(call.id);
         parts.push({
-          functionCall: { id: call.id, name: call.function.name, args: parseToolArguments(call.function.arguments) },
+          functionCall: { id: call.id, name: call.function.name, args: parseJsonRecord(call.function.arguments) },
         });
       }
       contents.push({ role: "model", parts });
@@ -570,19 +562,22 @@ function formatGoogleContents(
 
     if (message.role === "tool") {
       const name = message.tool_call_id ? (toolNamesById.get(message.tool_call_id) ?? "tool_result") : "tool_result";
-      contents.push({
-        role: "user",
-        parts: [
-          {
-            functionResponse: {
-              // Match ids actually replayed to Gemini, not Engine's synthetic ids for id-less calls.
-              ...(message.tool_call_id && emittedToolIds.has(message.tool_call_id) ? { id: message.tool_call_id } : {}),
-              name,
-              response: parseToolResultContent(message.content || ""),
-            },
-          },
-        ],
-      });
+      const part = {
+        functionResponse: {
+          // Match ids actually replayed to Gemini, not Engine's synthetic ids for id-less calls.
+          ...(message.tool_call_id && emittedToolIds.has(message.tool_call_id) ? { id: message.tool_call_id } : {}),
+          name,
+          response: parseToolResultContent(message.content || ""),
+        },
+      };
+      // Results of parallel calls go back in one user turn, in call order, as Google's guides ask.
+      // https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-neon
+      const previous = contents.at(-1);
+      if (previous?.role === "user" && previous.parts.every((existing) => "functionResponse" in existing)) {
+        previous.parts.push(part);
+      } else {
+        contents.push({ role: "user", parts: [part] });
+      }
       continue;
     }
 
@@ -598,13 +593,13 @@ function formatGoogleContents(
 }
 
 /**
- * Argon and the newer Flash models reject a prefilled final model turn: keep it as history and ask for only the rest of
- * the reply. https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
+ * Argon, Carbon and the newer Flash models reject a prefilled final model turn: keep it as history and ask for only the
+ * rest of the reply. https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
  */
-function withGeminiContinuation(model: string, contents: Array<{ role: string; parts: object[] }>) {
+function withGeminiContinuation(model: string, contents: Array<{ role: string; parts: object[] }>, provider?: string) {
   const last = contents.at(-1);
   if (
-    !isGeminiStrictRequestModel(model) ||
+    !isGeminiStrictRequestModel(model, provider) ||
     last?.role !== "model" ||
     last.parts.some((part) => "functionCall" in part)
   ) {
@@ -636,7 +631,8 @@ function geminiUsage(usage?: GeminiUsageMetadata): LLMUsage | undefined {
 
 function normalizeGeminiFinishReason(reason: string | null | undefined): string {
   const normalized = typeof reason === "string" ? reason.trim().toUpperCase() : "";
-  // Argon ends a reply cut at its per-request output limit with CONTINUATION (a long-decode token Marinara does not use).
+  // Argon and Carbon end a reply cut at the per-request output limit with CONTINUATION (a long-decode token Marinara does
+  // not use).
   if (normalized === "MAX_TOKENS" || normalized === "CONTINUATION") return "length";
   if (normalized === "STOP") return "stop";
   return reason ?? "stop";
@@ -663,9 +659,9 @@ export class GoogleProvider extends BaseLLMProvider {
     );
   }
 
-  // Argon and the newer Flash models ignore temperature, top-p and top-k and reject both penalties with HTTP 400.
+  // Argon, Carbon and the newer Flash models ignore temperature, top-p and top-k and reject both penalties with HTTP 400.
   protected override shouldSendParameter(options: ChatOptions, key: GenerationParameterSendKey): boolean {
-    if (isGeminiStrictRequestModel(options.model) && GEMINI_STRICT_UNSENT.has(key)) return false;
+    if (isGeminiSamplingIgnoredModel(options.model) && GEMINI_STRICT_UNSENT.has(key)) return false;
     return super.shouldSendParameter(options, key);
   }
 
@@ -680,9 +676,7 @@ export class GoogleProvider extends BaseLLMProvider {
     const maxTokens = this.applyMaxTokensCap(contextFit.maxTokens ?? configuredMaxTokens);
     const model = options.model || "gemini-2.0-flash";
 
-    const supportsThinking =
-      !suppressModelParameters &&
-      (isGeminiThinkingLevelModel(model) || /gemini-2\.5|gemini-2\.0-flash-thinking/i.test(model));
+    const supportsThinking = !suppressModelParameters && supportsGeminiThinking(model);
     const thinkingConfig =
       this.shouldSendParameter(options, "reasoningEffort") && supportsThinking
         ? resolveGeminiThinkingConfig(model, options, maxTokens ?? 4096)
@@ -705,7 +699,7 @@ export class GoogleProvider extends BaseLLMProvider {
 
     const systemMessages = messages.filter((m) => m.role === "system" && m.content?.trim());
     const body: Record<string, unknown> = {
-      contents: withGeminiContinuation(model, formatGoogleContents(messages)),
+      contents: withGeminiContinuation(model, formatGoogleContents(messages), this.providerKind),
       generationConfig: {
         ...(!suppressModelParameters && this.shouldSendParameter(options, "temperature")
           ? { temperature: options.temperature ?? 1 }
@@ -795,21 +789,11 @@ export class GoogleProvider extends BaseLLMProvider {
       };
     }
 
-    // ── SSE streaming path (tools attached, thinking off) ──
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("No response body");
-
-    const onAbort = () => reader.cancel().catch(() => {});
-    if (options.signal) {
-      if (options.signal.aborted) {
-        await reader.cancel().catch(() => {});
-        return { content: null, toolCalls: [], finishReason: "abort", usage: undefined };
-      }
-      options.signal.addEventListener("abort", onAbort, { once: true });
+    // SSE streaming path (tools attached, thinking off)
+    if (options.signal?.aborted) {
+      await response.body?.cancel().catch(() => {});
+      return { content: null, toolCalls: [], finishReason: "abort", usage: undefined };
     }
-
-    const decoder = new TextDecoder();
-    let buffer = "";
     let streamUsage: LLMUsage | undefined;
 
     // Accumulators for reconstructing response parts
@@ -823,81 +807,61 @@ export class GoogleProvider extends BaseLLMProvider {
     // whose signature was moved onto a neighboring part.
     const toolParts: GeminiPart[] = [];
 
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-
-        const lines = buffer.split(/\r?\n/);
-        buffer = done ? "" : (lines.pop() ?? "");
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith("data:")) continue;
-          const data = trimmed.slice(5).trimStart();
-
-          let parsed: GeminiResponsePayload;
-          try {
-            parsed = JSON.parse(data) as GeminiResponsePayload;
-          } catch {
-            // Skip malformed lines
-            continue;
-          }
-
-          const apiError = formatGeminiApiError(parsed.error);
-          if (apiError) throw new Error(`Gemini API streaming error: ${apiError}`);
-
-          const blockReason = formatGeminiPromptBlock(parsed.promptFeedback);
-          if (blockReason) throw new Error(`Gemini blocked the prompt (${blockReason})`);
-
-          if (parsed.usageMetadata) streamUsage = geminiUsage(parsed.usageMetadata);
-
-          const candidate = parsed.candidates?.[0];
-          const parts: GeminiPart[] = candidate?.content?.parts ?? [];
-          if (candidate) {
-            sawCandidate = true;
-            if (candidate.finishReason) lastFinishReason = candidate.finishReason;
-          }
-          const finishError = geminiFinishReasonError(
-            candidate?.finishReason,
-            responseText.length > 0 || toolCalls.length > 0 || parts.length > 0,
-            streamUsage,
-          );
-          if (finishError) throw finishError;
-
-          for (const part of parts) {
-            // Gemini sends functionCall args as an object, not a partial-JSON delta, so a
-            // call is complete the moment its part arrives — no accumulation. The index is a
-            // running counter across frames so synthesized fallback ids cannot collide.
-            const call = geminiToolCallFromPart(part, toolParts.length);
-            if (call) {
-              toolCalls.push(call);
-              toolParts.push({
-                functionCall: part.functionCall,
-                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
-              });
-              continue;
-            }
-
-            // Capture thought signature from any non-call part
-            if (part.thoughtSignature) lastSignature = part.thoughtSignature;
-
-            if (part.thought && part.text) {
-              // Thought summary part
-              thoughtText += part.text;
-              options.onThinking?.(part.text);
-            } else if (part.text && !part.thought) {
-              // Regular text part
-              responseText += part.text;
-              if (options.onToken) await options.onToken(part.text);
-            }
-          }
-        }
-        if (done) break;
+    for await (const { data } of readSseData(response, options.signal)) {
+      let parsed: GeminiResponsePayload;
+      try {
+        parsed = JSON.parse(data) as GeminiResponsePayload;
+      } catch {
+        // Skip malformed lines
+        continue;
       }
-    } finally {
-      if (options.signal) options.signal.removeEventListener("abort", onAbort);
-      await reader.cancel().catch(() => {});
+
+      const apiError = formatGeminiApiError(parsed.error);
+      if (apiError) throw new Error(`Gemini API streaming error: ${apiError}`);
+
+      const blockReason = formatGeminiPromptBlock(parsed.promptFeedback);
+      if (blockReason) throw new Error(`Gemini blocked the prompt (${blockReason})`);
+
+      if (parsed.usageMetadata) streamUsage = geminiUsage(parsed.usageMetadata);
+
+      const candidate = parsed.candidates?.[0];
+      const parts: GeminiPart[] = candidate?.content?.parts ?? [];
+      if (candidate) {
+        sawCandidate = true;
+        if (candidate.finishReason) lastFinishReason = candidate.finishReason;
+      }
+      const finishError = geminiFinishReasonError(
+        candidate?.finishReason,
+        responseText.length > 0 || toolCalls.length > 0 || parts.length > 0,
+        streamUsage,
+      );
+      if (finishError) throw finishError;
+
+      for (const part of parts) {
+        // Gemini sends functionCall args as an object, not a partial-JSON delta, so a
+        // call is complete the moment its part arrives — no accumulation. The index is a
+        // running counter across frames so synthesized fallback ids cannot collide.
+        const call = geminiToolCallFromPart(part, toolParts.length);
+        if (call) {
+          toolCalls.push(call);
+          toolParts.push({
+            functionCall: part.functionCall,
+            ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+          });
+          continue;
+        }
+
+        // Capture thought signature from any non-call part
+        if (part.thoughtSignature) lastSignature = part.thoughtSignature;
+
+        if (part.thought && part.text) {
+          thoughtText += part.text;
+          options.onThinking?.(part.text);
+        } else if (part.text && !part.thought) {
+          responseText += part.text;
+          if (options.onToken) await options.onToken(part.text);
+        }
+      }
     }
 
     // A tools round may legitimately carry no prose at all — only the functionCall — so the
@@ -952,9 +916,7 @@ export class GoogleProvider extends BaseLLMProvider {
 
     // Only models that actually support thinking should get thinkingConfig:
     // Gemini 3 and later (thinkingLevel), 2.5-flash/pro and 2.0-flash-thinking (thinkingBudget).
-    const supportsThinking =
-      !suppressModelParameters &&
-      (isGeminiThinkingLevelModel(model) || /gemini-2\.5|gemini-2\.0-flash-thinking/i.test(model));
+    const supportsThinking = !suppressModelParameters && supportsGeminiThinking(model);
 
     const thinkingConfig =
       this.shouldSendParameter(options, "reasoningEffort") && supportsThinking
@@ -1017,7 +979,7 @@ export class GoogleProvider extends BaseLLMProvider {
     }
 
     const body: Record<string, unknown> = {
-      contents: withGeminiContinuation(model, contents),
+      contents: withGeminiContinuation(model, contents, this.providerKind),
     };
 
     const outputMaxTokens = maxTokens ?? 4096;
@@ -1083,7 +1045,7 @@ export class GoogleProvider extends BaseLLMProvider {
       throw llmHttpErrorFromResponse(`${label} error ${response.status}: ${sanitizeApiError(errorText)}`, response);
     }
 
-    // ── Non-streaming path (also used for proxy thinking turns) ──
+    // Non-streaming path (also used for proxy thinking turns)
     if (!useStreaming) {
       const json = JSON.parse(await readDecodedText()) as GeminiResponsePayload;
       const candidate = json.candidates?.[0];
@@ -1112,21 +1074,11 @@ export class GoogleProvider extends BaseLLMProvider {
       return;
     }
 
-    // ── SSE streaming path ──
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("No response body");
-
-    const onAbort = () => reader.cancel().catch(() => {});
-    if (options.signal) {
-      if (options.signal.aborted) {
-        await reader.cancel().catch(() => {});
-        return;
-      }
-      options.signal.addEventListener("abort", onAbort, { once: true });
+    // SSE streaming path
+    if (options.signal?.aborted) {
+      await response.body?.cancel().catch(() => {});
+      return;
     }
-
-    const decoder = new TextDecoder();
-    let buffer = "";
     let streamUsage: LLMUsage | undefined;
 
     // Accumulators for reconstructing response parts
@@ -1136,71 +1088,49 @@ export class GoogleProvider extends BaseLLMProvider {
     let sawCandidate = false;
     let lastFinishReason: string | undefined;
 
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-
-        const lines = buffer.split(/\r?\n/);
-        buffer = done ? "" : (lines.pop() ?? "");
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-
-          if (!trimmed.startsWith("data:")) continue;
-          const data = trimmed.slice(5).trimStart();
-
-          let parsed: GeminiResponsePayload;
-          try {
-            parsed = JSON.parse(data) as GeminiResponsePayload;
-          } catch {
-            // Skip malformed lines
-            continue;
-          }
-
-          const apiError = formatGeminiApiError(parsed.error);
-          if (apiError) throw new Error(`Gemini API streaming error: ${apiError}`);
-
-          const blockReason = formatGeminiPromptBlock(parsed.promptFeedback);
-          if (blockReason) throw new Error(`Gemini blocked the prompt (${blockReason})`);
-
-          if (parsed.usageMetadata) {
-            streamUsage = geminiUsage(parsed.usageMetadata);
-          }
-          const candidate = parsed.candidates?.[0];
-          const parts: GeminiPart[] = candidate?.content?.parts ?? [];
-          if (candidate) {
-            sawCandidate = true;
-            if (candidate.finishReason) lastFinishReason = candidate.finishReason;
-          }
-          const finishError = geminiFinishReasonError(
-            candidate?.finishReason,
-            responseText.length > 0 || parts.length > 0,
-            streamUsage,
-          );
-          if (finishError) throw finishError;
-
-          for (const part of parts) {
-            // Capture thought signature from any part
-            if (part.thoughtSignature) lastSignature = part.thoughtSignature;
-
-            if (part.thought && part.text) {
-              // Thought summary part
-              thoughtText += part.text;
-              if (options.onThinking) options.onThinking(part.text);
-            } else if (part.text && !part.thought) {
-              // Regular text part
-              responseText += part.text;
-              yield part.text;
-            }
-          }
-        }
-        if (done) break;
+    for await (const { data } of readSseData(response, options.signal)) {
+      let parsed: GeminiResponsePayload;
+      try {
+        parsed = JSON.parse(data) as GeminiResponsePayload;
+      } catch {
+        // Skip malformed lines
+        continue;
       }
-    } finally {
-      if (options.signal) options.signal.removeEventListener("abort", onAbort);
-      await reader.cancel().catch(() => {});
+
+      const apiError = formatGeminiApiError(parsed.error);
+      if (apiError) throw new Error(`Gemini API streaming error: ${apiError}`);
+
+      const blockReason = formatGeminiPromptBlock(parsed.promptFeedback);
+      if (blockReason) throw new Error(`Gemini blocked the prompt (${blockReason})`);
+
+      if (parsed.usageMetadata) {
+        streamUsage = geminiUsage(parsed.usageMetadata);
+      }
+      const candidate = parsed.candidates?.[0];
+      const parts: GeminiPart[] = candidate?.content?.parts ?? [];
+      if (candidate) {
+        sawCandidate = true;
+        if (candidate.finishReason) lastFinishReason = candidate.finishReason;
+      }
+      const finishError = geminiFinishReasonError(
+        candidate?.finishReason,
+        responseText.length > 0 || parts.length > 0,
+        streamUsage,
+      );
+      if (finishError) throw finishError;
+
+      for (const part of parts) {
+        // Capture thought signature from any part
+        if (part.thoughtSignature) lastSignature = part.thoughtSignature;
+
+        if (part.thought && part.text) {
+          thoughtText += part.text;
+          if (options.onThinking) options.onThinking(part.text);
+        } else if (part.text && !part.thought) {
+          responseText += part.text;
+          yield part.text;
+        }
+      }
     }
 
     if (!responseText) {

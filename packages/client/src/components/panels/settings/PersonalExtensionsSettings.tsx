@@ -10,7 +10,6 @@ import {
   FileArchive,
   FolderOpen,
   History,
-  Loader2,
   Power,
   PowerOff,
   RotateCcw,
@@ -31,7 +30,10 @@ import {
 } from "@marinara-engine/shared";
 import { ApiError, getPrivilegedActionErrorMessage } from "../../../lib/api-client";
 import { showConfirmDialog } from "../../../lib/app-dialogs";
+import { pickFiles } from "../../../lib/pick-files";
 import { cn } from "../../../lib/utils";
+import { useBackDismiss } from "../../../hooks/use-back-dismiss";
+import { selectSettingsShown, useUIStore } from "../../../stores/ui.store";
 import {
   useApprovePersonalExtension,
   useCreatePersonalExtension,
@@ -58,6 +60,7 @@ import {
 } from "../../../lib/personal-extension-import";
 import { downloadZipFile } from "../../../lib/download-zip";
 import { formatBytes } from "../../../lib/format";
+import { HelpTooltip } from "../../ui/HelpTooltip";
 import {
   getPersonalExtensionTraffic,
   subscribePersonalExtensionTraffic,
@@ -67,13 +70,16 @@ import {
   createPersonalExtensionPackageFiles,
 } from "../../../lib/personal-extension-transfer";
 import {
-  SETTINGS_BUTTON_CLASS,
-  SETTINGS_COMPACT_PRIMARY_BUTTON_CLASS,
-  SETTINGS_ICON_BUTTON_CLASS,
-  SETTINGS_PRIMARY_FULL_BUTTON_CLASS,
-  SettingsIntro,
   SettingsSection,
+  SettingsTopic,
+  useSettingsTopicHidden,
+  SettingsButton,
+  SettingsPrimaryButton,
 } from "./SettingControls";
+import { Spinner } from "../../ui/Spinner";
+import { Checkbox } from "../../ui/Checkbox";
+import { Select } from "../../ui/Select";
+import { IconButton } from "../../ui/Button";
 
 type EditorDraft = PersonalExtensionImportDraft;
 
@@ -110,36 +116,6 @@ function extensionDraft(extension: PersonalExtensionListItem): EditorDraft {
     js: extension.js,
     serverJs: extension.serverJs,
   };
-}
-
-function triggerFilePicker(options: {
-  accept?: string;
-  multiple?: boolean;
-  webkitdirectory?: boolean;
-  onSelect: (files: FileList) => void;
-}) {
-  document.querySelectorAll(".marinara-personal-extension-picker").forEach((element) => element.remove());
-  const input = document.createElement("input");
-  input.type = "file";
-  input.className = "marinara-personal-extension-picker";
-  input.style.position = "fixed";
-  input.style.inset = "0 auto auto 0";
-  input.style.opacity = "0";
-  input.style.pointerEvents = "none";
-  if (options.accept) input.accept = options.accept;
-  if (options.multiple) input.multiple = true;
-  if (options.webkitdirectory) input.setAttribute("webkitdirectory", "");
-  input.addEventListener(
-    "change",
-    () => {
-      const files = input.files;
-      if (files?.length) options.onSelect(files);
-      input.remove();
-    },
-    { once: true },
-  );
-  document.body.appendChild(input);
-  input.click();
 }
 
 function validateDraft(draft: EditorDraft) {
@@ -187,7 +163,7 @@ function normalizeImportedName(fileName: string) {
 
 type ExtensionSettingsMode = "personal" | "external";
 
-export function ExtensionRevisionHistorySettings() {
+export function ExtensionRevisionHistorySettings({ anchorId }: { anchorId?: string } = {}) {
   const { t } = useTranslation();
   const limitId = useId();
   const { data, error, refetch } = usePersonalExtensionRevisionRetention();
@@ -222,23 +198,31 @@ export function ExtensionRevisionHistorySettings() {
     }
   };
   return (
-    <SettingsSection title={t("settings.extensions.revisionHistory.title")} icon={<History size="0.875rem" />}>
-      <p className="text-xs text-[var(--muted-foreground)]">{t("settings.extensions.revisionHistory.description")}</p>
-      <div className="flex items-center justify-between gap-3 text-xs">
-        <label htmlFor={limitId}>{t("settings.extensions.revisionHistory.limit")}</label>
-        <select
+    <SettingsSection
+      anchorId={anchorId}
+      title={t("settings.extensions.revisionHistory.title")}
+      icon={<History size="0.875rem" />}
+    >
+      <div
+        id="settings-control-extension-revision-limit"
+        className="flex scroll-mt-3 items-center justify-between gap-3 text-xs"
+      >
+        <div className="flex items-center gap-1">
+          <label htmlFor={limitId}>{t("settings.extensions.revisionHistory.limit")}</label>
+          <HelpTooltip text={t("settings.extensions.revisionHistory.description")} />
+        </div>
+        <Select
           id={limitId}
-          value={data?.limit ?? PERSONAL_EXTENSION_DEFAULT_REVISIONS}
+          value={String(data?.limit ?? PERSONAL_EXTENSION_DEFAULT_REVISIONS)}
+          options={Array.from({ length: PERSONAL_EXTENSION_MAX_REVISIONS + 1 }, (_, limit) => ({
+            value: String(limit),
+            label: String(limit),
+          }))}
           disabled={!data || update.isPending}
-          onChange={(event) => void changeLimit(Number(event.target.value))}
+          onChange={(value) => void changeLimit(Number(value))}
+          label={t("settings.extensions.revisionHistory.limit")}
           className="rounded-lg bg-[var(--secondary)] px-3 py-2 ring-1 ring-[var(--border)] disabled:opacity-50"
-        >
-          {Array.from({ length: PERSONAL_EXTENSION_MAX_REVISIONS + 1 }, (_, limit) => (
-            <option key={limit} value={limit}>
-              {limit}
-            </option>
-          ))}
-        </select>
+        />
       </div>
       {error && (
         <p role="alert" className="text-xs text-[var(--destructive)]">
@@ -252,15 +236,53 @@ export function ExtensionRevisionHistorySettings() {
   );
 }
 
-export function PersonalExtensionsSettings({ showIntro = true }: { showIntro?: boolean }) {
-  return <ExtensionSettings showIntro={showIntro} mode="personal" />;
+export function PersonalExtensionsSettings({ showExternal }: { showExternal: boolean }) {
+  const [editors, setEditors] = useState<Array<{ mode: ExtensionSettingsMode; id: string }>>([]);
+  const [previousShowExternal, setPreviousShowExternal] = useState(showExternal);
+  if (showExternal !== previousShowExternal) {
+    setPreviousShowExternal(showExternal);
+    if (!showExternal) setEditors(editors.filter((editor) => editor.mode !== "external"));
+  }
+  const setEditor = useCallback((mode: ExtensionSettingsMode, id: string | null) => {
+    setEditors((current) => {
+      const others = current.filter((editor) => editor.mode !== mode);
+      return id ? [...others, { mode, id }] : others;
+    });
+  }, []);
+  const panelShowing = useUIStore(selectSettingsShown);
+  const topicHidden = useSettingsTopicHidden("settings-section-personal-extensions");
+  // One Back handler preserves which editor opened last even when the topic is hidden and shown again.
+  const lastEditor = editors.at(-1);
+  useBackDismiss(panelShowing && !topicHidden && !!lastEditor, () => {
+    if (lastEditor) setEditor(lastEditor.mode, null);
+  });
+  return (
+    <>
+      <ExtensionSettings
+        mode="personal"
+        editorId={editors.find((editor) => editor.mode === "personal")?.id ?? null}
+        setEditor={setEditor}
+      />
+      {showExternal && (
+        <ExtensionSettings
+          mode="external"
+          editorId={editors.find((editor) => editor.mode === "external")?.id ?? null}
+          setEditor={setEditor}
+        />
+      )}
+    </>
+  );
 }
 
-export function ExternalExtensionsSettings({ showIntro = false }: { showIntro?: boolean }) {
-  return <ExtensionSettings showIntro={showIntro} mode="external" />;
-}
-
-function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: ExtensionSettingsMode }) {
+function ExtensionSettings({
+  mode,
+  editorId,
+  setEditor,
+}: {
+  mode: ExtensionSettingsMode;
+  editorId: string | null;
+  setEditor: (mode: ExtensionSettingsMode, id: string | null) => void;
+}) {
   const { t: localizeUi } = useUiTranslation();
   const { t } = useTranslation();
   const { data: allExtensions = [], isLoading, error } = usePersonalExtensions();
@@ -272,12 +294,12 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
     [allExtensions, mode],
   );
   const isExternal = mode === "external";
+  const sectionId = isExternal ? "external-extensions" : "personal-extensions";
   const createExtension = useCreatePersonalExtension();
   const updateExtension = useUpdatePersonalExtension();
   const approveExtension = useApprovePersonalExtension();
   const rollbackExtension = useRollbackPersonalExtension();
   const deleteExtension = useDeletePersonalExtension();
-  const [editorId, setEditorId] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditorDraft>(EMPTY_DRAFT);
   const [importing, setImporting] = useState(false);
   const [, refreshTraffic] = useState(0);
@@ -304,15 +326,15 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
     deleteExtension.isPending ||
     importing;
 
-  const openExisting = useCallback((extension: PersonalExtensionListItem) => {
-    setDraft(extensionDraft(extension));
-    setEditorId(extension.id);
-  }, []);
+  const openExisting = useCallback(
+    (extension: PersonalExtensionListItem) => {
+      setDraft(extensionDraft(extension));
+      setEditor(mode, extension.id);
+    },
+    [mode, setEditor],
+  );
 
-  const closeEditor = useCallback(() => {
-    setEditorId(null);
-    setDraft({ ...EMPTY_DRAFT });
-  }, []);
+  const closeEditor = useCallback(() => setEditor(mode, null), [mode, setEditor]);
 
   const saveDraft = useCallback(async () => {
     if (!editingExtension) {
@@ -602,14 +624,17 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
     const fullPageAccess = draft.capabilities.includes(PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY);
     const currentTraffic = current ? getPersonalExtensionTraffic(current.id) : null;
     return (
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-2">
-          <button type="button" onClick={closeEditor} className={cn(SETTINGS_BUTTON_CLASS, "self-start")}>
+      <SettingsTopic sectionId={sectionId} className="flex flex-col gap-3">
+        {/* Pinned while the editor scrolls: -top-3 cancels the scroller's p-3 so it sits flush, and the row must stay a direct child of this root. */}
+        <div className="sticky -top-3 z-10 -mb-2 -mt-1.5 bg-[var(--background)] pb-1 pt-1.5">
+          <SettingsButton onClick={closeEditor} className="self-start">
             <ChevronLeft size="0.75rem" />
             {isExternal
               ? t("settings.externalExtensions.title")
               : localizeUi("settings.sections.personalExtensions.title")}
-          </button>
+          </SettingsButton>
+        </div>
+        <div className="flex flex-col gap-2">
           <div
             className={cn(
               "grid w-full items-center gap-1.5",
@@ -618,8 +643,7 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
           >
             {current && (
               <>
-                <button
-                  type="button"
+                <SettingsButton
                   onClick={() => void (current.enabled ? disableExtension(current) : runExtension(current))}
                   disabled={busy}
                   aria-label={
@@ -632,7 +656,7 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                       ? localizeUi("ui.panels.extensionsettings.disable")
                       : localizeUi("ui.panels.extensionsettings.enableAction")
                   }
-                  className={current.enabled ? SETTINGS_BUTTON_CLASS : SETTINGS_COMPACT_PRIMARY_BUTTON_CLASS}
+                  variant={current.enabled ? undefined : "primary"}
                 >
                   {current.enabled ? (
                     <Power size="0.75rem" className="shrink-0" />
@@ -644,9 +668,8 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                       ? localizeUi("ui.panels.extensionsettings.disable")
                       : localizeUi("ui.panels.extensionsettings.enableAction")}
                   </span>
-                </button>
-                <button
-                  type="button"
+                </SettingsButton>
+                <SettingsButton
                   onClick={() =>
                     downloadZipFile(
                       createPersonalExtensionPackageFiles(current),
@@ -655,25 +678,23 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                   }
                   aria-label={localizeUi("ui.panels.extensionsettings.exportLocalPackage")}
                   title={localizeUi("ui.panels.extensionsettings.exportLocalPackage")}
-                  className={SETTINGS_BUTTON_CLASS}
                 >
                   <Upload size="0.75rem" className="shrink-0" />
                   <span className="truncate">{localizeUi("ui.panels.extensionsettings.exportAction")}</span>
-                </button>
+                </SettingsButton>
               </>
             )}
             {isExternal && (
-              <button
-                type="button"
+              <SettingsButton
                 onClick={() => void saveDraft()}
                 disabled={busy}
                 aria-label={localizeUi("ui.panels.extensionsettings.saveDraft")}
                 title={localizeUi("ui.panels.extensionsettings.saveDraft")}
-                className={SETTINGS_COMPACT_PRIMARY_BUTTON_CLASS}
+                variant="primary"
               >
-                {busy ? <Loader2 size="0.75rem" className="animate-spin" /> : <Save size="0.75rem" />}
+                {busy ? <Spinner size="sm" /> : <Save size="0.75rem" />}
                 <span className="truncate">{localizeUi("ui.panels.extensionsettings.saveAction")}</span>
-              </button>
+              </SettingsButton>
             )}
           </div>
         </div>
@@ -748,24 +769,26 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
               className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 text-xs text-[var(--foreground)] outline-none focus:border-[var(--primary)]/60"
             />
           </label>
-          <label className="flex flex-col gap-1 text-[0.625rem] font-medium text-[var(--muted-foreground)]">
+          <div className="flex flex-col gap-1 text-[0.625rem] font-medium text-[var(--muted-foreground)]">
             {localizeUi("ui.panels.extensionsettings.runtime")}
-            <select
+            <Select
               value={draft.runtime}
+              options={[
+                { value: "client", label: localizeUi("settings.notifications.browser") },
+                { value: "server", label: localizeUi("ui.panels.extensionsettings.server") },
+              ]}
               disabled={!isExternal}
-              onChange={(event) =>
+              onChange={(runtime) =>
                 setDraft((value) => ({
                   ...value,
-                  runtime: event.target.value === "server" ? "server" : "client",
-                  ...(event.target.value === "server" ? { capabilities: [] } : {}),
+                  runtime: runtime === "server" ? "server" : "client",
+                  ...(runtime === "server" ? { capabilities: [] } : {}),
                 }))
               }
+              label={localizeUi("ui.panels.extensionsettings.runtime")}
               className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 text-xs text-[var(--foreground)] outline-none focus:border-[var(--primary)]/60"
-            >
-              <option value="client">{localizeUi("settings.notifications.browser")}</option>
-              <option value="server">{localizeUi("ui.panels.extensionsettings.server")}</option>
-            </select>
-          </label>
+            />
+          </div>
         </div>
 
         <label className="flex flex-col gap-1 text-[0.625rem] font-medium text-[var(--muted-foreground)]">
@@ -821,8 +844,7 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                     isFullPageCapability ? "border-[var(--destructive)]/40" : "border-[var(--border)]",
                   )}
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={checked}
                     disabled={!isExternal}
                     onChange={(event) =>
@@ -921,48 +943,38 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                       ? localizeUi("ui.panels.extensionsettings.vValue1", { value1: revision.version })
                       : ""}
                   </span>
-                  <button
-                    type="button"
+                  <SettingsButton
                     onClick={() => void restoreRevision(current, revision.contentHash)}
                     disabled={busy}
-                    className={cn(SETTINGS_BUTTON_CLASS, "ml-auto")}
+                    className="ml-auto"
                   >
                     <RotateCcw size="0.75rem" />
                     {localizeUi("ui.panels.extensionsettings.restoreDraft")}
-                  </button>
+                  </SettingsButton>
                 </div>
               ))}
             </div>
           </details>
         )}
-      </div>
+      </SettingsTopic>
     );
   }
 
   return (
     <div className="flex flex-col gap-3">
-      {showIntro && (
-        <SettingsIntro>
-          {isExternal ? t("settings.externalExtensions.intro") : t("settings.personalExtensions.empty.description")}
-        </SettingsIntro>
-      )}
       <SettingsSection
         title={
           isExternal ? t("settings.externalExtensions.title") : localizeUi("settings.sections.personalExtensions.title")
         }
-        description={
-          isExternal ? t("settings.externalExtensions.description") : t("settings.personalExtensions.empty.description")
-        }
         icon={isExternal ? <ShieldAlert size="0.875rem" /> : <Code2 size="0.875rem" />}
-        anchorId={isExternal ? "settings-section-external-extensions" : "settings-section-personal-extensions"}
+        anchorId={`settings-section-${sectionId}`}
       >
         <div className="flex flex-col gap-3">
           {isExternal && (
             <div className="grid gap-2">
-              <button
-                type="button"
+              <SettingsPrimaryButton
                 onClick={() =>
-                  triggerFilePicker({
+                  pickFiles({
                     accept:
                       ".zip,.json,.css,.js,.mjs,.cjs,.server.js,.server.mjs,.server.cjs,application/zip,application/json",
                     onSelect: (files) => {
@@ -972,26 +984,25 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                   })
                 }
                 disabled={busy}
-                className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
+                className="w-full"
               >
-                {importing ? <Loader2 size="0.8125rem" className="animate-spin" /> : <FileArchive size="0.8125rem" />}
+                {importing ? <Spinner size="sm" /> : <FileArchive size="0.8125rem" />}
                 {t("settings.externalExtensions.import.file")}
-              </button>
-              <button
-                type="button"
+              </SettingsPrimaryButton>
+              <SettingsPrimaryButton
                 onClick={() =>
-                  triggerFilePicker({
+                  pickFiles({
                     multiple: true,
                     webkitdirectory: true,
                     onSelect: (files) => void importFolder(files),
                   })
                 }
                 disabled={busy}
-                className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
+                className="w-full"
               >
                 <FolderOpen size="0.8125rem" />
                 {t("settings.externalExtensions.import.folder")}
-              </button>
+              </SettingsPrimaryButton>
             </div>
           )}
 
@@ -1025,11 +1036,11 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                   ? t("settings.externalExtensions.empty.title")
                   : localizeUi("ui.panels.extensionsettings.noPersonalExtensionsYet")}
               </div>
-              <p className="max-w-md text-[0.6875rem] leading-relaxed text-[var(--muted-foreground)]">
-                {isExternal
-                  ? t("settings.externalExtensions.empty.description")
-                  : t("settings.personalExtensions.empty.description")}
-              </p>
+              {!isExternal && (
+                <p className="max-w-md text-[0.6875rem] leading-relaxed text-[var(--muted-foreground)]">
+                  {t("settings.personalExtensions.empty.description")}
+                </p>
+              )}
             </div>
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -1068,35 +1079,28 @@ function ExtensionSettings({ showIntro, mode }: { showIntro: boolean; mode: Exte
                       role="group"
                       aria-label={extension.name}
                     >
-                      <button
-                        type="button"
+                      <IconButton
                         onClick={() => void (extension.enabled ? disableExtension(extension) : runExtension(extension))}
                         disabled={busy}
                         aria-pressed={extension.enabled}
-                        aria-label={
+                        label={
                           extension.enabled
                             ? localizeUi("ui.panels.extensionsettings.disable")
                             : localizeUi("ui.panels.extensionsettings.reviewAndRun_c0b4a0e")
                         }
-                        className={SETTINGS_ICON_BUTTON_CLASS}
-                        title={
-                          extension.enabled
-                            ? localizeUi("ui.panels.extensionsettings.disable")
-                            : localizeUi("ui.panels.extensionsettings.reviewAndRun_c0b4a0e")
-                        }
+                        size="icon"
                       >
                         {extension.enabled ? <Power size="0.75rem" /> : <PowerOff size="0.75rem" />}
-                      </button>
-                      <button
-                        type="button"
+                      </IconButton>
+                      <IconButton
                         onClick={() => void removeExtension(extension)}
                         disabled={busy}
-                        aria-label={localizeUi("lorebook.editor.batch.delete")}
-                        className={cn(SETTINGS_ICON_BUTTON_CLASS, "mari-chrome-control--danger")}
-                        title={localizeUi("lorebook.editor.batch.delete")}
+                        label={localizeUi("lorebook.editor.batch.delete")}
+                        variant="danger"
+                        size="icon"
                       >
                         <Trash2 size="0.75rem" />
-                      </button>
+                      </IconButton>
                     </div>
                     <button
                       type="button"

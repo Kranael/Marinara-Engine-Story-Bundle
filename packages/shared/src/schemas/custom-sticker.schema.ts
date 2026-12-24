@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Custom Sticker Zod Schemas
-// ──────────────────────────────────────────────
 import { z } from "zod";
 
 /** Custom sticker names are slugs used in `sticker:name:` tokens — lowercase letters, digits, underscores. */
@@ -17,6 +14,7 @@ export const createCustomStickerSchema = z.object({
   filePath: z.string().min(1),
   width: z.number().int().positive().nullable().default(null),
   height: z.number().int().positive().nullable().default(null),
+  description: z.string().nullable().optional(),
 });
 
 export const updateCustomStickerSchema = z.object({

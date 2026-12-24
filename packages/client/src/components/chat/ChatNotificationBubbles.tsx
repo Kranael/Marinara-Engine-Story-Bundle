@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Floating avatar notification bubbles
-// ──────────────────────────────────────────────
 // When a character messages in another conversation, their avatar appears
 // as a floating circle on the right edge of the main content area.
 // Click → navigate to that conversation. X → dismiss.
@@ -8,16 +6,20 @@
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { Loader2, Phone, PhoneIncoming, PhoneOff, X, MessageCircle } from "lucide-react";
+import { toastError } from "../../lib/error-text";
+import { chatKeys } from "../../hooks/use-chats";
+import { Phone, PhoneIncoming, PhoneOff, X, MessageCircle } from "lucide-react";
 import { useChatStore } from "../../stores/chat.store";
 import { useGameModeStore } from "../../stores/game-mode.store";
 import { useUIStore } from "../../stores/ui.store";
 import { api } from "../../lib/api-client";
 import type { AvatarCrop } from "@marinara-engine/shared";
-import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
+import { Avatar } from "../ui/Avatar";
+import { conversationCallKeys } from "../../lib/query-keys";
 
 type ChatNotification = {
   chatId: string;
@@ -42,13 +44,13 @@ export function ChatNotificationBubbles() {
   const setShouldOpenWizardInShortcutMode = useChatStore((s) => s.setShouldOpenWizardInShortcutMode);
   const setPendingNewChatMode = useChatStore((s) => s.setPendingNewChatMode);
   const setSetupActive = useGameModeStore((s) => s.setSetupActive);
-  const closeAllDetails = useUIStore((s) => s.closeAllDetails);
+  const revealChat = useUIStore((s) => s.revealChat);
   const [mobileExpanded, setMobileExpanded] = useState(false);
   const [pendingCallAction, setPendingCallAction] = useState<string | null>(null);
 
-  /** Navigate to a chat — close any editor/detail view first so ChatArea is visible. */
+  /** Navigate to a chat — close any editor/detail view first so ChatArea is visible (a floating editor stays). */
   const navigateToChat = (chatId: string) => {
-    closeAllDetails();
+    revealChat();
     setPendingNewChatMode(null);
     setShouldOpenSettings(false);
     setShouldOpenWizard(false);
@@ -58,9 +60,9 @@ export function ChatNotificationBubbles() {
   };
 
   const refreshCallState = (chatId: string) => {
-    queryClient.invalidateQueries({ queryKey: ["conversation-calls", "status", chatId] });
-    queryClient.invalidateQueries({ queryKey: ["chats", "messages", chatId] });
-    queryClient.invalidateQueries({ queryKey: ["chats", "list"] });
+    queryClient.invalidateQueries({ queryKey: conversationCallKeys.status(chatId) });
+    queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
+    queryClient.invalidateQueries({ queryKey: chatKeys.list() });
   };
 
   const acceptCall = async (notif: ChatNotification) => {
@@ -73,9 +75,7 @@ export function ChatNotificationBubbles() {
       navigateToChat(notif.chatId);
       setMobileExpanded(false);
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : localizeUi("ui.chat.chatnotificationbubbles.couldNotAnswerTheCall"),
-      );
+      toastError(error, localizeUi("ui.chat.chatnotificationbubbles.couldNotAnswerTheCall"));
     } finally {
       setPendingCallAction(null);
     }
@@ -90,9 +90,7 @@ export function ChatNotificationBubbles() {
       refreshCallState(notif.chatId);
       setMobileExpanded(false);
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : localizeUi("ui.chat.chatnotificationbubbles.couldNotDeclineTheCall"),
-      );
+      toastError(error, localizeUi("ui.chat.chatnotificationbubbles.couldNotDeclineTheCall"));
     } finally {
       setPendingCallAction(null);
     }
@@ -106,7 +104,7 @@ export function ChatNotificationBubbles() {
 
   return (
     <div className="pointer-events-none absolute right-3 top-1/2 z-30 flex -translate-y-1/2 flex-col items-end gap-3">
-      {/* ── Desktop: always show all bubbles ── */}
+      {/* Desktop: always show all bubbles */}
       <div className="hidden md:flex md:flex-col md:gap-3">
         <AnimatePresence mode="popLayout">
           {notifications.map((notif) => (
@@ -123,7 +121,7 @@ export function ChatNotificationBubbles() {
         </AnimatePresence>
       </div>
 
-      {/* ── Mobile: collapsed or expanded ── */}
+      {/* Mobile: collapsed or expanded */}
       <div className="flex flex-col items-end gap-2 md:hidden">
         <AnimatePresence mode="popLayout">
           {notifications.length === 1 || mobileExpanded ? (
@@ -161,30 +159,20 @@ export function ChatNotificationBubbles() {
             >
               {/* Stacked circles (max 3 visible) */}
               {notifications.slice(0, 3).map((notif, i) => (
-                <div
+                <Avatar
                   key={notif.chatId}
-                  className={cn(
-                    "absolute flex h-10 w-10 items-center justify-center overflow-hidden rounded-full",
-                    "bg-[var(--accent)]/20 ring-2 ring-[var(--background)]",
-                  )}
+                  src={notif.avatarUrl}
+                  crop={notif.avatarCrop}
+                  size="2xl"
+                  loading="lazy"
+                  className="absolute bg-[var(--accent)]/20 ring-2 ring-[var(--background)]"
+                  fallback={<MessageCircle className="h-4 w-4 text-[var(--accent)]" />}
                   style={{
                     top: i * 5,
                     right: i * 5,
                     zIndex: 3 - i,
                   }}
-                >
-                  {notif.avatarUrl ? (
-                    <img
-                      src={notif.avatarUrl}
-                      alt=""
-                      className="h-full w-full object-cover"
-                      loading="lazy"
-                      style={getAvatarCropStyle(notif.avatarCrop)}
-                    />
-                  ) : (
-                    <MessageCircle className="h-4 w-4 text-[var(--accent)]" />
-                  )}
-                </div>
+                />
               ))}
               {/* Combined badge */}
               <span
@@ -203,7 +191,7 @@ export function ChatNotificationBubbles() {
   );
 }
 
-// ── Single notification bubble ──
+// Single notification bubble
 
 function NotificationBubble({
   notif,
@@ -237,6 +225,11 @@ function NotificationBubble({
     >
       {/* Dismiss button */}
       <button
+        aria-label={
+          isCall
+            ? localizeUi("ui.chat.notificationbubble.declineCall")
+            : localizeUi("ui.chat.notificationbubble.dismiss")
+        }
         onClick={(e) => {
           e.stopPropagation();
           if (isCall) onDeclineCall();
@@ -268,17 +261,18 @@ function NotificationBubble({
             : localizeUi("ui.chat.notificationbubble.value1SentAMessage", { value1: notif.characterName })
         }
       >
-        {notif.avatarUrl ? (
-          <img
-            src={notif.avatarUrl}
-            alt={notif.characterName}
-            className="h-full w-full object-cover"
-            loading="lazy"
-            style={getAvatarCropStyle(notif.avatarCrop)}
-          />
-        ) : (
-          <MessageCircle className={cn("h-5 w-5", isCall ? "text-emerald-400" : "text-[var(--accent)]")} />
-        )}
+        <Avatar
+          src={notif.avatarUrl}
+          alt={notif.characterName}
+          crop={notif.avatarCrop}
+          size="3xl"
+          loading="lazy"
+          fallback={
+            <MessageCircle
+              className={cn("h-5 w-5", isCall ? "text-[var(--color-emerald-400)]" : "text-[var(--accent)]")}
+            />
+          }
+        />
         {isCall && (
           <span className="absolute bottom-0 right-0 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white ring-2 ring-[var(--background)]">
             <PhoneIncoming size="0.6875rem" />
@@ -298,7 +292,7 @@ function NotificationBubble({
             className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--destructive)] text-white shadow-sm transition-transform hover:scale-105 active:scale-95 disabled:opacity-60"
             title={localizeUi("ui.chat.notificationbubble.declineCall")}
           >
-            {declining ? <Loader2 size="0.8125rem" className="animate-spin" /> : <PhoneOff size="0.8125rem" />}
+            {declining ? <Spinner size="sm" /> : <PhoneOff size="0.8125rem" />}
           </button>
           <button
             type="button"
@@ -310,7 +304,7 @@ function NotificationBubble({
             className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500 text-white shadow-sm transition-transform hover:scale-105 active:scale-95 disabled:opacity-60"
             title={localizeUi("ui.chat.notificationbubble.answerCall")}
           >
-            {accepting ? <Loader2 size="0.8125rem" className="animate-spin" /> : <Phone size="0.8125rem" />}
+            {accepting ? <Spinner size="sm" /> : <Phone size="0.8125rem" />}
           </button>
         </div>
       ) : (

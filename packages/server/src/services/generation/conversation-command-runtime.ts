@@ -1,10 +1,15 @@
+import type { RoleplayDmThreadPrompt } from "../conversation/roleplay-dm-thread.js";
 import { currentRoomGeneration, roomConversationCommandAllowed } from "../multiplayer/generation-policy.js";
 import {
   BUILT_IN_AGENTS,
   CONVERSATION_COMMAND_AGENT_IDS,
-  CONVERSATION_COMMAND_KEYS,
+  getTurnGameEngine,
+  isConversationCommandToggleOn,
+  normalizeMusicPlayerSource,
+  readConversationCommandToggles as readStoredConversationCommandToggles,
   type ChatMode,
   type ConversationCommandKey,
+  type ConversationCommandToggles,
   type WrapFormat,
 } from "@marinara-engine/shared";
 
@@ -14,7 +19,17 @@ import { wrapContent } from "../prompt/format-engine.js";
 import { resolveSpotifyCredentials, spotifyHasScope } from "../spotify/spotify.service.js";
 import { getActiveTurnGame } from "../turn-games/turn-game-runner.service.js";
 import { describeHapticDeviceType, getChatHapticIntifaceUrl } from "./haptic-runtime.js";
-import { listCapabilityConversationCommandInstructions } from "../capability-packages/capability-command-registry.service.js";
+import {
+  listCapabilityConversationCommandInstructions,
+  listCapabilityTurnGameCommands,
+  turnGameTypeForCommand,
+  type CapabilityTurnGameCommand,
+} from "../capability-packages/capability-command-registry.service.js";
+import { parseJsonRecord } from "../../utils/large-json.js";
+import { createConnectionsStorage } from "../storage/connections.storage.js";
+import { createCharacterGalleryStorage } from "../storage/character-gallery.storage.js";
+import { resolveConversationSelfieConnectionId } from "./conversation-selfie-connection.js";
+import { galleryPictureListLines, loadGalleryPictureOffers } from "./gallery-picture-command.js";
 
 type ChatRowForCommands = {
   id: string;
@@ -35,25 +50,23 @@ type ConversationCommandsCharactersStore = {
   getById(id: string): Promise<CharacterRowForCommands | null>;
 };
 
-export function readConversationCommandToggles(
-  metadata: Record<string, unknown>,
-): Partial<Record<ConversationCommandKey, boolean>> {
-  const raw = metadata.conversationCommandToggles;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const source = raw as Record<string, unknown>;
-  const toggles: Partial<Record<ConversationCommandKey, boolean>> = {};
-  for (const key of CONVERSATION_COMMAND_KEYS) {
-    if (typeof source[key] === "boolean") toggles[key] = source[key] as boolean;
-  }
-  return toggles;
+export function readConversationCommandToggles(metadata: Record<string, unknown>): ConversationCommandToggles {
+  return readStoredConversationCommandToggles(metadata.conversationCommandToggles);
 }
 
-export function isConversationCommandEnabled(metadata: Record<string, unknown>, key: ConversationCommandKey): boolean {
-  return roomConversationCommandAllowed(key) && readConversationCommandToggles(metadata)[key] !== false;
+/** `key` is a built-in command, or a package command's type such as `wordle` (see listCapabilityTurnGameCommands). */
+export function isConversationCommandEnabled(metadata: Record<string, unknown>, key: string): boolean {
+  return (
+    roomConversationCommandAllowed(key) && isConversationCommandToggleOn(readConversationCommandToggles(metadata), key)
+  );
 }
 
-function getConversationCommandKey(command: CharacterCommand): ConversationCommandKey | null {
+function getConversationCommandKey(command: CharacterCommand): string | null {
   switch (command.type) {
+    // A package turn game's toggle is keyed by its command type (`uno`, `wordle`). Other package commands have no
+    // toggle, so one whose type matches a built-in key (`music`) is not gated by that key's switch or agent.
+    case "capability":
+      return getTurnGameEngine(turnGameTypeForCommand(command.commandType)) ? command.commandType : null;
     case "schedule_update":
       return "schedule_update";
     case "cross_post":
@@ -91,13 +104,17 @@ function getConversationCommandKey(command: CharacterCommand): ConversationComma
       return "note";
     case "react":
       return "react";
+    case "gallery":
+      return "gallery";
     default:
       return null;
   }
 }
 
-function isConversationCommandAvailable(key: ConversationCommandKey): boolean {
-  const packageAgentId = CONVERSATION_COMMAND_AGENT_IDS[key];
+function isConversationCommandAvailable(key: string): boolean {
+  const packageAgentId = Object.hasOwn(CONVERSATION_COMMAND_AGENT_IDS, key)
+    ? CONVERSATION_COMMAND_AGENT_IDS[key as ConversationCommandKey]
+    : undefined;
   return !packageAgentId || BUILT_IN_AGENTS.some((agent) => agent.id === packageAgentId);
 }
 
@@ -108,35 +125,133 @@ export function filterEnabledConversationCommands(
   return commands.filter((command) => {
     if (!roomConversationCommandAllowed(command.type)) return false;
     const key = getConversationCommandKey(command);
-    // Unlike the other commands, video messages are opt-in (see Generated Videos).
-    if (key === "video" && readConversationCommandToggles(metadata).video !== true) return false;
     return key === null || (isConversationCommandAvailable(key) && isConversationCommandEnabled(metadata, key));
   });
 }
 
-function parseStoredAgentSettingsValue(value: unknown): Record<string, unknown> {
-  if (!value) return {};
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
+/** The prompt line for a package's turn game, worded like the built-in games' lines. */
+function describePackageTurnGameCommand(game: CapabilityTurnGameCommand, personaName: string): string[] {
+  const tag = `[${game.tag}]`;
+  const label = game.gameLabel;
+  if (game.maxPlayers <= 1) {
+    return [
+      `- ${tag} - start a game of ${label} for ${personaName}. Include this ONLY when ${personaName} wants to play ${label} and you are happy for them to play right now. ${label} seats only ${personaName}: you do not take a seat, but you can watch and react in character. The system sets up and runs the game, so you do NOT describe the board or narrate moves.`,
+      `   If now is a bad moment, say so in character and do NOT include ${tag}. Saying yes IS including ${tag}.`,
+    ];
   }
-  return typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  if (game.maxPlayers === 2) {
+    return [
+      `- ${tag} - start a one-on-one game of ${label} against ${personaName}. Include this ONLY when ${personaName} proposes playing ${label} and YOU are willing to play right now. ${label} seats exactly two players: ${personaName} and you. Whichever character includes ${tag} takes the opponent's seat. The system sets up and runs the game, so you do NOT describe the board or narrate moves.`,
+      `   If you'd rather not play, say so in character and do NOT include ${tag}. Agreeing to play IS including ${tag}.`,
+    ];
+  }
+  return [
+    `- ${tag} - start a game of ${label} at the table. Include this ONLY when ${personaName} proposes playing ${label} and you are willing to play right now. The system seats ${personaName} plus the characters who are around and runs the game, so you do NOT narrate the setup or anyone's moves.`,
+    `   If you are busy, tired, or simply don't feel like it, just say so in character and do NOT include ${tag}. Agreeing to play IS including ${tag}.`,
+  ];
 }
 
 export async function isConversationYoutubeCommandAvailable(storage: {
   getByType(type: string): Promise<{ settings?: unknown } | null>;
 }): Promise<boolean> {
   const agent = (await storage.getByType("spotify")) ?? (await storage.getByType("youtube"));
-  const settings = parseStoredAgentSettingsValue(agent?.settings);
+  const settings = parseJsonRecord(agent?.settings);
   return typeof settings.youtubeApiKey === "string" && settings.youtubeApiKey.trim().length > 0;
+}
+
+/** The story a Conversation can pass things on to: its linked chat, or the Roleplay that opened a private DM chat. */
+export type ConversationCommandStory = {
+  mode: "roleplay" | "game";
+  /** Its name, already escaped for the prompt. */
+  name: string;
+  /** The Conversation is text messages in the story (#10825), not an out-of-character chat about it. */
+  inWorld: boolean;
+  /** One of its characters, for an example. */
+  exampleName: string | null;
+};
+
+/**
+ * [influence] and [note] as the commands list words them (#11157). In a story's own texts the player's and characters'
+ * words reach the Roleplay by themselves, so the influence is the gist that should have consequences there.
+ */
+export function storyCommandLines(args: {
+  story: ConversationCommandStory;
+  influenceEnabled: boolean;
+  noteEnabled: boolean;
+  /** This exchange answers a text from the Roleplay. */
+  answersRoleplayText: boolean;
+  personaName: string;
+}): { influence: string[]; note: string[] } {
+  const { story, personaName } = args;
+  const place = story.mode === "game" ? "game" : "roleplay";
+  const influence = !args.influenceEnabled
+    ? []
+    : story.inWorld
+      ? [
+          `- [influence: summary="what the characters in the roleplay should know, feel or do because of these texts"] - pass something from this chat on to the roleplay "${story.name}". These texts happen in that story, so what is said here should have consequences there. Use this freely, whenever something here matters to the story: news, a plan or a promise, a confession, a fight, a change of mood, a joke that will come up again, someone on their way. Plain small talk can stay here.`,
+          ...(args.answersRoleplayText
+            ? [
+                `   You are in the middle of texts that started in the roleplay, and the story is waiting for what comes of them. Once something does, pass it on.`,
+              ]
+            : []),
+          `   Example: ${personaName} texts "I'll be at the café in ten minutes" → you reply normally AND include [influence: summary="${personaName} texted that they'll be at the café in ten minutes."]`,
+        ]
+      : story.mode === "game"
+        ? [
+            `- [influence: summary="what should happen or change in the game because of this conversation"] - steer the game "${story.name}", once, on its next turn. Use this when something said here should cross over into the game.`,
+            `   Example: the group agrees to visit the merchant district next → you reply normally AND include [influence: summary="The group agreed they want to head to the merchant district next and look for supplies."]`,
+          ]
+        : [
+            `- [influence: summary="what should happen or change in the roleplay because of this conversation"] - steer the roleplay "${story.name}", once, on its next turn. Use this when something said here should cross over into the roleplay.`,
+            `   Example: ${personaName} says "tell ${story.exampleName ?? "them"} to meet us at the tavern" → you reply normally AND include [influence: summary="The group discussed meeting at the tavern. ${personaName} wants everyone to head there."]`,
+          ];
+  const note = args.noteEnabled
+    ? [
+        `- [note: text="a fact the ${place} should keep remembering"] - save a lasting fact for the ${place} "${story.name}": ${
+          story.mode === "game"
+            ? "an established world fact, an ongoing party dynamic, a recurring NPC trait, a secret"
+            : "a promise made, a secret revealed, a name learned, something that stays true"
+        }. It is shown there on every future turn until ${personaName} clears it, so use notes sparingly${
+          args.influenceEnabled ? ", and [influence] for what matters now" : ""
+        }.`,
+      ]
+    : [];
+  return { influence, note };
+}
+
+const COMMANDS_INTRO = [
+  `Here are your optional, hidden commands you may use if you wish to, but only when they genuinely fit the conversation:`,
+  `Write the commands in this list exactly in the square-bracket form shown, never as XML or HTML tags.`,
+  ``,
+];
+
+/** The [influence] and [note] part of the commands list, for a prompt preview: previews leave the other commands out. */
+export function buildStoryCommandsPreview(args: {
+  story: ConversationCommandStory | null;
+  /** This exchange answers a text from the Roleplay. */
+  answersRoleplayText?: boolean;
+  chatMeta: Record<string, unknown>;
+  personaName: string;
+  wrapFormat: WrapFormat;
+}): string | null {
+  if (!args.story || args.chatMeta.characterCommands === false) return null;
+  const { influence, note } = storyCommandLines({
+    story: args.story,
+    influenceEnabled: isConversationCommandEnabled(args.chatMeta, "influence"),
+    noteEnabled: isConversationCommandEnabled(args.chatMeta, "note"),
+    answersRoleplayText: args.answersRoleplayText === true,
+    personaName: args.personaName,
+  });
+  const lines = [...influence, ...(influence.length && note.length ? [""] : []), ...note];
+  return lines.length ? wrapContent([...COMMANDS_INTRO, ...lines].join("\n"), "commands", args.wrapFormat) : null;
 }
 
 export async function buildConversationCommandsReminder(args: {
   enabled: boolean;
+  /** The Roleplay DM this exchange answers, if any: meeting its sender in person is not a [scene] (#10825). */
+  roleplayDmThread?: RoleplayDmThreadPrompt | null;
+  /** Where [influence] and [note] go; without one they aren't offered. */
+  story?: ConversationCommandStory | null;
   chatMode: ChatMode;
   chatMeta: Record<string, unknown>;
   characterIds: string[];
@@ -174,11 +289,7 @@ export async function buildConversationCommandsReminder(args: {
   const hapticCommandEnabled =
     isConversationCommandAvailable("haptic") && isConversationCommandEnabled(chatMeta, "haptic");
   const activeMusicCommandSource =
-    args.musicPlayerEnabled === false
-      ? null
-      : args.musicPlayerSource === "youtube" || args.musicPlayerSource === "custom"
-        ? args.musicPlayerSource
-        : "spotify";
+    args.musicPlayerEnabled === false ? null : normalizeMusicPlayerSource(args.musicPlayerSource);
 
   // Discover other chats this character is in (for cross_post targets + memory targets)
   const allChatsForCrossPost = currentRoomGeneration() ? [] : await args.chats.list();
@@ -213,8 +324,11 @@ export async function buildConversationCommandsReminder(args: {
     }
   }
 
-  // Check if selfie is enabled for this chat (user picked an image gen connection)
-  const hasImageGen = !!chatMeta.imageGenConnectionId;
+  // Selfies need an image model: the chat's Selfie model, else the default Images model.
+  const hasImageGen =
+    chatMode === "conversation" && isConversationCommandEnabled(chatMeta, "selfie")
+      ? !!(await resolveConversationSelfieConnectionId(chatMeta, createConnectionsStorage(args.db)))
+      : !!chatMeta.imageGenConnectionId;
   let conversationSpotifyCommandsAvailable = false;
   let conversationYoutubeCommandsAvailable = false;
   if (chatMode === "conversation" && musicCommandEnabled && activeMusicCommandSource === "spotify") {
@@ -237,10 +351,7 @@ export async function buildConversationCommandsReminder(args: {
     conversationYoutubeCommandsAvailable = await isConversationYoutubeCommandAvailable(args.agentsStore);
   }
 
-  const commandLines: string[] = [
-    `Here are your optional, hidden commands you may use if you wish to, but only when they genuinely fit the conversation:`,
-    ``,
-  ];
+  const commandLines: string[] = [...COMMANDS_INTRO];
   let availableCommandCount = 0;
   const addCommandLines = (...lines: string[]) => {
     commandLines.push(...lines, ``);
@@ -266,10 +377,46 @@ export async function buildConversationCommandsReminder(args: {
     );
   }
 
+  const storyLines = args.story
+    ? storyCommandLines({
+        story: args.story,
+        influenceEnabled: isConversationCommandEnabled(chatMeta, "influence"),
+        noteEnabled: isConversationCommandEnabled(chatMeta, "note"),
+        answersRoleplayText: !!args.roleplayDmThread,
+        personaName,
+      })
+    : null;
+  if (storyLines?.influence.length) addCommandLines(...storyLines.influence);
+  if (storyLines?.note.length) addCommandLines(...storyLines.note);
+
   if (selfieCommandEnabled && hasImageGen) {
     addCommandLines(
       `- [selfie] or [selfie: context="description of what the selfie shows"] - you send a photo of yourself. Use this when the user asks for a selfie, photo, or pic, or when you want to share what you look like right now.`,
       `   If you say you are sending, sharing, taking, or attaching a selfie/photo/pic, include [selfie] in that same response. Do not only narrate the action.`,
+      // Characters only take a selfie together where they chat with each other.
+      ...(chatMeta.characterExchanges && characterIds.length >= 2
+        ? [
+            `   To take it together with other characters in this chat, name them: [selfie: with="Name, Name" context="what it shows"]. Use only the names of characters in this chat, and only when they are really there with you.`,
+          ]
+        : []),
+    );
+  }
+
+  // Gallery pictures are opt-in, and each character offers only its own (#10889).
+  const galleryOffers = isConversationCommandEnabled(chatMeta, "gallery")
+    ? await loadGalleryPictureOffers(
+        createCharacterGalleryStorage(args.db),
+        (
+          await Promise.all(
+            characterIds.map(async (id) => ({ id, name: parseJsonRecord((await args.chars.getById(id))?.data).name })),
+          )
+        ).flatMap(({ id, name }) => (typeof name === "string" && name.trim() ? [{ id, name }] : [])),
+      )
+    : [];
+  if (galleryOffers.length > 0) {
+    addCommandLines(
+      `- [gallery: id="picture id"] - you send a picture that is already in your own Gallery, chosen from the list below by its description. Use this when the user asks for a photo or pic and one fits, or when sharing one genuinely fits the moment. Send at most one per message, and none when nothing fits.`,
+      ...galleryPictureListLines(galleryOffers, "   ", characterIds.length === 1),
     );
   }
 
@@ -298,6 +445,11 @@ export async function buildConversationCommandsReminder(args: {
       `   - You invite {{user}} somewhere and they accept → trigger a scene for that activity.`,
       `   - A plan is made (date, trip, hangout, confrontation) and the moment arrives → trigger a scene.`,
       `   - Do NOT wait for {{user}} to explicitly ask for a scene. If the conversation implies you and {{user}} are about to DO something together, initiate the scene yourself.`,
+      ...(args.roleplayDmThread
+        ? [
+            `   - Except: ${args.roleplayDmThread.characterName ? `${args.roleplayDmThread.characterName}'s texts here answer` : "this exchange answers"} a text from the roleplay "${args.roleplayDmThread.roleplayName}". Meeting ${args.roleplayDmThread.characterName ?? "them"} in person continues there, not as a [scene].`,
+          ]
+        : []),
     );
   }
 
@@ -338,13 +490,19 @@ export async function buildConversationCommandsReminder(args: {
     chatMode === "conversation" &&
     isConversationCommandEnabled(chatMeta, "rock_paper_scissors") &&
     characterIds.length >= 1;
+  // Turn games from other packages (Blackjack, Wordle): the same rules, with a line built from the game itself.
+  const packageTurnGames =
+    chatMode === "conversation" && characterIds.length >= 1
+      ? listCapabilityTurnGameCommands().filter((game) => isConversationCommandEnabled(chatMeta, game.commandType))
+      : [];
   const noActiveTurnGame =
     (unoAdvertisable ||
       chessAdvertisable ||
       pokerAdvertisable ||
       eightballAdvertisable ||
       ticTacToeAdvertisable ||
-      rpsAdvertisable) &&
+      rpsAdvertisable ||
+      packageTurnGames.length > 0) &&
     !(await getActiveTurnGame(args.db, args.chatId));
   if (unoAdvertisable && noActiveTurnGame) {
     addCommandLines(
@@ -387,6 +545,10 @@ export async function buildConversationCommandsReminder(args: {
       `   If you'd rather not play, say so in character and do NOT include [rock_paper_scissors]. Agreeing to play IS including [rock_paper_scissors].`,
       `   Example: ${personaName} says "rock paper scissors, best of three?" and you're in → "Bring it on. [rock_paper_scissors]"`,
     );
+  }
+
+  if (noActiveTurnGame) {
+    for (const game of packageTurnGames) addCommandLines(...describePackageTurnGameCommand(game, personaName));
   }
 
   if (conversationSpotifyCommandsAvailable) {

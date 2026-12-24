@@ -25,7 +25,7 @@ New field/feature = always touch all three layers + barrel exports + en.json.
 | `packages/shared/src/schemas/story-bundle.schema.ts` | Zod: `storyBundleIdParamsSchema`, `storyBundleScenarioSchema`, `createStoryBundleSchema` (name trim min1 max200, all other fields optional), `updateStoryBundleSchema` (all fields optional) |
 | `packages/shared/src/index.ts` | Barrel — both export lines must stay |
 | `packages/server/src/db/schema/story-bundles.ts` | `fileTable("story_bundles", …)` |
-| `packages/server/src/db/file-backed-store.ts` | `"story_bundles"` in `FILE_BACKED_TABLES` (registration, else `Unsupported table`) |
+| `packages/server/src/db/file-table-rows.ts` | `"story_bundles"` in `FILE_BACKED_TABLES` (registration, else `Unsupported table`) |
 | `packages/server/src/db/story-bundle-scenario-migration.ts` | `migrateLegacyStoryBundleScenariosRow()` — converts legacy `intros` (`name`/`text`) rows to `scenarios` (`title`/`openingMessage`) on read |
 | `packages/server/src/services/storage/story-bundles.storage.ts` | `createStoryBundlesStorage(db)`: list/getById/create/update/remove |
 | `packages/server/src/routes/story-bundles.routes.ts` | REST under `/api/story-bundles` (GET/POST/PATCH/DELETE) + image endpoints (`POST/DELETE /:id/image`, `GET /images/file/:filename`) + `GET /:id/export` (`.storybundle` ZIP) + `POST /import-archive` (multipart `.storybundle` upload) |
@@ -104,7 +104,7 @@ export interface StoryBundleScenario {
 | File | What lives there for the feature |
 |---|---|
 | `packages/server/src/db/schema/index.ts` | `export * from "./story-bundles.js";` |
-| `packages/server/src/db/file-backed-store.ts` | `"story_bundles"` in `FILE_BACKED_TABLES` |
+| `packages/server/src/db/file-table-rows.ts` | `"story_bundles"` in `FILE_BACKED_TABLES` |
 | `packages/server/src/routes/index.ts` | `app.register(storyBundlesRoutes, { prefix: "/api/story-bundles" })` |
 | `packages/client/src/stores/ui.store.ts` | Panel type `"story-bundles"`, `storyBundleDetailId`, `openStoryBundleDetail`/`closeStoryBundleDetail`, mutual exclusion in all `open*Detail` actions (`storyBundleDetailId: null`), `hasAnyDetailOpen`, `closeAllDetails`; **gallery state**: `storyBundleGalleryOpen`, `storyBundleGallerySelectedId`, `storyBundleGallerySort`, `storyBundleGalleryScrollTop` + `openStoryBundleGallery`/`closeStoryBundleGallery`/`setStoryBundleGallerySelectedId`/`setStoryBundleGallerySort`/`setStoryBundleGalleryScrollTop` |
 | `packages/client/src/components/layout/AppShell.tsx` | Lazy import `StoryBundleEditor` + `detailView` chain (`storyBundleDetailId ? <StoryBundleEditor />`); lazy import `StoryBundleGalleryView` + `storyBundleGalleryOpen ? <StoryBundleGalleryView />` |
@@ -144,8 +144,8 @@ For extensions, read these neighbors as templates:
 - **i18n:** New UI text → semantic keys in `en.json` (sort alphabetically). Maintain English only; other locales stay partial (fallback). Before shipping: `pnpm localization:check`.
 - **TopBar labels** go through `useLocalizedUiText()` — the English label text therefore needs an en.json key (here: `navigation.topbar.storyBundles`).
 - **Detail surfaces are mutually exclusive:** every new `open*Detail` action must set all other detail IDs to `null` in `ui.store.ts` (and vice versa) + be added to `hasAnyDetailOpen`, `closeAllDetails`, `requestChatModeShortcut`.
-- **Register new tables:** every new `fileTable` must be added to `FILE_BACKED_TABLES` (`packages/server/src/db/file-backed-store.ts`), otherwise the file store throws `Unsupported table: <name>` on every insert/select (exactly what happened on the first story-bundle create — the error only surfaced on the actual API call, not at server start).
-- **Cascade rules:** when a table references another via FK, a cascade rule must be added to `CASCADES` (`file-backed-store.ts`) so deleting the parent also deletes child rows.
+- **Register new tables:** every new `fileTable` must be added to `FILE_BACKED_TABLES` (`packages/server/src/db/file-table-rows.ts`), otherwise the file store throws `Unsupported table: <name>` on every insert/select (exactly what happened on the first story-bundle create — the error only surfaced on the actual API call, not at server start).
+- **Cascade rules:** when a table references another via FK, a cascade rule must be added to `CASCADES` (`file-table-rows.ts`) so deleting the parent also deletes child rows.
 - **Styling:** only CSS variables (`var(--border)`, `var(--card)`, `var(--destructive)` …) + `mari-panel-gradient-surface mari-panel-gradient--<name>`; no hard-coded hex colors outside `globals.css`.
 - **data-testid:** every new component/interactive element gets one; catalog in `story-bundle.technical.md` § 5.
 - **Test files:** Playwright e2e tests live in `tests/story-bundle/tests/` and are versioned via a `.gitignore` exception (`!tests/**/*.test.ts`). Page objects in `tests/story-bundle/pages/`. New tests follow the existing pattern (page object + data-testid + `prepareFreshClient`).

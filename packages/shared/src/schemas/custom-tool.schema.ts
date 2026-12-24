@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Custom Tool Zod Schemas
-// ──────────────────────────────────────────────
 import { z } from "zod";
 import { partialInput } from "../utils/zod-input.js";
 
@@ -26,6 +23,11 @@ export const createCustomToolSchema = z.object({
 export const updateCustomToolSchema = partialInput(createCustomToolSchema);
 export const reorderCustomToolsSchema = z.object({
   toolIds: z.array(z.string().min(1)),
+});
+
+export const bulkSetCustomToolsEnabledSchema = z.object({
+  toolIds: z.array(z.string().min(1).max(256)).min(1).max(10_000),
+  enabled: z.boolean(),
 });
 
 export type CreateCustomToolInput = z.infer<typeof createCustomToolSchema>;

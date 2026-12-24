@@ -1,13 +1,11 @@
-// ──────────────────────────────────────────────
-// Routes: tile packs (worldgen W9a)
+// Routes: tile packs
 //
 // The Engine's own packs, one per setting family (read only, shipped in src/assets/overworld-tiles),
 // and the packs made in Pixelforge or imported from a file, filed under `local/<id>` so none can take a
 // built-in family's id. Saving, importing, removing, and choosing which pack each family is drawn with
 // change what every game draws, so all sit behind `requirePrivilegedAccess`, as ruleset imports do.
-// ──────────────────────────────────────────────
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { readTextFile } from "../platform/files.js";
+import { fileURLToPath } from "../platform/host-path.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import {
@@ -28,6 +26,7 @@ import {
   TilePackVersionTooOldError,
   type GameTilePackRow,
 } from "../services/storage/game-tile-packs.storage.js";
+import { notFound } from "../utils/not-found.js";
 
 const BUILT_IN_DIR = fileURLToPath(new URL("../assets/overworld-tiles/", import.meta.url));
 /** Which stored pack each family is drawn with, in app settings. */
@@ -42,12 +41,12 @@ const IMPORT_BODY_LIMIT = TILE_PACK_IMAGE_FILE_MAX_BYTES * 6 + 16_384;
  *  it short could file two packs as one). */
 /** Where a saved pack is filed: under `local/` by its own name, whatever namespace it came with
  *  (`board/forest` edited in the maker is filed as `local/forest`), as a pack's id has one at most. */
-const localId = (id: string) => {
+export const localId = (id: string) => {
   const filed = `${LOCAL}${id.slice(id.indexOf("/") + 1)}`;
   return filed.length <= 80 ? filed : null;
 };
 /** The pack a removal names: an id without a namespace is a library one, as it was filed. */
-const removalId = (id: string) => (id.includes("/") ? id : `${LOCAL}${id}`);
+export const removalId = (id: string) => (id.includes("/") ? id : `${LOCAL}${id}`);
 const familySchema = z.string().trim().min(1).max(40);
 
 /** A stored row read back as a pack, under the id it is filed by. */
@@ -95,7 +94,7 @@ export async function gameTilePacksRoutes(app: FastifyInstance) {
     }
   };
 
-  // ── GET /api/game-tile-packs ── the stored packs, the families with built-in packs, and the choices.
+  // GET /api/game-tile-packs — the stored packs, the families with built-in packs, and the choices.
   app.get("/", { config: { rateLimit: GAME_TILE_PACKS_RATE_LIMIT } }, async () => ({
     packs: (await store.latest()).map((row) => ({
       id: row.packId,
@@ -110,16 +109,15 @@ export async function gameTilePacksRoutes(app: FastifyInstance) {
     selection: await readSelection(),
   }));
 
-  // ── GET /api/game-tile-packs/builtin/:family ──
   app.get<{ Params: { family: string } }>(
     "/builtin/:family",
     { config: { rateLimit: GAME_TILE_PACKS_RATE_LIMIT } },
     async (req, reply) => {
       const family = req.params.family;
       if (!(WORLD_ART_FAMILIES as readonly string[]).includes(family)) {
-        return reply.status(404).send({ error: "No built-in tile pack for that family." });
+        return notFound(reply, "No built-in tile pack for that family.");
       }
-      const read = parseTilePack(await readFile(`${BUILT_IN_DIR}${family}.json`, "utf8"));
+      const read = parseTilePack(await readTextFile(`${BUILT_IN_DIR}${family}.json`));
       if (!read.ok) {
         logger.error("[game/tile-packs] The built-in %s pack does not read: %s", family, read.issues.join("; "));
         return reply.status(500).send({ error: "The built-in tile pack does not read." });
@@ -128,16 +126,16 @@ export async function gameTilePacksRoutes(app: FastifyInstance) {
     },
   );
 
-  // ── GET /api/game-tile-packs/pack?id= ── a stored pack's latest version.
+  // GET /api/game-tile-packs/pack?id= — a stored pack's latest version.
   app.get("/pack", { config: { rateLimit: GAME_TILE_PACKS_RATE_LIMIT } }, async (req, reply) => {
     const { id } = z.object({ id: z.string().min(1).max(80) }).parse(req.query);
     const row = await store.latestOf(id);
     const pack = row ? packOf(row) : null;
-    if (!pack) return reply.status(404).send({ error: "No such tile pack." });
+    if (!pack) return notFound(reply, "No such tile pack.");
     return { pack };
   });
 
-  // ── POST /api/game-tile-packs ── a pack saved from the maker.
+  // POST /api/game-tile-packs — a pack saved from the maker.
   app.post(
     "/",
     { bodyLimit: SAVE_BODY_LIMIT, config: { rateLimit: GAME_TILE_PACKS_RATE_LIMIT } },
@@ -159,7 +157,7 @@ export async function gameTilePacksRoutes(app: FastifyInstance) {
     },
   );
 
-  // ── POST /api/game-tile-packs/import ── a share file.
+  // POST /api/game-tile-packs/import — a share file.
   app.post(
     "/import",
     { bodyLimit: IMPORT_BODY_LIMIT, config: { rateLimit: GAME_TILE_PACKS_RATE_LIMIT } },
@@ -172,13 +170,13 @@ export async function gameTilePacksRoutes(app: FastifyInstance) {
     },
   );
 
-  // ── DELETE /api/game-tile-packs?id= ── every version, and any family it was chosen for goes back to
+  // DELETE /api/game-tile-packs?id= — every version, and any family it was chosen for goes back to
   // the built-in pack.
   app.delete("/", { config: { rateLimit: GAME_TILE_PACKS_RATE_LIMIT } }, async (req, reply) => {
     if (!requirePrivilegedAccess(req, reply, { feature: "Tile pack removal" })) return;
     const { id } = z.object({ id: z.string().min(1).max(80) }).parse(req.query);
     const removed = await store.removeAll(removalId(id));
-    if (!removed) return reply.status(404).send({ error: "No such tile pack." });
+    if (!removed) return notFound(reply, "No such tile pack.");
     const selection = await readSelection();
     const kept = Object.fromEntries(Object.entries(selection).filter(([, packId]) => packId !== removalId(id)));
     if (Object.keys(kept).length !== Object.keys(selection).length)
@@ -186,7 +184,7 @@ export async function gameTilePacksRoutes(app: FastifyInstance) {
     return { removed };
   });
 
-  // ── PUT /api/game-tile-packs/selection ── the pack a family is drawn with; none for the built-in one.
+  // PUT /api/game-tile-packs/selection — the pack a family is drawn with; none for the built-in one.
   app.put("/selection", { config: { rateLimit: GAME_TILE_PACKS_RATE_LIMIT } }, async (req, reply) => {
     if (!requirePrivilegedAccess(req, reply, { feature: "Tile pack selection" })) return;
     const { family, packId } = z
@@ -194,7 +192,7 @@ export async function gameTilePacksRoutes(app: FastifyInstance) {
       .parse(req.body);
     if (packId) {
       const row = await store.latestOf(packId);
-      if (!row) return reply.status(404).send({ error: "No such tile pack." });
+      if (!row) return notFound(reply, "No such tile pack.");
       // Only for its own family, so the choices never name more families than the stored packs do.
       if (row.family !== family) return reply.status(400).send({ error: "That tile pack is for another setting." });
     }

@@ -1,6 +1,9 @@
 import { findKnownModel, type APIProvider } from "@marinara-engine/shared";
 
-function resolveKnownMaxOutputTokens(provider: APIProvider | string | null | undefined, model: string): number | null {
+export function resolveKnownMaxOutputTokens(
+  provider: APIProvider | string | null | undefined,
+  model: string,
+): number | null {
   const knownModel = provider ? findKnownModel(provider as APIProvider, model.trim()) : undefined;
   return knownModel?.maxOutput && knownModel.maxOutput > 0 ? Math.floor(knownModel.maxOutput) : null;
 }
@@ -25,6 +28,7 @@ export function clampGenerationMaxOutputTokens(args: {
 }
 
 const THINKING_HEADROOM_BY_EFFORT: Record<string, number> = {
+  minimal: 1024,
   low: 1024,
   medium: 4096,
   high: 8192,

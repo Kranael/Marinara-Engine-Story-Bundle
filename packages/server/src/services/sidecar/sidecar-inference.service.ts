@@ -1,16 +1,15 @@
-// ──────────────────────────────────────────────
 // Sidecar Local Model — Inference Service
 //
 // Talks to a spawned llama-server subprocess via
 // its OpenAI-compatible localhost HTTP API.
-// ──────────────────────────────────────────────
 
-import { randomUUID } from "crypto";
 import type { SceneAnalysis } from "@marinara-engine/shared";
 import { fitMessagesToContext, llmFetch, sanitizeApiError, type ChatMessage } from "../llm/base-provider.js";
 import { sidecarModelService } from "./sidecar-model.service.js";
-import { sidecarProcessService } from "./sidecar-process.service.js";
+import { sidecarProcessService } from "../../platform/local-models/sidecar-process.service.js";
 import { resolveSidecarRequestModel } from "./sidecar-request-model.js";
+import { isRecord } from "../../utils/large-json.js";
+import { runOnMainModel } from "./main-model-turns.js";
 
 let activeRequests = 0;
 
@@ -65,10 +64,6 @@ type SidecarChatCompletionChunk = {
     };
   }>;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 function extractSidecarErrorMessage(parsed: Record<string, unknown>): string | null {
   const error = parsed.error;
@@ -224,12 +219,21 @@ function getRuntimeGenerationSettings() {
   };
 }
 
-async function streamChatCompletion(options: {
+type StreamChatCompletionOptions = {
   messages: SidecarMessage[];
   maxTokens: number;
   responseFormat?: Record<string, unknown>;
+  /** Overrides the 0 a structured reply otherwise runs at, for prose held to a schema. */
+  temperature?: number;
   signal?: AbortSignal;
-}): Promise<string> {
+};
+
+/** Waits its turn on the model first; the caller's context decides the priority. */
+function streamChatCompletion(options: StreamChatCompletionOptions): Promise<string> {
+  return runOnMainModel(undefined, options.signal, () => streamChatCompletionNow(options));
+}
+
+async function streamChatCompletionNow(options: StreamChatCompletionOptions): Promise<string> {
   const baseUrl = await sidecarProcessService.ensureReady();
   const backend = sidecarModelService.getResolvedBackend();
   const generation = getRuntimeGenerationSettings();
@@ -253,8 +257,8 @@ async function streamChatCompletion(options: {
       stream: true,
       messages: fittedMessages,
       max_tokens: sendMaxTokens,
-      temperature: structuredOutput ? 0 : generation.temperature,
-      top_p: structuredOutput ? 1 : generation.topP,
+      temperature: options.temperature ?? (structuredOutput ? 0 : generation.temperature),
+      top_p: structuredOutput && options.temperature === undefined ? 1 : generation.topP,
       ...(!structuredOutput && generation.topK > 0 ? { top_k: generation.topK } : {}),
     };
     if (responseFormat && backend !== "mlx") {
@@ -400,7 +404,12 @@ async function streamChatCompletion(options: {
 }
 
 export async function runTestMessage(): Promise<SidecarTestMessageOutput> {
-  return withRequestTracking(async () => {
+  // Someone pressed Test and is waiting, so it ranks with a reply.
+  return withRequestTracking(() => runOnMainModel("reply", undefined, () => runTestMessageNow()));
+}
+
+async function runTestMessageNow(): Promise<SidecarTestMessageOutput> {
+  {
     if (!sidecarModelService.getConfiguredModelRef()) {
       throw new Error("Download or select a local model before running a test message.");
     }
@@ -409,7 +418,7 @@ export async function runTestMessage(): Promise<SidecarTestMessageOutput> {
     const shouldKeepRunning = config.useForTrackers || config.useForGameScene;
     const baseUrl = await sidecarProcessService.ensureReady({ forceStart: true });
     const backend = sidecarModelService.getResolvedBackend();
-    const nonce = `marinara-${randomUUID().slice(0, 8)}`;
+    const nonce = `marinara-${crypto.randomUUID().slice(0, 8)}`;
 
     try {
       const body: Record<string, unknown> = {
@@ -488,7 +497,7 @@ Line 2: one short sentence confirming that the local sidecar test succeeded.`,
         await sidecarProcessService.stop().catch(() => {});
       }
     }
-  });
+  }
 }
 
 export async function unloadModel(): Promise<void> {
@@ -694,10 +703,44 @@ export async function runTrackerPrompt(
   });
 }
 
+/** A short reply held to a JSON schema, raw: a few lines of battle prose. Ranked with the turn's
+ *  after-reply work, so a reply the player is waiting on still goes first. */
+export async function runShortJsonPrompt(
+  systemPrompt: string,
+  userPrompt: string,
+  options: {
+    name: string;
+    schema: Record<string, unknown>;
+    maxTokens: number;
+    temperature?: number;
+    signal?: AbortSignal;
+  },
+): Promise<string> {
+  return withRequestTracking(() =>
+    runOnMainModel("turn", options.signal, () =>
+      streamChatCompletionNow({
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        maxTokens: options.maxTokens,
+        responseFormat: {
+          type: "json_schema",
+          json_schema: { name: options.name, schema: options.schema, strict: true },
+        },
+        temperature: options.temperature,
+        signal: options.signal,
+      }),
+    ),
+  );
+}
+
 export async function isInferenceAvailable(): Promise<boolean> {
   if (!sidecarModelService.getConfiguredModelRef() || !sidecarModelService.isEnabled()) {
     return false;
   }
+  // Unloaded for being unused: the next request starts it again.
+  if (sidecarProcessService.isIdleUnloaded()) return true;
 
   try {
     await sidecarProcessService.syncForCurrentConfig({ suppressKnownFailure: true, allowRuntimeInstall: false });

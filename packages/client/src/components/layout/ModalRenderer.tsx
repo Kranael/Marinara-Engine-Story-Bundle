@@ -1,10 +1,8 @@
-// ──────────────────────────────────────────────
-// ModalRenderer: Maps store modal types → components
-// ──────────────────────────────────────────────
 import { lazy, Suspense } from "react";
 import { useUIStore } from "../../stores/ui.store";
 import type { ServiceId } from "../modals/CreateConnectionModal";
 import type { AddFor, ModelsFor } from "../../lib/add-connection";
+import { JOB, type JobKey } from "../../lib/connection-jobs";
 import {
   normalizeAvatarCrop,
   type LorebookCategory,
@@ -37,8 +35,22 @@ const STBulkImportModal = lazy(() =>
 const ImportPersonaModal = lazy(() =>
   import("../modals/ImportPersonaModal").then((module) => ({ default: module.ImportPersonaModal })),
 );
+const JobPickerWindow = lazy(() =>
+  import("../connections/ConnectionDefaults").then((module) => ({ default: module.JobPickerWindow })),
+);
 const CreateConnectionModal = lazy(() =>
   import("../modals/CreateConnectionModal").then((module) => ({ default: module.CreateConnectionModal })),
+);
+// The window waits for the Connection editor's code too, so its fields render with it rather than growing it under
+// a tap a moment later (#10105, review of #10108). A failed preload never holds the window back.
+const JobSettingsWindow = lazy(() =>
+  import("../connections/DeviceDetail").then(async (module) => {
+    await module.preloadConnectionEditor();
+    return { default: module.JobSettingsWindow };
+  }),
+);
+const DeviceDetailWindow = lazy(() =>
+  import("../connections/DeviceDetail").then((module) => ({ default: module.DeviceDetailWindow })),
 );
 const ConnectionAccountEditor = lazy(() =>
   import("../connections/ConnectionAccountEditor").then((module) => ({ default: module.ConnectionAccountEditor })),
@@ -120,6 +132,7 @@ export function ModalRenderer() {
           open
           onClose={closeModal}
           defaultName={(modal?.props?.defaultName as string | undefined) ?? undefined}
+          stepAside={modal?.props?.stepAside === true}
         />
       );
       break;
@@ -148,6 +161,7 @@ export function ModalRenderer() {
           open
           onClose={closeModal}
           defaultName={(modal?.props?.defaultName as string | undefined) ?? undefined}
+          stepAside={modal?.props?.stepAside === true}
         />
       );
       break;
@@ -165,6 +179,8 @@ export function ModalRenderer() {
           initialService={(modal?.props?.service ?? modal?.props?.provider) as ServiceId | undefined}
           modelsFor={modal?.props?.modelsFor as ModelsFor | undefined}
           forJob={modal?.props?.forJob as AddFor | undefined}
+          initialBaseUrl={modal?.props?.baseUrl as string | undefined}
+          initialName={modal?.props?.name as string | undefined}
         />
       );
       break;
@@ -174,11 +190,21 @@ export function ModalRenderer() {
     case "import-story-bundle":
       content = <ImportStoryBundleModal open onClose={closeModal} />;
       break;
+    case "job-settings":
+      content = <JobSettingsWindow job={modal?.props?.job as "voice" | "stt"} onClose={closeModal} />;
+      break;
+    case "device-detail":
+      content = <DeviceDetailWindow onClose={closeModal} />;
+      break;
+    case "job-picker":
+      content = <JobPickerWindow job={JOB[modal?.props?.job as JobKey]} onClose={closeModal} />;
+      break;
     case "connection-account":
       content = (
         <ConnectionAccountEditor
           accountId={(modal?.props?.accountId as string) ?? ""}
           replaceKey={modal?.props?.replaceKey === true}
+          stepAside={modal?.props?.stepAside === true}
           onClose={closeModal}
         />
       );
@@ -189,6 +215,7 @@ export function ModalRenderer() {
           open
           onClose={closeModal}
           defaultName={(modal?.props?.defaultName as string | undefined) ?? undefined}
+          stepAside={modal?.props?.stepAside === true}
         />
       );
       break;
@@ -207,10 +234,18 @@ export function ModalRenderer() {
     case "docs-viewer":
       content = (
         <DocsViewerModal
+          key={
+            modal?.props?.packageId
+              ? `package:${String(modal.props.packageId)}:${typeof modal.props.initialDoc === "string" ? modal.props.initialDoc : "overview"}`
+              : "docs"
+          }
           open
           onClose={closeModal}
           initialDoc={(modal?.props?.initialDoc as string | null) ?? null}
+          initialHeading={(modal?.props?.initialHeading as string | null) ?? null}
           initialSearchTerm={(modal?.props?.initialSearchTerm as string) ?? ""}
+          packageId={modal?.props?.packageId as string | undefined}
+          packageName={modal?.props?.packageName as string | undefined}
         />
       );
       break;

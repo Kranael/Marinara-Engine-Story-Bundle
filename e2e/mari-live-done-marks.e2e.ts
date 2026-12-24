@@ -9,13 +9,13 @@ const APP_VERSION = (
 ).version;
 
 /**
- * R13 (slice 62g): "no cool (I'm doing / I've done this) checkmarks". A scripted fake model runs the
+ * "no cool (I'm doing / I've done this) checkmarks". A scripted fake model runs the
  * real workspace loop with read steps over two rounds, and holds each next round open long enough to
  * look at the screen mid-run: every finished step must show its green done mark in an OPEN phase
- * while she is still working (slice 36 folded them away), and an answer without steps still ends on a
+ * while she is still working (an earlier version folded them away), and an answer without steps still ends on a
  * small done check.
  */
-// F11: like the mari-arrival specs, this reads "the most recent Mari thread", so a thread left over
+// Like the mari-arrival specs, this reads "the most recent Mari thread", so a thread left over
 // from another spec changes which thread the run lands in. The lock keeps this file from running at
 // the same time as any other locked Mari-thread spec; the cleanup then starts from a clean slate.
 test.beforeEach(async ({ request }) => {
@@ -46,9 +46,10 @@ test("done marks show on each step while Mari is still working", async ({ page, 
 
   const tool = (action: string) => ({ name: "app_data", arguments: { action } });
   // Each round: the action the fake model returns, and how long it holds the response first.
+  const blockedText = "I created a character named Elara.";
   const rounds: Array<{ delayMs: number; action: Record<string, unknown> }> = [
     { delayMs: 0, action: { say: "", commands: [tool("character.list"), tool("lorebook.list")], stop: false } },
-    { delayMs: 4_000, action: { say: "", commands: [tool("persona.list")], stop: false } },
+    { delayMs: 4_000, action: { say: blockedText, commands: [tool("persona.list")], stop: false } },
     { delayMs: 4_000, action: { say: "You have no characters, lorebooks or personas yet.", commands: [], stop: true } },
     { delayMs: 0, action: { say: "Hello! Ask me anything.", commands: [], stop: true } },
   ];
@@ -140,6 +141,10 @@ test("done marks show on each step while Mari is still working", async ({ page, 
     }
     await page.screenshot({ path: "test-results/mari-live-done-marks-proof/live-done-marks-round2-1440.png" });
 
+    const liveDraft = timeline.getByText("Blocked draft", { exact: true });
+    await expect(liveDraft).toBeVisible();
+    await expect(timeline.getByText(blockedText, { exact: true })).toBeHidden();
+
     // The run ends: this phase has 3 steps (at MAX_OPEN_PHASE_STEPS), so 62h keeps it open instead of
     // folding it; its summary and "Worked for" both still carry the check.
     const finished = mariPane.locator('.mari-work-timeline[data-active="false"]').last();
@@ -150,12 +155,20 @@ test("done marks show on each step while Mari is still working", async ({ page, 
     await expect(finished.locator(".mari-work-timeline__header .mari-work-timeline__done-mark")).toBeVisible();
     await page.screenshot({ path: "test-results/mari-live-done-marks-proof/live-done-marks-finished-1440.png" });
 
-    // R13.2: the prompt she really got no longer sends her on reads just to make a card show, lets a
-    // question that needs it get a paragraph, and keeps chat.diagnose for real bad-reply complaints.
+    const savedDraft = finished.getByText("Blocked draft", { exact: true });
+    const draftText = finished.getByText(blockedText, { exact: true });
+    await expect(savedDraft).toBeVisible();
+    await expect(draftText).toBeHidden();
+    await savedDraft.click();
+    await expect(draftText).toBeVisible();
+    await page.screenshot({ path: "test-results/mari-live-done-marks-proof/blocked-draft-expanded.png" });
+    await savedDraft.click();
+    await expect(draftText).toBeHidden();
+
+    // The request sets the scope of the answer. A suggestion card alone never warrants another read.
     const systemPrompt = prompts[0] ?? "";
-    // Slice 68 shortened these rules; the checks follow its wording, same intent.
     expect(systemPrompt).toContain("only for its contents or an unknown id");
-    expect(systemPrompt).toContain("a short paragraph or steps if needed");
+    expect(systemPrompt).toContain("Match the scope of the user's request after you finish your checks");
     expect(systemPrompt).toContain("never read just to fill `detail` or `action`");
     // #7908 moved the diagnose rule into the built-in repair skill; the prompt points bad-reply complaints there.
     expect(systemPrompt).toContain("read skill `builtin-repair` with `skill.get` before you diagnose a bad reply");

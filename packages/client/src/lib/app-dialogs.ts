@@ -7,11 +7,15 @@ import {
   type ChoiceDialogState,
   type ScenarioDialogState,
 } from "../stores/dialog.store";
+import { translate } from "../localization/i18n";
+import { folderMoveOptions, folderNestTargets } from "./folder-tree";
 
 type ActiveDialogResolver = {
   kind: AppDialogState["kind"];
-  resolve: (value: boolean | string | null | void) => void;
+  resolve: (value: DialogResult) => void;
 };
+
+type DialogResult = boolean | string | null | void | { option: boolean };
 
 let activeResolver: ActiveDialogResolver | null = null;
 
@@ -37,7 +41,7 @@ function resolveFallback(kind: AppDialogState["kind"]) {
   return undefined;
 }
 
-function openDialog<T extends boolean | string | null | void>(dialog: AppDialogState): Promise<T> {
+function openDialog<T extends DialogResult>(dialog: AppDialogState): Promise<T> {
   if (activeResolver) {
     activeResolver.resolve(resolveFallback(activeResolver.kind));
     activeResolver = null;
@@ -48,12 +52,12 @@ function openDialog<T extends boolean | string | null | void>(dialog: AppDialogS
   return new Promise<T>((resolve) => {
     activeResolver = {
       kind: dialog.kind,
-      resolve: resolve as (value: boolean | string | null | void) => void,
+      resolve: resolve as (value: DialogResult) => void,
     };
   });
 }
 
-export function resolveActiveDialog(value: boolean | string | null | void) {
+export function resolveActiveDialog(value: DialogResult) {
   const resolver = activeResolver;
   activeResolver = null;
   useDialogStore.getState().closeDialog();
@@ -69,7 +73,7 @@ export function dismissActiveDialog() {
 export function showAlertDialog(options: Omit<AlertDialogState, "kind">): Promise<void> {
   return openDialog<void>({
     kind: "alert",
-    confirmLabel: "OK",
+    confirmLabel: translate("ui.dialogs.ok"),
     ...options,
   });
 }
@@ -77,10 +81,23 @@ export function showAlertDialog(options: Omit<AlertDialogState, "kind">): Promis
 export function showConfirmDialog(options: Omit<ConfirmDialogState, "kind">): Promise<boolean> {
   return openDialog<boolean>({
     kind: "confirm",
-    confirmLabel: "Confirm",
-    cancelLabel: "Cancel",
+    confirmLabel: translate("ui.dialogs.confirm"),
+    cancelLabel: translate("ui.dialogs.cancel"),
     ...options,
   });
+}
+
+/** A confirm with a checkbox. Resolves `{ option: checked }` on confirm, or null if dismissed. */
+export async function showConfirmWithOptionDialog(
+  options: Omit<ConfirmDialogState, "kind"> & { option: { label: string } },
+): Promise<{ option: boolean } | null> {
+  const result = await openDialog<boolean | { option: boolean }>({
+    kind: "confirm",
+    confirmLabel: translate("ui.dialogs.confirm"),
+    cancelLabel: translate("ui.dialogs.cancel"),
+    ...options,
+  });
+  return result && typeof result === "object" ? result : null;
 }
 
 export function confirmNonEmptyFolderDelete(
@@ -94,8 +111,8 @@ export function confirmNonEmptyFolderDelete(
 export function showPromptDialog(options: Omit<PromptDialogState, "kind">): Promise<string | null> {
   return openDialog<string | null>({
     kind: "prompt",
-    confirmLabel: "Confirm",
-    cancelLabel: "Cancel",
+    confirmLabel: translate("ui.dialogs.confirm"),
+    cancelLabel: translate("ui.dialogs.cancel"),
     ...options,
   });
 }
@@ -104,7 +121,7 @@ export function showPromptDialog(options: Omit<PromptDialogState, "kind">): Prom
 export function showChoiceDialog(options: Omit<ChoiceDialogState, "kind">): Promise<string | null> {
   return openDialog<string | null>({
     kind: "choice",
-    cancelLabel: "Cancel",
+    cancelLabel: translate("ui.dialogs.cancel"),
     ...options,
   });
 }
@@ -117,7 +134,113 @@ export function showChoiceDialog(options: Omit<ChoiceDialogState, "kind">): Prom
 export function showScenarioDialog(options: Omit<ScenarioDialogState, "kind">): Promise<string | null> {
   return openDialog<string | null>({
     kind: "scenario",
-    cancelLabel: "Cancel",
+    cancelLabel: translate("ui.dialogs.cancel"),
     ...options,
   });
+}
+
+export interface MoveFolderOption {
+  id: string;
+  name: string;
+  /** The folder it sits inside (#10402): the choice lists folders as a tree, each named by its path. */
+  parentId?: string | null;
+}
+
+/** Prompts for a short folder name, returning the trimmed non-empty string or null when cancelled/blank. */
+export async function promptNewFolderName(t: (key: string) => string = translate): Promise<string | null> {
+  const raw = await showPromptDialog({
+    title: t("ui.folders.newTitle"),
+    message: t("ui.folders.newMessage"),
+    placeholder: t("ui.folders.namePlaceholder"),
+    confirmLabel: t("ui.folders.create"),
+    cancelLabel: t("ui.dialogs.cancel"),
+  });
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/** Prompts for the name of a new folder inside `parentName` (#10402); null when cancelled or blank. */
+export async function promptNewSubfolderName(parentName: string): Promise<string | null> {
+  const raw = await showPromptDialog({
+    title: translate("ui.folders.newSubfolder"),
+    message: translate("ui.folders.newSubfolderMessage", { name: parentName }),
+    placeholder: translate("ui.folders.namePlaceholder"),
+    confirmLabel: translate("ui.folders.create"),
+    cancelLabel: translate("ui.dialogs.cancel"),
+  });
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Prompts the user to pick a target folder (or "No folder").
+ * Returns `undefined` when dismissed, `null` for root/no folder, or the chosen folder ID.
+ */
+export async function promptMoveToFolder({
+  folders,
+  title = translate("lorebook.editor.batch.move"),
+  message,
+  noFolderLabel = translate("ui.folders.noFolder"),
+  onCreateFolder,
+}: {
+  folders: readonly MoveFolderOption[];
+  title?: string;
+  message: string;
+  noFolderLabel?: string;
+  /** Optional handler to create a new folder on the spot and return its ID (or null/undefined if cancelled). */
+  onCreateFolder?: () => Promise<string | null | undefined>;
+}): Promise<string | null | undefined> {
+  const choice = await showChoiceDialog({
+    title,
+    message,
+    choices: [
+      // Uniform tone: no folder is a recommended target, so none gets the primary highlight.
+      ...folderMoveOptions(folders).map((folder) => ({ key: folder.id, label: folder.name, tone: "accent" as const })),
+      ...(onCreateFolder
+        ? [{ key: "__create__", label: translate("ui.folders.newTitle"), tone: "accent" as const }]
+        : []),
+      { key: "__none__", label: noFolderLabel, tone: "accent" as const },
+    ],
+  });
+  if (choice === null) return undefined;
+  if (choice === "__create__") {
+    const createdId = await onCreateFolder?.();
+    return createdId ?? undefined;
+  }
+  return choice === "__none__" ? null : choice;
+}
+
+/**
+ * Prompts for the folder a folder moves into (#10402): "Top level" and every folder it may nest inside, named by
+ * path. Returns `undefined` when dismissed or when there is nowhere else to go, `null` for the top level, or the id.
+ */
+export async function promptFolderParent({
+  folders,
+  folderId,
+  folderName,
+}: {
+  folders: readonly MoveFolderOption[];
+  folderId: string;
+  folderName: string;
+}): Promise<string | null | undefined> {
+  const targets = folderNestTargets(folders, folderId);
+  const atTop = !folders.find((folder) => folder.id === folderId)?.parentId;
+  const choices = [
+    ...(atTop ? [] : [{ key: "__top__", label: translate("ui.folders.topLevel"), tone: "accent" as const }]),
+    ...targets.map((folder) => ({ key: folder.id, label: folder.name, tone: "accent" as const })),
+  ];
+  if (choices.length === 0) {
+    await showAlertDialog({
+      title: translate("ui.folders.moveFolderTitle"),
+      message: translate("ui.folders.moveFolderNowhere", { name: folderName }),
+    });
+    return undefined;
+  }
+  const choice = await showChoiceDialog({
+    title: translate("ui.folders.moveFolderTitle"),
+    message: translate("ui.folders.moveFolderMessage", { name: folderName }),
+    choices,
+  });
+  if (choice === null) return undefined;
+  return choice === "__top__" ? null : choice;
 }

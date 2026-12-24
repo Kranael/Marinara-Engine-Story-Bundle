@@ -1,16 +1,14 @@
-// ──────────────────────────────────────────────
 // Sidecar Routes — Runtime, model management,
 // and localhost llama-server inference
-// ──────────────────────────────────────────────
 
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { debugJson, logger, logDebugOverride } from "../lib/logger.js";
 import { z } from "zod";
 import { sidecarModelService } from "../services/sidecar/sidecar-model.service.js";
-import { validateLocalGgufPath } from "../services/sidecar/sidecar-model-files.js";
-import { sidecarSpeechService } from "../services/sidecar/sidecar-speech.service.js";
-import { mlxRuntimeService } from "../services/sidecar/mlx-runtime.service.js";
-import { sidecarRuntimeService } from "../services/sidecar/sidecar-runtime.service.js";
+import { validateLocalGgufPath } from "../platform/local-models/sidecar-model-files.js";
+import { sidecarSpeechService } from "../platform/local-models/sidecar-speech.service.js";
+import { mlxRuntimeService } from "../platform/local-models/mlx-runtime.service.js";
+import { sidecarRuntimeService } from "../platform/local-models/sidecar-runtime.service.js";
 import { getLocalSidecarProvider, LOCAL_SIDECAR_MODEL } from "../services/llm/local-sidecar.js";
 import {
   analyzeScene,
@@ -20,7 +18,7 @@ import {
   runTrackerPrompt,
   unloadModel,
 } from "../services/sidecar/sidecar-inference.service.js";
-import { sidecarProcessService } from "../services/sidecar/sidecar-process.service.js";
+import { sidecarProcessService } from "../platform/local-models/sidecar-process.service.js";
 import { capabilityPackageManager } from "../services/capability-packages/package-manager.service.js";
 import {
   buildSceneAnalyzerSystemPrompt,
@@ -125,7 +123,7 @@ export const sidecarRoutes: FastifyPluginAsync = async (app) => {
     temperature: z.number().min(0).max(2).optional(),
     topP: z.number().gt(0).max(1).optional(),
     topK: z.number().int().min(0).max(500).optional(),
-    maxParallelJobs: z.number().int().min(1).max(16).optional(),
+    maxParallelJobs: z.number().int().min(0).max(16).optional(),
     gpuLayers: z.number().int().min(-1).max(1024).optional(),
     kvCacheType: z.enum(["f16", "q8_0", "q4_0"]).optional(),
     enableNativeToolCalls: z.boolean().optional(),

@@ -1,13 +1,12 @@
-// ──────────────────────────────────────────────
 // Model Download Modal
 //
 // Handles curated Gemma downloads plus BYO
 // HuggingFace model selection for the local
 // sidecar runtime.
-// ──────────────────────────────────────────────
 
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   AlertTriangle,
   Check,
@@ -16,8 +15,8 @@ import {
   ChevronRight,
   Cpu,
   Download,
+  HardDrive,
   Info,
-  Loader2,
   MessageSquare,
   RotateCw,
   Search,
@@ -30,6 +29,7 @@ import {
   type SidecarRuntimePreference,
 } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal.js";
+import { useBackDismiss } from "../../hooks/use-back-dismiss";
 import { GEMMA_RESTART_MESSAGE, useSidecarStore, type SidecarTestMessageResult } from "../../stores/sidecar.store.js";
 import { cn } from "../../lib/utils";
 import { SettingsSwitch } from "../panels/settings/SettingControls";
@@ -37,19 +37,17 @@ import { PRIMARY_CLASS as PRIMARY, SECONDARY_CLASS } from "./create-connection/s
 import type { TFunction } from "i18next";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { api } from "../../lib/api-client.js";
+import { EditorTabNavigation } from "../ui/EditorTabNavigation";
+import { Select } from "../ui/Select";
+import { Spinner } from "../ui/Spinner";
+import { useLocalModels } from "../../hooks/use-local-models";
+import { formatBytes } from "../../lib/format";
 
 interface Props {
   open: boolean;
   onClose: () => void;
   /** Render the content in place (inside the Add window) instead of in its own dialog. */
   embedded?: boolean;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 function formatSpeed(bytesPerSec: number): string {
@@ -156,6 +154,7 @@ function ResponseBlock({ label, value }: { label: string; value: string }) {
 
 type SettingsScreen = "settings" | "speed" | "memory" | "replies" | "expert";
 
+const OWN_TABS = ["hf", "file"] as const;
 const LABEL = "text-xs font-medium text-[var(--muted-foreground)]";
 const HINT = "text-xs text-[var(--muted-foreground)]";
 const LIST =
@@ -274,6 +273,7 @@ function EmbeddedShell({ children }: ComponentProps<typeof Modal>) {
 
 export function ModelDownloadModal({ open, onClose, embedded }: Props) {
   const { t: localizeUi } = useUiTranslation();
+  const { data: localModels } = useLocalModels(open);
   const {
     status,
     config,
@@ -494,7 +494,7 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
       toast.success(localizeUi("ui.modals.modeldownloadmodal.localGgufSelected"));
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : localizeUi("ui.modals.modeldownloadmodal.localGgufFailed"));
+      toastError(error, localizeUi("ui.modals.modeldownloadmodal.localGgufFailed"));
       return false;
     } finally {
       setSelectingLocalModel(false);
@@ -575,7 +575,7 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
       parsedTopK < 0 ||
       parsedTopK > 500 ||
       !Number.isFinite(parsedMaxParallelJobs) ||
-      parsedMaxParallelJobs < 1 ||
+      parsedMaxParallelJobs < 0 ||
       parsedMaxParallelJobs > 16
     ) {
       return;
@@ -616,7 +616,7 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
     parsedTopK >= 0 &&
     parsedTopK <= 500 &&
     Number.isFinite(parsedMaxParallelJobs) &&
-    parsedMaxParallelJobs >= 1 &&
+    parsedMaxParallelJobs >= 0 &&
     parsedMaxParallelJobs <= 16;
   const generationSettingsDirty =
     contextSizeInput !== String(config.contextSize) ||
@@ -768,6 +768,10 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
     />
   );
   const isGroup = view === "speed" || view === "memory" || view === "replies" || view === "expert";
+  // The arrow and hardware Back are one function, on the same screens the arrow is shown on. The layer registers
+  // after the Modal's own, so a reopen straight into a sub-screen still steps back before it closes the window.
+  const stepBack = () => setScreen(isGroup && (!hasModel || changing) ? "settings" : "main");
+  useBackDismiss(open && (view === "settings" || isGroup), stepBack);
 
   let body: ReactNode;
   let footerLeft: ReactNode = null;
@@ -801,7 +805,7 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
                 aria-hidden
               >
                 {step.state === "ok" && <Check size="0.6875rem" />}
-                {step.state === "run" && <Loader2 size="1.125rem" className="animate-spin" />}
+                {step.state === "run" && <Spinner size="lg" />}
               </span>
               <span className={step.state === "wait" ? "text-[var(--muted-foreground)]" : "text-[var(--foreground)]"}>
                 {step.label}
@@ -924,21 +928,15 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
           </button>
           {choice === "own" && (
             <div className="flex flex-col gap-3 rounded-xl bg-foreground/[0.04] p-3.5">
-              <div className="mari-editor-navigation-tabs flex self-start" role="tablist">
-                {(["hf", "file"] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={ownTab === tab}
-                    data-active={ownTab === tab}
-                    className="mari-editor-tab"
-                    onClick={() => setOwnTab(tab)}
-                  >
-                    {localizeUi(`connections.builtin.tab.${tab}`)}
-                  </button>
-                ))}
-              </div>
+              <EditorTabNavigation
+                tabs={OWN_TABS.map((tab) => ({
+                  id: tab,
+                  label: localizeUi(`connections.builtin.tab.${tab}`),
+                  icon: tab === "hf" ? Download : HardDrive,
+                }))}
+                activeId={ownTab}
+                onChange={setOwnTab}
+              />
               {ownTab === "file" ? (
                 <>
                   <input
@@ -979,7 +977,7 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
                       className={SECONDARY}
                     >
                       {customModelsLoading ? (
-                        <Loader2 size="0.875rem" className="animate-spin" aria-hidden />
+                        <Spinner size="sm" aria-hidden="true" />
                       ) : (
                         <Search size="0.875rem" aria-hidden />
                       )}
@@ -1062,11 +1060,7 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
     ) : null;
     footerRight = (
       <button type="button" onClick={() => void startSetup()} disabled={primaryDisabled} className={PRIMARY}>
-        {selectingLocalModel ? (
-          <Loader2 size="0.875rem" className="animate-spin" aria-hidden />
-        ) : (
-          <Download size="0.875rem" aria-hidden />
-        )}
+        {selectingLocalModel ? <Spinner size="sm" aria-hidden="true" /> : <Download size="0.875rem" aria-hidden />}
         {primaryLabel}
       </button>
     );
@@ -1103,7 +1097,7 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
               className={SECONDARY}
             >
               {testMessagePending ? (
-                <Loader2 size="0.875rem" className="animate-spin" aria-hidden />
+                <Spinner size="sm" aria-hidden="true" />
               ) : (
                 <MessageSquare size="0.875rem" aria-hidden />
               )}
@@ -1234,18 +1228,16 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
                 </p>
               ) : (
                 <>
-                  <select
+                  <Select
                     value={config.runtimePreference}
-                    aria-label={localizeUi("ui.modals.modeldownloadmodal.runtimeTarget")}
-                    onChange={(event) => handleRuntimePreferenceChange(event.target.value as SidecarRuntimePreference)}
+                    label={localizeUi("ui.modals.modeldownloadmodal.runtimeTarget")}
+                    onChange={(next) => handleRuntimePreferenceChange(next as SidecarRuntimePreference)}
                     className="mari-editor-field w-full px-3 py-2 text-sm"
-                  >
-                    {runtimePreferenceOptions.map((option) => (
-                      <option key={option} value={option}>
-                        {formatRuntimePreferenceLabel(option, localizeUi, platform)}
-                      </option>
-                    ))}
-                  </select>
+                    options={runtimePreferenceOptions.map((option) => ({
+                      value: option,
+                      label: formatRuntimePreferenceLabel(option, localizeUi, platform),
+                    }))}
+                  />
                   <p className={HINT}>
                     {localizeUi("ui.modals.modeldownloadmodal.pickTheGpuFamilyYouActuallyWantMarinaraTo")}
                   </p>
@@ -1320,21 +1312,14 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
             </Field>
             {activeBackend !== "mlx" && (
               <Field label={localizeUi("ui.modals.modeldownloadmodal.kvCacheType")}>
-                <select
+                <Select
                   value={config.kvCacheType ?? "f16"}
-                  aria-label={localizeUi("ui.modals.modeldownloadmodal.kvCacheType")}
-                  onChange={(event) =>
-                    void updateConfig({ kvCacheType: event.target.value as "f16" | "q8_0" | "q4_0" })
-                  }
+                  label={localizeUi("ui.modals.modeldownloadmodal.kvCacheType")}
+                  onChange={(next) => void updateConfig({ kvCacheType: next as "f16" | "q8_0" | "q4_0" })}
                   disabled={isBlockingSetup}
                   className="mari-editor-field w-full px-3 py-2 text-sm"
-                >
-                  {(["f16", "q8_0", "q4_0"] as const).map((type) => (
-                    <option key={type} value={type}>
-                      {type}
-                    </option>
-                  ))}
-                </select>
+                  options={(["f16", "q8_0", "q4_0"] as const).map((type) => ({ value: type, label: type }))}
+                />
                 <p className={HINT}>{localizeUi("ui.modals.modeldownloadmodal.kvCacheTypeHint")}</p>
               </Field>
             )}
@@ -1432,30 +1417,47 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
                 </p>
               )}
             </div>
-            <Field label={localizeUi("ui.connections.connectioneditor.maxParallelAgentJobs")}>
-              <div className="w-28">
-                {numberInput(
-                  localizeUi("ui.connections.connectioneditor.maxParallelAgentJobs"),
-                  maxParallelJobsInput,
-                  setMaxParallelJobsInput,
-                  "2",
+            <Field label={localizeUi("connections.localModels.atOnce")}>
+              {/* Auto (0) is the default: two where the second slot's context fits in memory, otherwise one. */}
+              <Select
+                value={maxParallelJobsInput}
+                onChange={(next) => setMaxParallelJobsInput(next)}
+                label={localizeUi("connections.localModels.atOnce")}
+                className="mari-editor-field w-full max-w-[14rem] px-3 py-2 text-sm max-sm:max-w-none"
+                options={[
+                  {
+                    value: "0",
+                    label: localizeUi("connections.localModels.atOnceAuto", {
+                      count: localModels?.parallel?.effective ?? 2,
+                    }),
+                  },
+                  ...["1", "2", "3", "4", "6", "8"].map((count) => ({ value: count, label: count })),
+                  ...(!["0", "1", "2", "3", "4", "6", "8"].includes(maxParallelJobsInput) && maxParallelJobsInput
+                    ? [{ value: maxParallelJobsInput, label: maxParallelJobsInput }]
+                    : []),
+                ]}
+              />
+              <p className={HINT}>
+                {maxParallelJobsInput === "0" && localModels?.parallel?.reason && (
+                  <span className="block">
+                    {localizeUi("connections.localModels.atOnceReason", { reason: localModels.parallel.reason })}
+                  </span>
                 )}
-              </div>
+                {localizeUi("connections.localModels.atOnceHint")}
+              </p>
             </Field>
             {activeBackend !== "mlx" && (
               <Field label={localizeUi("ui.modals.modeldownloadmodal.embeddingEndpoint")}>
-                <select
+                <Select
                   value={config.embeddingPooling}
-                  onChange={(event) => handleEmbeddingPoolingChange(event.target.value as SidecarEmbeddingPooling)}
-                  aria-label={localizeUi("ui.modals.modeldownloadmodal.poolingType")}
+                  onChange={(next) => handleEmbeddingPoolingChange(next as SidecarEmbeddingPooling)}
+                  label={localizeUi("ui.modals.modeldownloadmodal.poolingType")}
                   className="mari-editor-field w-full px-3 py-2 text-sm"
-                >
-                  {SIDECAR_EMBEDDING_POOLING_TYPES.map((pooling) => (
-                    <option key={pooling} value={pooling}>
-                      {formatEmbeddingPoolingLabel(pooling, localizeUi)}
-                    </option>
-                  ))}
-                </select>
+                  options={SIDECAR_EMBEDDING_POOLING_TYPES.map((pooling) => ({
+                    value: pooling,
+                    label: formatEmbeddingPoolingLabel(pooling, localizeUi),
+                  }))}
+                />
                 <p className={HINT}>
                   {localizeUi("ui.modals.modeldownloadmodal.useMeanPoolingForOpenaiCompatibleLorebookEmbeddingsRaise")}
                 </p>
@@ -1554,16 +1556,27 @@ export function ModelDownloadModal({ open, onClose, embedded }: Props) {
       <div className="mari-connection-scope flex min-h-full flex-1 flex-col" data-builtin-model={view}>
         <div className="flex flex-1 flex-col gap-4 px-4 py-4 sm:px-5">
           {subTitle && (
-            <div className="-ms-1.5 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setScreen(isGroup && (!hasModel || changing) ? "settings" : "main")}
-                aria-label={localizeUi("connections.add.back")}
-                className="mari-chrome-control mari-chrome-control--icon mari-chrome-control--quiet"
-              >
-                <ChevronLeft size="1.125rem" aria-hidden />
-              </button>
-              <h3 className="text-base font-semibold text-[var(--foreground)]">{subTitle}</h3>
+            // Pinned while the screen scrolls: the negative margins cancel the padding the row now owns, so the
+            // resting layout is unchanged. Same backing as the footer below, and the row stays a direct child here.
+            // Modal's scroller keeps its own py-4 (it outranks the p-0 above), so there the row pins at -top-4 to sit
+            // flush; the embedded shell has no scroller padding.
+            <div
+              className={cn(
+                "sticky z-10 -mx-4 -mb-2 -mt-4 bg-[var(--mari-modal-opaque-bg)] px-4 pb-2 pt-4 [background-image:linear-gradient(var(--marinara-chat-chrome-panel-bg),var(--marinara-chat-chrome-panel-bg))] sm:-mx-5 sm:px-5",
+                embedded ? "top-0" : "-top-4",
+              )}
+            >
+              <div className="-ms-1.5 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={stepBack}
+                  aria-label={localizeUi("connections.add.back")}
+                  className="mari-chrome-control mari-chrome-control--icon mari-chrome-control--quiet"
+                >
+                  <ChevronLeft size="1.125rem" aria-hidden />
+                </button>
+                <h3 className="text-base font-semibold text-[var(--foreground)]">{subTitle}</h3>
+              </div>
             </div>
           )}
           {body}

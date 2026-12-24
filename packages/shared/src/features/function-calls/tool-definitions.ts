@@ -1,7 +1,3 @@
-// ──────────────────────────────────────────────
-// Function Calling / Tool Use Types
-// ──────────────────────────────────────────────
-
 export { BUILT_IN_TOOLS } from "./tool-registry.generated.js";
 
 /** JSON Schema subset for tool parameter definitions. */
@@ -71,6 +67,8 @@ export interface CustomTool {
   /** Whether execution receives server-side context that is not exposed in the LLM tool schema. */
   includeHiddenContext: boolean;
   enabled: boolean;
+  /** True when the tool sits in a paused library folder (computed by the list route, not stored). */
+  pausedByFolder?: boolean;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;

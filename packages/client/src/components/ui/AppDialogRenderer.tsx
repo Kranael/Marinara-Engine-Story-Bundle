@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { BookOpen, Dices, Sparkles } from "lucide-react";
 import { normalizeAvatarCrop } from "@marinara-engine/shared";
 import { Modal } from "./Modal";
+import { Avatar } from "./Avatar";
+import { Checkbox } from "./Checkbox";
 import {
   CUSTOM_SCENARIO_CHOICE_PREFIX,
   SURPRISE_ME_CHOICE_KEY,
@@ -12,11 +14,15 @@ import { useDialogStore } from "../../stores/dialog.store";
 import { getAvatarCropStyle } from "../../lib/utils";
 import { useTranslation as useUiTranslation } from "react-i18next";
 
-function getDialogTitle(kind: "alert" | "confirm" | "prompt" | "choice" | "scenario", title?: string) {
+function getDialogTitle(
+  kind: "alert" | "confirm" | "prompt" | "choice" | "scenario",
+  localizeUi: (key: string) => string,
+  title?: string,
+) {
   if (title) return title;
-  if (kind === "alert") return "Notice";
-  if (kind === "prompt") return "Input Required";
-  return "Confirm Action";
+  if (kind === "alert") return localizeUi("ui.dialogs.noticeTitle");
+  if (kind === "prompt") return localizeUi("ui.dialogs.inputRequiredTitle");
+  return localizeUi("ui.dialogs.confirmActionTitle");
 }
 
 export function AppDialogRenderer() {
@@ -24,8 +30,14 @@ export function AppDialogRenderer() {
   const dialog = useDialogStore((state) => state.dialog);
   const [promptValue, setPromptValue] = useState("");
   const promptInputRef = useRef<HTMLInputElement>(null);
+  const [optionChecked, setOptionChecked] = useState(false);
   const [customScenarioMode, setCustomScenarioMode] = useState(false);
   const [customScenarioText, setCustomScenarioText] = useState("");
+
+  // Every new dialog starts with its option unticked.
+  useEffect(() => {
+    setOptionChecked(false);
+  }, [dialog]);
 
   useEffect(() => {
     if (dialog?.kind !== "prompt") {
@@ -54,35 +66,42 @@ export function AppDialogRenderer() {
     return () => window.clearTimeout(timer);
   }, [dialog]);
 
-  if (!dialog) return null;
+  // Keep the last dialog on screen while Modal plays its exit animation, then Modal unmounts itself.
+  const [shown, setShown] = useState(dialog);
+  if (dialog && dialog !== shown) setShown(dialog);
+  if (!shown) return null;
 
   const confirmToneClass =
-    dialog.tone === "destructive" || dialog.tone === "accent"
-      ? "mari-chrome-control mari-chrome-control--primary"
-      : "bg-[var(--primary)] text-white hover:bg-[var(--primary)]/85";
-  const chatControlClass = dialog.chatStyle ? "mari-chat-style-control" : "";
+    shown.tone === "destructive"
+      ? "mari-chrome-control--danger border font-semibold"
+      : shown.tone === "accent"
+        ? "mari-chrome-control mari-chrome-control--primary"
+        : "bg-[var(--primary)] text-white hover:bg-[var(--primary)]/85";
+  const chatControlClass = shown.chatStyle ? "mari-chat-style-control" : "";
 
   return (
     // chatFloatingPanel: app dialogs are topmost confirmations — clicking them
     // must never register as an outside click that closes a chat drawer (and
     // unmounts the very modal whose dirty-draft guard opened the dialog).
-    // topLayer: they also open above every overlay, including package screens.
+    // App dialogs also open above the UI Editor and other overlays.
     <Modal
-      open
+      open={dialog !== null}
       onClose={dismissActiveDialog}
-      title={getDialogTitle(dialog.kind, dialog.title)}
-      width={dialog.kind === "scenario" ? "max-w-2xl" : "max-w-sm"}
+      title={getDialogTitle(shown.kind, localizeUi, shown.title)}
+      width={shown.kind === "scenario" ? "max-w-2xl" : "max-w-sm"}
+      testId={shown.testId}
       chatFloatingPanel
-      testId={dialog.testId}
-      topLayer
-      panelClassName={dialog.chatStyle ? "mari-chat-style-surface mari-chat-action-panel" : undefined}
+      layer="app-dialog"
+      pullToClose={false}
+      closeButtonClassName="max-sm:hidden"
+      panelClassName={shown.chatStyle ? "mari-chat-style-surface mari-chat-action-panel" : undefined}
     >
       <div className="space-y-4">
         <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--foreground)]">
-          {dialog.message}
+          {shown.message}
         </p>
 
-        {dialog.kind === "prompt" && (
+        {shown.kind === "prompt" && (
           <form
             className="space-y-4"
             onSubmit={(event) => {
@@ -90,10 +109,10 @@ export function AppDialogRenderer() {
               resolveActiveDialog(promptValue);
             }}
           >
-            {dialog.previewImageUrl && (
+            {shown.previewImageUrl && (
               <div className="flex justify-center">
                 <img
-                  src={dialog.previewImageUrl}
+                  src={shown.previewImageUrl}
                   alt={localizeUi("settings.notifications.customSound.actions.preview")}
                   className="max-h-24 max-w-[8rem] rounded-md object-contain ring-1 ring-[var(--border)]"
                 />
@@ -104,68 +123,75 @@ export function AppDialogRenderer() {
               data-testid="app-dialog-prompt-input"
               value={promptValue}
               onChange={(event) => setPromptValue(event.target.value)}
-              placeholder={dialog.placeholder}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-sm text-[var(--foreground)] outline-none transition-colors focus:border-[var(--primary)]"
+              placeholder={shown.placeholder}
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-sm text-[var(--foreground)] outline-none max-sm:text-base transition-colors focus:border-[var(--primary)]"
             />
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-row-reverse items-center justify-start gap-2 max-sm:flex-col max-sm:items-stretch">
+              <button
+                type="submit"
+                data-testid="app-dialog-confirm-button"
+                className={`rounded-lg px-3 py-2 max-sm:py-3 text-sm font-medium transition-colors ${confirmToneClass}`}
+              >
+                {shown.confirmLabel ?? "Confirm"}
+              </button>
               <button
                 type="button"
                 data-testid="app-dialog-cancel-button"
                 onClick={dismissActiveDialog}
-                className="rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                className="rounded-lg px-3 py-2 max-sm:py-3 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
               >
-                {dialog.cancelLabel ?? "Cancel"}
-              </button>
-              <button
-                type="submit"
-                data-testid="app-dialog-confirm-button"
-                className={`rounded-lg px-3 py-2 text-sm font-medium transition-colors ${confirmToneClass}`}
-              >
-                {dialog.confirmLabel ?? "Confirm"}
+                {shown.cancelLabel ?? "Cancel"}
               </button>
             </div>
           </form>
         )}
 
-        {dialog.kind === "confirm" && (
+        {shown.kind === "confirm" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                data-testid="app-dialog-cancel-button"
-                onClick={dismissActiveDialog}
-                className={`rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] ${chatControlClass}`}
-              >
-                {dialog.cancelLabel ?? "Cancel"}
-              </button>
+            {shown.option && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-[var(--foreground)] sm:min-h-7">
+                <Checkbox checked={optionChecked} onChange={(event) => setOptionChecked(event.target.checked)} />
+                <span className="min-w-0 flex-1">{shown.option.label}</span>
+              </label>
+            )}
+            <div className="flex flex-row-reverse items-center justify-start gap-2 max-sm:flex-col max-sm:items-stretch">
               <button
                 type="button"
                 data-testid="app-dialog-confirm-button"
-                onClick={() => resolveActiveDialog(true)}
-                className={`rounded-lg px-3 py-2 text-sm font-medium transition-colors ${confirmToneClass} ${chatControlClass}`}
+                onClick={() => resolveActiveDialog(shown.option ? { option: optionChecked } : true)}
+                className={`rounded-lg px-3 py-2 max-sm:py-3 text-sm font-medium transition-colors ${confirmToneClass} ${chatControlClass}`}
               >
-                {dialog.confirmLabel ?? "Confirm"}
+                {shown.confirmLabel ?? "Confirm"}
+              </button>
+              <button
+                type="button"
+                data-autofocus
+                data-testid="app-dialog-cancel-button"
+                onClick={dismissActiveDialog}
+                className={`rounded-lg px-3 py-2 max-sm:py-3 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] ${chatControlClass}`}
+              >
+                {shown.cancelLabel ?? "Cancel"}
               </button>
             </div>
           </div>
         )}
 
-        {dialog.kind === "alert" && (
-          <div className="flex items-center justify-end">
+        {shown.kind === "alert" && (
+          <div className="flex items-center justify-end max-sm:flex-col max-sm:items-stretch">
             <button
               type="button"
               onClick={() => resolveActiveDialog(undefined)}
-              className={`rounded-lg px-3 py-2 text-sm font-medium transition-colors ${confirmToneClass}`}
+              className={`rounded-lg px-3 py-2 max-sm:py-3 text-sm font-medium transition-colors ${confirmToneClass}`}
             >
-              {dialog.confirmLabel ?? "OK"}
+              {shown.confirmLabel ?? "OK"}
             </button>
           </div>
         )}
 
-        {dialog.kind === "choice" && (
+        {shown.kind === "choice" && (
           <div className="space-y-2">
             <div className="max-h-[50vh] space-y-2 overflow-y-auto">
-              {dialog.choices.map((choice, i) =>
+              {shown.choices.map((choice, i) =>
                 choice.avatar ? (
                   <button
                     key={choice.key}
@@ -173,24 +199,15 @@ export function AppDialogRenderer() {
                     onClick={() => resolveActiveDialog(choice.key)}
                     className="flex w-full items-center gap-3 rounded-lg border border-[var(--border)] px-3 py-2 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--accent)]"
                   >
-                    {choice.avatar.url ? (
-                      <span className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-full">
-                        <img
-                          src={choice.avatar.url}
-                          alt=""
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                          style={getAvatarCropStyle(choice.avatar.crop)}
-                        />
-                      </span>
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-xs font-bold"
-                      >
-                        {choice.label[0]}
-                      </span>
-                    )}
+                    <Avatar
+                      src={choice.avatar.url}
+                      crop={choice.avatar.crop}
+                      size="xl"
+                      loading="lazy"
+                      fallbackFrameClassName="bg-[var(--accent)]"
+                      fallbackClassName="text-xs font-bold"
+                      fallback={choice.label[0]}
+                    />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{choice.label}</span>
                       {choice.description && (
@@ -206,11 +223,13 @@ export function AppDialogRenderer() {
                     type="button"
                     onClick={() => resolveActiveDialog(choice.key)}
                     className={`w-full rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                      choice.tone === "destructive" || choice.tone === "accent"
-                        ? "mari-chrome-control mari-chrome-control--primary"
-                        : i === 0
-                          ? "bg-[var(--primary)] text-white hover:bg-[var(--primary)]/85"
-                          : "ring-1 ring-[var(--border)] text-[var(--foreground)] hover:bg-[var(--accent)]"
+                      choice.tone === "destructive"
+                        ? "mari-chrome-control--danger border font-semibold"
+                        : choice.tone === "accent"
+                          ? "mari-chrome-control mari-chrome-control--primary"
+                          : i === 0 && !shown.choices.some((c) => c.tone)
+                            ? "bg-[var(--primary)] text-white hover:bg-[var(--primary)]/85"
+                            : "ring-1 ring-[var(--border)] text-[var(--foreground)] hover:bg-[var(--accent)]"
                     }`}
                   >
                     {choice.label}
@@ -223,19 +242,19 @@ export function AppDialogRenderer() {
               onClick={dismissActiveDialog}
               className="w-full rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
             >
-              {dialog.cancelLabel ?? "Cancel"}
+              {shown.cancelLabel ?? "Cancel"}
             </button>
           </div>
         )}
 
-        {dialog.kind === "scenario" && !customScenarioMode && (
+        {shown.kind === "scenario" && !customScenarioMode && (
           <div className="space-y-3">
             <div className="grid max-h-[60vh] grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3">
               {/* Static first card — always the default, AI-improvised opening.
                   There is no "None"/empty scenario state anymore; dismissing
                   the dialog resolves to this same key (see resolveFallback in
                   lib/app-dialogs.ts). */}
-              {[{ key: SURPRISE_ME_CHOICE_KEY, title: "", imagePath: null, avatarCrop: null }, ...dialog.scenarios].map(
+              {[{ key: SURPRISE_ME_CHOICE_KEY, title: "", imagePath: null, avatarCrop: null }, ...shown.scenarios].map(
                 (scenario) => {
                   const isSurpriseMe = scenario.key === SURPRISE_ME_CHOICE_KEY;
                   return (
@@ -281,7 +300,7 @@ export function AppDialogRenderer() {
                 },
               )}
             </div>
-            {dialog.allowCustomScenario && (
+            {shown.allowCustomScenario && (
               <button
                 type="button"
                 data-testid="app-dialog-custom-scenario-button"
@@ -289,7 +308,7 @@ export function AppDialogRenderer() {
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:border-[var(--ring)] hover:bg-[var(--accent)] hover:text-[var(--accent-foreground)]"
               >
                 <Sparkles size="0.875rem" />
-                {dialog.customScenarioLabel ?? "Custom Scenario"}
+                {shown.customScenarioLabel ?? "Custom Scenario"}
               </button>
             )}
             <button
@@ -298,18 +317,18 @@ export function AppDialogRenderer() {
               onClick={dismissActiveDialog}
               className="w-full rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
             >
-              {dialog.cancelLabel ?? "Cancel"}
+              {shown.cancelLabel ?? "Cancel"}
             </button>
           </div>
         )}
 
-        {dialog.kind === "scenario" && customScenarioMode && (
+        {shown.kind === "scenario" && customScenarioMode && (
           <div className="space-y-3">
             <textarea
               data-testid="app-dialog-custom-scenario-input"
               value={customScenarioText}
               onChange={(event) => setCustomScenarioText(event.target.value)}
-              placeholder={dialog.customScenarioPlaceholder ?? "Describe how the story should begin…"}
+              placeholder={shown.customScenarioPlaceholder ?? "Describe how the story should begin…"}
               rows={5}
               autoFocus
               className="w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-sm text-[var(--foreground)] outline-none transition-colors focus:border-[var(--primary)]"
@@ -321,7 +340,7 @@ export function AppDialogRenderer() {
                 onClick={() => setCustomScenarioMode(false)}
                 className="rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
               >
-                {dialog.cancelLabel ?? "Cancel"}
+                {shown.cancelLabel ?? "Cancel"}
               </button>
               <button
                 type="button"
@@ -330,7 +349,7 @@ export function AppDialogRenderer() {
                 onClick={() => resolveActiveDialog(`${CUSTOM_SCENARIO_CHOICE_PREFIX}${customScenarioText.trim()}`)}
                 className={`rounded-lg px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${confirmToneClass}`}
               >
-                {dialog.customScenarioConfirmLabel ?? "Start Scenario"}
+                {shown.customScenarioConfirmLabel ?? "Start Scenario"}
               </button>
             </div>
           </div>

@@ -1,7 +1,7 @@
-import type { ChildProcess } from "node:child_process";
-import { appendFile, open, readFile, stat } from "node:fs/promises";
+import { sleep } from "../../utils/sleep.js";
 import type { DB } from "../../db/connection.js";
 import { logger } from "../../lib/logger.js";
+import { appendTextFile, fileInfo, openFileForReading, readTextFile } from "../../platform/files.js";
 import { createAppSettingsStorage } from "../storage/app-settings.storage.js";
 import { createPersonalExtensionSettingsStorage } from "./personal-extension-settings.service.js";
 import { createPersonalExtensionsStorage } from "./personal-extension-storage.service.js";
@@ -13,7 +13,7 @@ import {
 import {
   spawnSandboxedPersonalExtension,
   type SandboxedPersonalExtensionProcess,
-} from "./personal-extension-sandbox.js";
+} from "../../platform/personal-extension-sandbox.js";
 import {
   extractProtocolLines,
   resolveSandboxPollDelay,
@@ -29,11 +29,11 @@ type ActiveExtension = {
   id: string;
   contentHash: string;
   name: string;
-  child: ChildProcess;
+  child: SandboxedPersonalExtensionProcess["child"];
   sandbox: SandboxedPersonalExtensionProcess;
   expectedStop: boolean;
-  watchdog: NodeJS.Timeout | null;
-  outputPoller: NodeJS.Timeout | null;
+  watchdog: ReturnType<typeof setTimeout> | null;
+  outputPoller: ReturnType<typeof setTimeout> | null;
   inputQueue: Promise<void>;
   /** Lets send() flip the adaptive output poll back to the hot cadence. */
   onTraffic: (() => void) | null;
@@ -300,7 +300,7 @@ export class PersonalServerExtensionRuntime {
 
   private send(active: ActiveExtension, message: unknown) {
     const serialized = `${JSON.stringify(message)}\n`;
-    active.inputQueue = active.inputQueue.then(() => appendFile(active.sandbox.protocol.inputPath, serialized, "utf8"));
+    active.inputQueue = active.inputQueue.then(() => appendTextFile(active.sandbox.protocol.inputPath, serialized));
     // Host->runner traffic predicts a reply on the output file; flip the
     // adaptive output poll back to the hot cadence so it lands fast (#4706).
     active.onTraffic?.();
@@ -361,9 +361,9 @@ export class PersonalServerExtensionRuntime {
     let watchdogTickGeneration = 0;
     let messageWindowStartedAt = Date.now();
     let messageCount = 0;
-    let outputHandle: Awaited<ReturnType<typeof open>>;
+    let outputHandle: Awaited<ReturnType<typeof openFileForReading>>;
     try {
-      outputHandle = await open(sandbox.protocol.outputPath, "r");
+      outputHandle = await openFileForReading(sandbox.protocol.outputPath);
     } catch (error) {
       child.off("error", earlyErrorHandler);
       child.off("close", earlyCloseHandler);
@@ -378,7 +378,7 @@ export class PersonalServerExtensionRuntime {
       const tickGeneration = ++watchdogTickGeneration;
       const resumedAfterPause = shouldGrantSandboxResumeGrace(watchdogTickAt, lastWatchdogTickAt);
       lastWatchdogTickAt = watchdogTickAt;
-      void Promise.all([stat(sandbox.protocol.heartbeatPath), stat(sandbox.protocol.errorPath)])
+      void Promise.all([fileInfo(sandbox.protocol.heartbeatPath), fileInfo(sandbox.protocol.errorPath)])
         .then(([heartbeatStats, errorStats]) => {
           if (tickGeneration !== watchdogTickGeneration || active.expectedStop) return;
           if (heartbeatStats.size > MAX_HEARTBEAT_BYTES || errorStats.size > MAX_ERROR_LOG_BYTES) {
@@ -557,7 +557,7 @@ export class PersonalServerExtensionRuntime {
             // check, and before cleanup rm-rf's the sandbox dir: with adaptive
             // polling the last messages (including a `fatal` explaining the
             // exit) may still be sitting unread in the output file (#4706).
-            while (pollingOutput) await new Promise((resolve) => setTimeout(resolve, 10));
+            while (pollingOutput) await sleep(10);
             await pollOutput();
           }
           // Fully close the handle before cleanup removes the directory it
@@ -568,7 +568,7 @@ export class PersonalServerExtensionRuntime {
             logger.warn(error, "[personal-extensions] Failed to close sandbox output handle");
           }
           if (options.drain && !active.expectedStop) {
-            const diagnostics = await readFile(sandbox.protocol.errorPath, "utf8").catch(() => "");
+            const diagnostics = await readTextFile(sandbox.protocol.errorPath).catch(() => "");
             const detail =
               diagnostics.trim() || `Sandbox exited with ${options.signal ?? options.code ?? "unknown status"}`;
             fail(detail);

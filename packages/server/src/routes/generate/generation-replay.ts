@@ -1,4 +1,5 @@
 import { stripGenerationGuideInstruction, type GenerationGuideSource } from "@marinara-engine/shared";
+import { trimmedStringOrNull } from "../../utils/large-json.js";
 
 export type GenerationReplayGuideSource = GenerationGuideSource;
 
@@ -11,7 +12,10 @@ export interface GenerationReplay {
   impersonatePresetId?: string | null;
   impersonateConnectionId?: string | null;
   impersonateBlockAgents?: boolean;
+  impersonatePublicFaces?: boolean;
   impersonatePromptTemplate?: string | null;
+  /** Answered despite the schedule (#10980): a regenerated reply keeps the same prompt. */
+  presenceBypass?: "reply-now" | "story";
 }
 
 export interface GenerationReplayInput {
@@ -23,17 +27,15 @@ export interface GenerationReplayInput {
   impersonatePresetId?: string | null;
   impersonateConnectionId?: string | null;
   impersonateBlockAgents?: boolean;
+  impersonatePublicFaces?: boolean;
   impersonatePromptTemplate?: string | null;
+  presenceBypass?: "reply-now" | "story" | null;
 }
 
 const GUIDE_SOURCES = new Set<GenerationReplayGuideSource>(["narrator", "guide", "game_start"]);
 
 function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
-}
-
-function asTrimmedNonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 function asGuideSource(value: unknown): GenerationReplayGuideSource | null {
@@ -44,6 +46,10 @@ function asGuideSource(value: unknown): GenerationReplayGuideSource | null {
 
 function asNarrativeDirectorMode(value: unknown): "natural" | "random" | null {
   return value === "natural" || value === "random" ? value : null;
+}
+
+function asPresenceBypass(value: unknown): "reply-now" | "story" | null {
+  return value === "reply-now" || value === "story" ? value : null;
 }
 
 export function buildGenerationReplay(input: GenerationReplayInput): GenerationReplay | null {
@@ -59,17 +65,21 @@ export function buildGenerationReplay(input: GenerationReplayInput): GenerationR
   const narrativeDirectorMode = asNarrativeDirectorMode(input.narrativeDirectorMode);
   if (narrativeDirectorMode) replay.narrativeDirectorMode = narrativeDirectorMode;
 
+  const presenceBypass = asPresenceBypass(input.presenceBypass);
+  if (presenceBypass) replay.presenceBypass = presenceBypass;
+
   if (input.impersonate === true) {
     replay.impersonate = true;
     replay.userMessage = asNonEmptyString(input.userMessage);
 
-    const impersonatePresetId = asTrimmedNonEmptyString(input.impersonatePresetId);
+    const impersonatePresetId = trimmedStringOrNull(input.impersonatePresetId);
     if (impersonatePresetId) replay.impersonatePresetId = impersonatePresetId;
 
-    const impersonateConnectionId = asTrimmedNonEmptyString(input.impersonateConnectionId);
+    const impersonateConnectionId = trimmedStringOrNull(input.impersonateConnectionId);
     if (impersonateConnectionId) replay.impersonateConnectionId = impersonateConnectionId;
 
     if (input.impersonateBlockAgents === true) replay.impersonateBlockAgents = true;
+    if (input.impersonatePublicFaces === true) replay.impersonatePublicFaces = true;
 
     const impersonatePromptTemplate = asNonEmptyString(input.impersonatePromptTemplate);
     if (impersonatePromptTemplate) replay.impersonatePromptTemplate = impersonatePromptTemplate;
@@ -88,10 +98,12 @@ export function normalizeGenerationReplay(value: unknown): GenerationReplay | nu
     generationGuide: asNonEmptyString(raw.generationGuide),
     generationGuideSource: asGuideSource(raw.generationGuideSource),
     narrativeDirectorMode: asNarrativeDirectorMode(raw.narrativeDirectorMode),
-    impersonatePresetId: asTrimmedNonEmptyString(raw.impersonatePresetId),
-    impersonateConnectionId: asTrimmedNonEmptyString(raw.impersonateConnectionId),
+    impersonatePresetId: trimmedStringOrNull(raw.impersonatePresetId),
+    impersonateConnectionId: trimmedStringOrNull(raw.impersonateConnectionId),
     impersonateBlockAgents: raw.impersonateBlockAgents === true,
+    impersonatePublicFaces: raw.impersonatePublicFaces === true,
     impersonatePromptTemplate: asNonEmptyString(raw.impersonatePromptTemplate),
+    presenceBypass: asPresenceBypass(raw.presenceBypass),
   });
 }
 
@@ -126,18 +138,23 @@ export function applyGenerationReplayToRegenerateInput(
       applied = true;
     }
 
-    if (!asTrimmedNonEmptyString(input.impersonatePresetId) && replay.impersonatePresetId) {
+    if (!trimmedStringOrNull(input.impersonatePresetId) && replay.impersonatePresetId) {
       input.impersonatePresetId = replay.impersonatePresetId;
       applied = true;
     }
 
-    if (!asTrimmedNonEmptyString(input.impersonateConnectionId) && replay.impersonateConnectionId) {
+    if (!trimmedStringOrNull(input.impersonateConnectionId) && replay.impersonateConnectionId) {
       input.impersonateConnectionId = replay.impersonateConnectionId;
       applied = true;
     }
 
     if (input.impersonateBlockAgents !== true && replay.impersonateBlockAgents === true) {
       input.impersonateBlockAgents = true;
+      applied = true;
+    }
+
+    if (input.impersonatePublicFaces !== true && replay.impersonatePublicFaces === true) {
+      input.impersonatePublicFaces = true;
       applied = true;
     }
 
@@ -155,6 +172,11 @@ export function applyGenerationReplayToRegenerateInput(
 
   if (!asNarrativeDirectorMode(input.narrativeDirectorMode) && replay.narrativeDirectorMode) {
     input.narrativeDirectorMode = replay.narrativeDirectorMode;
+    applied = true;
+  }
+
+  if (!asPresenceBypass(input.presenceBypass) && replay.presenceBypass) {
+    input.presenceBypass = replay.presenceBypass;
     applied = true;
   }
 

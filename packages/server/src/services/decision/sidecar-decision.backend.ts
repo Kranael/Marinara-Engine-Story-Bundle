@@ -31,9 +31,12 @@ import {
   recordThinkingAnswer,
 } from "./decision-thinking-cache.js";
 import { whenDecisionServerFree } from "./decision-server-queue.js";
+import { runOnMainModel } from "../sidecar/main-model-turns.js";
+import { localModels } from "../sidecar/local-models.js";
 import { type ResolvedDecisionSlot } from "./decision-slots.js";
 import { isDirectAnswer, readLogprobAnswer, readWordAnswer, type TopLogprob } from "./logprob-answer.js";
 import { isRefusedFetch, postDecisionRequest, type NoulQuestion } from "./system-one.client.js";
+import { isDebugAgentsEnabled } from "../../config/runtime-config.js";
 
 const SYSTEM_PROMPT =
   "You answer one question about the conversation below. Reply with exactly one word: yes or no. Do not explain, and do not write anything else.";
@@ -93,6 +96,18 @@ export function connectionChatTarget(id: string, label: string, connection: Deci
 }
 
 /** Every caller asking the same server shares its queue. */
+/**
+ * A question to one of Marinara's own models takes its turn there (the built-in model
+ * ranks it by the caller's context) and counts as use, so the model is not unloaded for
+ * being idle mid-question. A chat connection is left alone.
+ */
+function onLocalSlot<T>(slot: ChatDecisionTarget, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  if (slot.connection) return work();
+  if (slot.modelIdentity.startsWith("primary:")) return runOnMainModel(undefined, signal, work);
+  if (slot.modelIdentity.startsWith("utility:")) return localModels.manager.track("utility", work);
+  return work();
+}
+
 function serverKey(slot: ChatDecisionTarget): string {
   return slot.connection?.endpoint ?? slot.baseUrl;
 }
@@ -148,7 +163,7 @@ async function askOnce(
     diagnostics.inspection.requests.push(trace);
     if (diagnostics.inspection.mode === "inspect") return null;
   }
-  const debug = diagnostics.debugMode === true || process.env.DEBUG_AGENTS === "true";
+  const debug = diagnostics.debugMode === true || isDebugAgentsEnabled();
   const source = connection ? "Chat connection" : "Local";
   logDebugOverride(debug, "[decision] %s request:\n%s", source, debugJson(body));
   const finish = (answer: SidecarAnswer | null, error?: string) => {
@@ -178,7 +193,7 @@ async function askOnce(
   let response: Response;
   try {
     response = connection
-      ? await postDecisionRequest(connection.endpoint, connection.apiKey, body, combined)
+      ? await postDecisionRequest(connection.endpoint, connection.apiKey, body, combined, connection.headers)
       : await fetch(`${slot.baseUrl}/v1/chat/completions`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -294,7 +309,7 @@ export async function askSidecarNoulQuestions(
       // Each statement's time limit starts once the server can work on it, not while it
       // waits behind the others for one of llama-server's slots.
       const probability = await whenDecisionServerFree(serverKey(args.slot), args.slot.serverSlots, args.signal, () =>
-        askQuestion(args.slot, args.state, question, args.signal, args),
+        onLocalSlot(args.slot, args.signal, () => askQuestion(args.slot, args.state, question, args.signal, args)),
       );
       if (probability !== null) answers.set(question.id, probability);
     }),
@@ -316,7 +331,9 @@ export async function probeDecisionSlot(
 }> {
   // Timed from when the server can take it, so a Test clicked during a busy turn
   // reports how long the model takes to answer, not how long it queued.
-  return whenDecisionServerFree(serverKey(slot), slot.serverSlots, signal, () => probeOnce(slot, signal));
+  return whenDecisionServerFree(serverKey(slot), slot.serverSlots, signal, () =>
+    onLocalSlot(slot, signal, () => probeOnce(slot, signal)),
+  );
 }
 
 async function probeOnce(slot: ChatDecisionTarget, signal: AbortSignal | undefined) {

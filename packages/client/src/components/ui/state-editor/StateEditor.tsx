@@ -1,31 +1,18 @@
-// ──────────────────────────────────────────────
 // State Editor — a reusable editor for structured state.
 // Sections list, search across every section, a JSON draft per section, and a
 // review diff before saving. Each section shows as Fields (simple values as
 // inputs) or JSON; both write the same draft. It knows nothing about where the state comes from:
 // the caller passes sections and a save function (see lib/state-editor).
-// ──────────────────────────────────────────────
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  Braces,
-  ChevronRight,
-  ListTree,
-  Loader2,
-  Lock,
-  RotateCcw,
-  Search,
-  Wand2,
-  X,
-} from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Braces, ChevronRight, Lock, RotateCcw, Wand2 } from "lucide-react";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { UnifiedLineDiff } from "../../chat/MariUnifiedDiff";
+import { StateEditModeSwitch, type StateEditMode } from "./StateEditModeSwitch";
 import { StateFieldsView } from "./StateFieldsView";
-import { StateJsonField } from "./StateJsonField";
+import { StateJsonError, StateJsonField } from "./StateJsonField";
 import { showConfirmDialog } from "../../../lib/app-dialogs";
 import { cn } from "../../../lib/utils";
+import { SearchInput } from "../SearchInput";
 import {
   collectStateChanges,
   getStateSectionDraftStatus,
@@ -41,6 +28,7 @@ import type {
   StateEditorPath,
   StateEditorSection,
 } from "../../../lib/state-editor/state-editor.types";
+import { Spinner } from "../Spinner";
 
 interface StateEditorProps {
   sections: StateEditorSection[];
@@ -57,7 +45,6 @@ interface StateEditorProps {
 }
 
 type StateEditorView = "section" | "results" | "review";
-type StateSectionMode = "fields" | "json";
 
 const SECONDARY_BUTTON =
   "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-[var(--secondary)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50";
@@ -103,7 +90,7 @@ export function StateEditor({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pendingLine, setPendingLine] = useState<number | null>(null);
-  const [mode, setMode] = useState<StateSectionMode>("fields");
+  const [mode, setMode] = useState<StateEditMode>("fields");
   const [focusPath, setFocusPath] = useState<StateEditorPath | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -351,31 +338,7 @@ export function StateEditor({
             ) : null}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-0.5">
-            <div
-              role="group"
-              aria-label={localizeUi("ui.stateEditor.editor.viewLabel")}
-              className="mr-1 inline-flex rounded-lg bg-[var(--secondary)]/60 p-0.5 ring-1 ring-[var(--border)]/60"
-            >
-              {(["fields", "json"] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setMode(option)}
-                  aria-pressed={mode === option}
-                  className={cn(
-                    "inline-flex min-h-7 items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-                    mode === option
-                      ? "bg-[var(--background)] text-[var(--foreground)] shadow-sm ring-1 ring-[var(--border)]/60"
-                      : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
-                  )}
-                >
-                  {option === "fields" ? <ListTree size="0.75rem" /> : <Braces size="0.75rem" />}
-                  {localizeUi(
-                    option === "fields" ? "ui.stateEditor.editor.viewFields" : "ui.stateEditor.editor.viewJson",
-                  )}
-                </button>
-              ))}
-            </div>
+            <StateEditModeSwitch mode={mode} onChange={setMode} className="mr-1" />
             {mode === "json" && !readOnly ? (
               <button
                 type="button"
@@ -396,16 +359,7 @@ export function StateEditor({
           </div>
         </div>
         {activeStatus?.kind === "invalid" ? (
-          <div
-            role="alert"
-            className="flex items-center gap-2 rounded-lg bg-[var(--marinara-app-accent-static)]/10 px-3 py-2 text-xs text-[var(--marinara-app-accent-static)] ring-1 ring-[var(--marinara-app-accent-static)]/30"
-          >
-            <AlertTriangle size="0.875rem" className="shrink-0" />
-            <span className="min-w-0 break-words">
-              {localizeUi("ui.stateEditor.editor.invalidJson")}
-              {activeStatus.error ? <span className="opacity-80"> {activeStatus.error}</span> : null}
-            </span>
-          </div>
+          <StateJsonError message={localizeUi("ui.stateEditor.editor.invalidJson")} detail={activeStatus.error} />
         ) : null}
         {mode === "json" ? (
           <StateJsonField
@@ -490,30 +444,13 @@ export function StateEditor({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 border-b border-[var(--border)]/60 px-4 py-3">
-        <div className="relative">
-          <Search
-            size="0.875rem"
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => handleQueryChange(event.target.value)}
-            placeholder={localizeUi("ui.stateEditor.search.placeholder")}
-            aria-label={localizeUi("ui.stateEditor.search.placeholder")}
-            className="h-9 w-full rounded-lg bg-[var(--background)] pl-8 pr-9 text-sm text-[var(--foreground)] ring-1 ring-[var(--border)] outline-none placeholder:text-[var(--muted-foreground)] focus:ring-2 focus:ring-[var(--ring)] [&::-webkit-search-cancel-button]:hidden"
-          />
-          {query ? (
-            <button
-              type="button"
-              onClick={() => handleQueryChange("")}
-              aria-label={localizeUi("ui.stateEditor.search.clear")}
-              className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
-            >
-              <X size="0.875rem" />
-            </button>
-          ) : null}
-        </div>
+        <SearchInput
+          value={query}
+          onChange={handleQueryChange}
+          label={localizeUi("ui.stateEditor.search.placeholder")}
+          placeholder={localizeUi("ui.stateEditor.search.placeholder")}
+          size="compact"
+        />
         {notice ? <div className="mt-3">{notice}</div> : null}
       </div>
 
@@ -566,7 +503,7 @@ export function StateEditor({
                 disabled={saving || changes.length === 0}
                 className={PRIMARY_BUTTON}
               >
-                {saving ? <Loader2 size="0.875rem" className="animate-spin" /> : null}
+                {saving ? <Spinner size="sm" /> : null}
                 {localizeUi("ui.stateEditor.review.save")}
               </button>
             </>

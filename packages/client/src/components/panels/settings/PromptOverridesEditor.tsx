@@ -1,8 +1,5 @@
-// ──────────────────────────────────────────────
-// Settings: registered prompt overrides editor
-// ──────────────────────────────────────────────
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, Code2, FileText, Loader2, RotateCcw, Save, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Code2, RotateCcw, Save, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { estimateTextTokens } from "@marinara-engine/shared";
 import { formatEstimatedTokens } from "../../../lib/character-token-count";
@@ -18,17 +15,20 @@ import { ApiError } from "../../../lib/api-client";
 import { showConfirmDialog } from "../../../lib/app-dialogs";
 import { cn } from "../../../lib/utils";
 import { HelpTooltip } from "../../ui/HelpTooltip";
-import { SETTINGS_BUTTON_CLASS, SETTINGS_COMPACT_PRIMARY_BUTTON_CLASS, SettingsSwitch } from "./SettingControls";
+import { Select } from "../../ui/Select";
+import { SettingsSwitch, SettingsButton } from "./SettingControls";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../../ui/Spinner";
+import { uiLocale } from "../../../lib/format";
 
 const PREFERRED_PROMPT_KEY = "conversation.selfie";
 const ROLEPLAY_GALLERY_VIDEO_DIRECTOR_PROMPT_KEY = "roleplay.galleryVideoDirector";
 
 type PromptOverridesEditorProps = {
   title?: string;
-  description?: string;
   help?: string;
   keys?: readonly string[];
+  excludeKeys?: readonly string[];
   preferredKey?: string;
   defaultOpen?: boolean;
 };
@@ -113,9 +113,9 @@ function renderTemplatePreview(
 
 export function PromptOverridesEditor({
   title = "Prompt Overrides",
-  description = "Edit the templates used by image and sprite prompt builders.",
   help = "Global templates for registered prompt builders, including the conversation selfie prompt writer.",
   keys,
+  excludeKeys,
   preferredKey = PREFERRED_PROMPT_KEY,
   defaultOpen = false,
 }: PromptOverridesEditorProps) {
@@ -129,52 +129,50 @@ export function PromptOverridesEditor({
   };
 
   return (
-    <section className="overflow-hidden rounded-xl bg-[var(--secondary)]/40 ring-1 ring-[var(--border)]">
-      <div className="flex items-start gap-2 p-3">
+    <div className="min-w-0">
+      <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={toggleOpen}
           aria-expanded={isOpen}
           aria-controls={contentId}
-          className="flex min-w-0 flex-1 items-start gap-2 rounded-lg text-left transition-colors hover:text-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
         >
           <ChevronDown
             size="0.875rem"
-            className={cn(
-              "mt-0.5 shrink-0 text-[var(--muted-foreground)] transition-transform",
-              !isOpen && "-rotate-90",
-            )}
+            aria-hidden="true"
+            className={cn("shrink-0 text-[var(--muted-foreground)] transition-transform", !isOpen && "-rotate-90")}
           />
-          <span className="min-w-0">
-            <span className="flex items-center gap-1.5">
-              <FileText size="0.75rem" className="text-[var(--muted-foreground)]" />
-              <span className="text-xs font-medium text-[var(--foreground)]">{title}</span>
-            </span>
-            <span className="mt-1 block text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
-              {description}
-            </span>
-          </span>
+          <span className="min-w-0 text-xs font-medium text-[var(--foreground)]">{title}</span>
         </button>
         <HelpTooltip text={help} />
       </div>
 
       {hasOpened && (
-        <div id={contentId} hidden={!isOpen} className="border-t border-[var(--border)]/70 p-3 pt-2.5">
-          <PromptOverridesEditorBody keys={keys} preferredKey={preferredKey} />
+        <div id={contentId} hidden={!isOpen} className="pt-2.5">
+          <PromptOverridesEditorBody keys={keys} excludeKeys={excludeKeys} preferredKey={preferredKey} />
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
-function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly string[]; preferredKey: string }) {
+function PromptOverridesEditorBody({
+  keys,
+  excludeKeys,
+  preferredKey,
+}: {
+  keys?: readonly string[];
+  excludeKeys?: readonly string[];
+  preferredKey: string;
+}) {
   const { t: localizeUi } = useUiTranslation();
   const { data: entries = [], isLoading: loadingEntries, isError: listFailed } = usePromptOverrides();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const keySet = useMemo(() => (keys ? new Set(keys) : null), [keys]);
   const filteredEntries = useMemo(
-    () => (keySet ? entries.filter((entry) => keySet.has(entry.key)) : entries),
-    [entries, keySet],
+    () => entries.filter((entry) => (!keySet || keySet.has(entry.key)) && !excludeKeys?.includes(entry.key)),
+    [entries, keySet, excludeKeys],
   );
   const selectedEntry = useMemo(
     () => filteredEntries.find((entry) => entry.key === selectedKey),
@@ -193,9 +191,13 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
   const saveOverride = useSavePromptOverride();
   const resetOverride = useResetPromptOverride();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const appliedSource = useRef<{ key: string; template: string; enabled: boolean } | null>(null);
   const [draft, setDraft] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [lastError, setLastError] = useState<string | null>(null);
+  // The key whose saved or built-in template the draft was filled from. Until it matches, Save stays off, so a draft
+  // that never loaded (a failed request) can't overwrite a saved template, blank included.
+  const [hydratedKey, setHydratedKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (selectedKey || filteredEntries.length === 0) return;
@@ -221,7 +223,14 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
   const loadingPrompt = !!selectedKey && (detailQuery.isLoading || defaultQuery.isLoading);
   const status = promptOverrideStatus(selectedEntry);
   const isDirty = draft !== sourceTemplate || enabled !== sourceEnabled;
-  const canSave = !!selectedKey && draft.trim().length > 0 && isDirty && !saveOverride.isPending && !loadingPrompt;
+  const allowEmpty = selectedEntry?.allowEmpty === true;
+  const canSave =
+    !!selectedKey &&
+    hydratedKey === selectedKey &&
+    (allowEmpty || draft.trim().length > 0) &&
+    isDirty &&
+    !saveOverride.isPending &&
+    !loadingPrompt;
   const canReset = !!selectedKey && (detail?.override || draft !== defaultTemplate) && !resetOverride.isPending;
   const renderedPreview = useMemo(
     () => renderTemplatePreview(draft, defaultQuery.data?.exampleContext, variables),
@@ -229,11 +238,22 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
   );
 
   useEffect(() => {
-    if (!selectedKey || !defaultQuery.data || detailQuery.isLoading) return;
+    // Both must have loaded: without the saved template, the built-in one would stand in for it, and a cleared draft
+    // could then replace a saved template it never showed.
+    if (!selectedKey || !defaultQuery.data || !detailQuery.data) return;
+    // Activity reconnects effects when returning from Topics; unchanged source must not replace a draft.
+    if (
+      appliedSource.current?.key === selectedKey &&
+      appliedSource.current.template === sourceTemplate &&
+      appliedSource.current.enabled === sourceEnabled
+    )
+      return;
+    appliedSource.current = { key: selectedKey, template: sourceTemplate, enabled: sourceEnabled };
     setDraft(sourceTemplate);
     setEnabled(sourceEnabled);
+    setHydratedKey(selectedKey);
     setLastError(null);
-  }, [defaultQuery.data, detailQuery.isLoading, selectedKey, sourceEnabled, sourceTemplate]);
+  }, [defaultQuery.data, detailQuery.data, selectedKey, sourceEnabled, sourceTemplate]);
 
   const insertVariable = (name: string) => {
     const token = "$" + "{" + name + "}";
@@ -255,8 +275,8 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
   };
 
   const handleSave = async () => {
-    if (!selectedKey) return;
-    if (!draft.trim()) {
+    if (!selectedKey || hydratedKey !== selectedKey) return;
+    if (!allowEmpty && !draft.trim()) {
       setLastError("Template must not be empty.");
       return;
     }
@@ -315,7 +335,7 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
 
   return (
     <div className="flex flex-col gap-2.5">
-      <label className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1">
         <span className="flex items-center justify-between gap-2">
           <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
             {localizeUi("ui.panels.promptoverrideseditorbody.registeredPrompt")}
@@ -324,25 +344,22 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
             {loadingEntries ? localizeUi("ui.panels.promptoverrideseditorbody.loading") : status.label}
           </span>
         </span>
-        <select
-          value={selectedKey ?? ""}
+        <Select
+          value={selectedKey}
+          options={filteredEntries.map((entry) => ({ value: entry.key, label: localizedEntryLabel(entry) }))}
           disabled={loadingEntries || filteredEntries.length === 0}
-          onChange={(event) => setSelectedKey(event.target.value)}
+          onChange={setSelectedKey}
+          label={localizeUi("ui.panels.promptoverrideseditorbody.registeredPrompt")}
+          placeholder={
+            loadingEntries
+              ? localizeUi("ui.panels.promptoverrideseditorbody.loadingPrompts")
+              : filteredEntries.length === 0
+                ? localizeUi("ui.panels.promptoverrideseditorbody.noRegisteredPrompts")
+                : undefined
+          }
           className="w-full rounded-lg bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] outline-none ring-1 ring-[var(--border)] focus:ring-[var(--primary)] disabled:opacity-60"
-        >
-          {loadingEntries && (
-            <option value="">{localizeUi("ui.panels.promptoverrideseditorbody.loadingPrompts")}</option>
-          )}
-          {!loadingEntries && filteredEntries.length === 0 && (
-            <option value="">{localizeUi("ui.panels.promptoverrideseditorbody.noRegisteredPrompts")}</option>
-          )}
-          {filteredEntries.map((entry) => (
-            <option key={entry.key} value={entry.key}>
-              {localizedEntryLabel(entry)}
-            </option>
-          ))}
-        </select>
-      </label>
+        />
+      </div>
 
       {selectedEntry && (
         <p className="rounded-lg bg-[var(--background)]/50 px-2.5 py-2 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)] ring-1 ring-[var(--border)]/70">
@@ -357,8 +374,8 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
           </span>
           <div className="flex flex-wrap gap-1.5">
             {variables.map((variable) => (
-              <button
-                type="button"
+              <SettingsButton
+                variant="chip"
                 key={variable.name}
                 onClick={() => insertVariable(variable.name)}
                 title={
@@ -368,14 +385,11 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
                     : variable.description
                 }
                 // Compact regular-weight chips keep two per row in the default panel width, as before #7174.
-                className={cn(
-                  SETTINGS_BUTTON_CLASS,
-                  "mari-chrome-control--chip mari-chrome-control--regular-label font-mono text-[0.6rem]",
-                )}
+                className="mari-chrome-control--regular-label font-mono text-[0.6rem]"
               >
                 <Code2 size="0.625rem" />
                 {"${" + variable.name + "}"}
-              </button>
+              </SettingsButton>
             ))}
           </div>
         </div>
@@ -408,13 +422,8 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
       </label>
 
       <div className="rounded-lg bg-[var(--background)]/55 p-2.5 ring-1 ring-[var(--border)]/70">
-        <div className="mb-1.5 flex items-center justify-between gap-2">
-          <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
-            {localizeUi("ui.panels.promptoverrideseditorbody.renderedPreview")}
-          </span>
-          <span className="text-[0.5625rem] text-[var(--muted-foreground)]">
-            {localizeUi("ui.panels.promptoverrideseditorbody.exampleValues")}
-          </span>
+        <div className="mb-1.5 text-[0.625rem] font-medium text-[var(--muted-foreground)]">
+          {localizeUi("settings.promptOverrides.previewWithExampleValues")}
         </div>
         <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--secondary)]/70 p-2 font-mono text-[0.625rem] leading-relaxed text-[var(--foreground)]">
           {loadingPrompt
@@ -448,36 +457,27 @@ function PromptOverridesEditorBody({ keys, preferredKey }: { keys?: readonly str
       )}
 
       <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => void handleSave()}
-          disabled={!canSave}
-          className={cn(SETTINGS_COMPACT_PRIMARY_BUTTON_CLASS, "flex-auto")}
-        >
-          {saveOverride.isPending ? <Loader2 size="0.75rem" className="animate-spin" /> : <Save size="0.75rem" />}
+        <SettingsButton onClick={() => void handleSave()} disabled={!canSave} variant="primary" className="flex-auto">
+          {saveOverride.isPending ? <Spinner size="sm" /> : <Save size="0.75rem" />}
           {localizeUi("ui.noodle.noodlehome.save")}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleReset()}
-          disabled={!canReset}
-          className={cn(SETTINGS_BUTTON_CLASS, "flex-auto")}
-        >
+        </SettingsButton>
+        <SettingsButton onClick={() => void handleReset()} disabled={!canReset} className="flex-auto">
           {resetOverride.isPending ? (
-            <Loader2 size="0.75rem" className="animate-spin" />
+            <Spinner size="sm" />
           ) : detail?.override ? (
             <RotateCcw size="0.75rem" />
           ) : (
             <Sparkles size="0.75rem" />
           )}
           {localizeUi("ui.panels.promptoverrideseditorbody.resetToDefault")}
-        </button>
+        </SettingsButton>
       </div>
 
       {detail?.override && !isDirty && (
         <div className="flex items-center gap-1.5 text-[0.625rem] text-[var(--muted-foreground)]">
           <Check size="0.6875rem" className="text-green-500" />
-          {localizeUi("chat.settings.inlineEditor.saved")} {new Date(detail.override.updatedAt).toLocaleString()}
+          {localizeUi("chat.settings.inlineEditor.saved")}{" "}
+          {new Date(detail.override.updatedAt).toLocaleString(uiLocale())}
         </div>
       )}
     </div>

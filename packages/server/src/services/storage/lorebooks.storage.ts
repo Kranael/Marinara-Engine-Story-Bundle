@@ -1,24 +1,27 @@
 import { currentRoomGeneration } from "../multiplayer/generation-policy.js";
-// ──────────────────────────────────────────────
-// Storage: Lorebooks
-// ──────────────────────────────────────────────
 import { eq, desc, and, like, inArray, asc, or } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
 import {
-  characters,
   lorebooks,
   lorebookCharacterLinks,
   lorebookEntries,
   lorebookFolders,
   lorebookPersonaLinks,
-  personas,
+  messages,
 } from "../../db/schema/index.js";
 import { newId, now } from "../../utils/id-generator.js";
+import { defaultNewLorebookExcludeFromVectorization } from "../features/feature-settings.js";
 import {
+  DEFAULT_LOREBOOK_WRITER_ORDER,
+  compareTokenEstimates,
+  estimateTextTokens,
+  isTokenSort,
   LIMITS,
   createLorebookEntrySchema,
   type LorebookEntryImage,
+  type LorebookWriterOrder,
   normalizeLorebookCategory,
+  normalizeAvatarCrop,
   type CreateLorebookInput,
   type UpdateLorebookInput,
   type CreateLorebookEntryInput,
@@ -35,14 +38,23 @@ import {
 import {
   collectEffectivelyDisabledFolderIds,
   collectFolderSubtreeIds,
+  lorebookLinkedToCards,
   MAX_LOREBOOK_ENTRY_IMAGES,
   parseLorebookDecisionActivation,
 } from "@marinara-engine/shared";
 import { normalizeTimestampOverrides, type TimestampOverrides } from "../import/import-timestamps.js";
 import { toPaginatedList } from "../../utils/list-pagination.js";
 import { createChatsStorage } from "./chats.storage.js";
-import { createLibraryFoldersStorage } from "./library-folders.storage.js";
-import { parseSourceMessageRefs } from "./lorebook-provenance.js";
+import { createLibraryFoldersStorage, LOREBOOK_ITEM_SCOPES } from "./library-folders.storage.js";
+import {
+  agentLoreSwipeState,
+  parseSourceMessageRefs,
+  sourceRefsHold,
+  swipeOverrideFromRefs,
+  type AgentLoreSwipeState,
+  type SwipeOverride,
+} from "./lorebook-provenance.js";
+import { createCharactersStorage } from "./characters.storage.js";
 
 function normalizeLorebookEntryLimit(value: unknown): number {
   const parsed = typeof value === "number" ? value : Number(value);
@@ -169,6 +181,7 @@ function parseLorebookRow(row: Record<string, unknown>) {
     hiddenFromLibrary: row.hiddenFromLibrary === "true",
     scope: parseLorebookScope(row.scope),
     imagePath: row.imagePath || null,
+    imageCrop: normalizeAvatarCrop(row.imageCrop),
     generatedBy: row.generatedBy || null,
     sourceAgentId: row.sourceAgentId || null,
     characterId: characterIds[0] ?? null,
@@ -178,6 +191,11 @@ function parseLorebookRow(row: Record<string, unknown>) {
     chatId: row.chatId || null,
     tags: JSON.parse((row.tags as string) || "[]"),
   };
+}
+
+function serializeImageCrop(value: unknown): string | null {
+  const crop = normalizeAvatarCrop(value);
+  return crop ? JSON.stringify(crop) : null;
 }
 
 function parseStringArray(value: unknown): string[] {
@@ -202,6 +220,8 @@ export type EntryProvenanceInput = {
   sourceMessageRefs?: SourceMessageRef[];
   /** Repeated tool writes in one turn retain the snapshot taken by its first write. */
   preserveProvenanceSnapshot?: boolean;
+  /** #9999: the request's swipe override (a regenerate's message), under the write's own refs. */
+  swipeOverride?: SwipeOverride;
 };
 
 function serializeMessageRefs(refs: SourceMessageRef[] | undefined): string {
@@ -211,6 +231,7 @@ function serializeMessageRefs(refs: SourceMessageRef[] | undefined): string {
 function parseEntryRow(row: Record<string, unknown>) {
   const parsed = {
     ...row,
+    id: row.id as string,
     enabled: row.enabled === "true",
     constant: row.constant === "true",
     selective: row.selective === "true",
@@ -259,6 +280,9 @@ function parseEntryRow(row: Record<string, unknown>) {
   delete (parsed as Record<string, unknown>).previousContent;
   delete (parsed as Record<string, unknown>).previousSourceMessageRefs;
   delete (parsed as Record<string, unknown>).previousSourceAgentId;
+  delete (parsed as Record<string, unknown>).previousKeys;
+  delete (parsed as Record<string, unknown>).previousTag;
+  delete (parsed as Record<string, unknown>).previousDescription;
   return parsed;
 }
 
@@ -298,15 +322,13 @@ function lorebookOrder(sort: string | undefined) {
       return [desc(lorebooks.createdAt), asc(lorebooks.id)];
     case "oldest":
       return [asc(lorebooks.createdAt), asc(lorebooks.id)];
-    case "tokens":
-      return [desc(lorebooks.tokenBudget), asc(lorebooks.id)];
     case "name-asc":
     default:
       return [asc(lorebooks.name), asc(lorebooks.id)];
   }
 }
 
-function parseCharacterName(row: typeof characters.$inferSelect) {
+function parseCharacterName(row: { data: string }) {
   try {
     const parsed = JSON.parse(row.data) as { name?: unknown };
     return typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : "Unknown";
@@ -315,10 +337,54 @@ function parseCharacterName(row: typeof characters.$inferSelect) {
   }
 }
 
-async function hydrateLorebookRows(db: DB, rows: LorebookRow[], options: { includeLinkedNames?: boolean } = {}) {
+type LorebookEntryTotals = Map<string, { count: number; tokens: number }>;
+const entryTotalsCache = new WeakMap<DB, { generation: number; totals: LorebookEntryTotals }>();
+
+/**
+ * Every book's entry count and estimated tokens (all entries, enabled or not), cached until the entries table
+ * is written again so paging a big library does not re-read every entry's text.
+ */
+async function getLorebookEntryTotals(db: DB): Promise<LorebookEntryTotals> {
+  const generation = db._fileStore?.getTableWriteGeneration("lorebook_entries");
+  const cached = entryTotalsCache.get(db);
+  if (generation !== undefined && cached?.generation === generation) return cached.totals;
+  const totals = sumLorebookEntries(
+    await db.select({ lorebookId: lorebookEntries.lorebookId, content: lorebookEntries.content }).from(lorebookEntries),
+  );
+  // A write that landed while reading leaves the stored generation behind, so the next call recomputes.
+  if (generation !== undefined) entryTotalsCache.set(db, { generation, totals });
+  return totals;
+}
+
+function sumLorebookEntries(entryRows: Array<{ lorebookId: string; content: string | null }>): LorebookEntryTotals {
+  const totals: LorebookEntryTotals = new Map();
+  for (const entry of entryRows) {
+    const total = totals.get(entry.lorebookId) ?? { count: 0, tokens: 0 };
+    total.count += 1;
+    total.tokens += estimateTextTokens(entry.content ?? "");
+    totals.set(entry.lorebookId, total);
+  }
+  return totals;
+}
+
+/** Entry totals for just these books; the whole-library pass is only for ranking by size. */
+async function getLorebookEntryTotalsFor(db: DB, bookIds: string[]): Promise<LorebookEntryTotals> {
+  return sumLorebookEntries(
+    await db
+      .select({ lorebookId: lorebookEntries.lorebookId, content: lorebookEntries.content })
+      .from(lorebookEntries)
+      .where(inArray(lorebookEntries.lorebookId, bookIds)),
+  );
+}
+
+async function hydrateLorebookRows(
+  db: DB,
+  rows: LorebookRow[],
+  options: { includeLinkedNames?: boolean; entryTotals?: LorebookEntryTotals } = {},
+) {
   if (rows.length === 0) return [];
   const bookIds = rows.map((row) => row.id);
-  const [characterRows, personaRows, entryRows] = await Promise.all([
+  const [characterRows, personaRows, entryTotals] = await Promise.all([
     db
       .select()
       .from(lorebookCharacterLinks)
@@ -329,15 +395,8 @@ async function hydrateLorebookRows(db: DB, rows: LorebookRow[], options: { inclu
       .from(lorebookPersonaLinks)
       .where(inArray(lorebookPersonaLinks.lorebookId, bookIds))
       .orderBy(asc(lorebookPersonaLinks.lorebookId), asc(lorebookPersonaLinks.personaId)),
-    db
-      .select({ lorebookId: lorebookEntries.lorebookId })
-      .from(lorebookEntries)
-      .where(inArray(lorebookEntries.lorebookId, bookIds)),
+    options.entryTotals ?? getLorebookEntryTotalsFor(db, bookIds),
   ]);
-  const entryCountByBook = new Map<string, number>();
-  for (const entry of entryRows) {
-    entryCountByBook.set(entry.lorebookId, (entryCountByBook.get(entry.lorebookId) ?? 0) + 1);
-  }
   const characterIdsByBook = new Map<string, string[]>();
   for (const link of characterRows) {
     const ids = characterIdsByBook.get(link.lorebookId) ?? [];
@@ -355,15 +414,22 @@ async function hydrateLorebookRows(db: DB, rows: LorebookRow[], options: { inclu
   if (options.includeLinkedNames) {
     const characterIds = Array.from(new Set(characterRows.map((link) => link.characterId)));
     const personaIds = Array.from(new Set(personaRows.map((link) => link.personaId)));
+    // Through the characters storage, not the tables: a package bundles this file, and its overlay answers that
+    // storage from the live Engine (Pasta-Devs/Marinara-Engine#9035).
+    const people = createCharactersStorage(db);
     const [linkedCharacters, linkedPersonas] = await Promise.all([
-      characterIds.length > 0 ? db.select().from(characters).where(inArray(characters.id, characterIds)) : [],
-      personaIds.length > 0 ? db.select().from(personas).where(inArray(personas.id, personaIds)) : [],
+      people.getByIds(characterIds),
+      Promise.all(personaIds.map((personaId) => people.getPersona(personaId))),
     ]);
     for (const character of linkedCharacters) {
       characterNameById.set(character.id, parseCharacterName(character));
     }
     for (const persona of linkedPersonas) {
-      personaNameById.set(persona.id, persona.comment ? `${persona.name} - ${persona.comment}` : persona.name);
+      if (!persona) continue;
+      personaNameById.set(
+        persona.id,
+        persona.comment ? `${persona.data.name} - ${persona.comment}` : persona.data.name,
+      );
     }
   }
   return rows.map((row) => {
@@ -373,7 +439,8 @@ async function hydrateLorebookRows(db: DB, rows: LorebookRow[], options: { inclu
       ...(row as Record<string, unknown>),
       characterIds,
       personaIds,
-      entryCount: entryCountByBook.get(row.id) ?? 0,
+      entryCount: entryTotals.get(row.id)?.count ?? 0,
+      tokenEstimate: entryTotals.get(row.id)?.tokens ?? 0,
     };
     if (options.includeLinkedNames) {
       hydratedRow.characterNames = characterIds.map((id) => characterNameById.get(id) ?? id);
@@ -427,8 +494,71 @@ export function createLorebooksStorage(db: DB) {
     }
   };
 
+  // #9999: active swipe index of each message id (a regenerate keeps the message and switches its swipe).
+  const activeSwipesFor = async (ids: Iterable<string>, into = new Map<string, number>()) => {
+    const missing = [...new Set(ids)].filter((id) => !into.has(id));
+    if (missing.length > 0) {
+      const rows = await db
+        .select({ id: messages.id, activeSwipeIndex: messages.activeSwipeIndex })
+        .from(messages)
+        .where(inArray(messages.id, missing));
+      for (const row of rows) into.set(row.id, row.activeSwipeIndex ?? 0);
+    }
+    return into;
+  };
+
+  /**
+   * #9999: how agent-written entries read for the active swipes; entries that read as current are left out.
+   * `swipeOverride` replaces the stored active swipe of the messages it names (see SwipeOverride).
+   */
+  const readAgentLoreSwipeStates = async (
+    entries: ReadonlyArray<{ id: string; sourceMessageRefs?: readonly SourceMessageRef[] | null }>,
+    swipeOverride?: SwipeOverride,
+  ): Promise<Map<string, AgentLoreSwipeState>> => {
+    const states = new Map<string, AgentLoreSwipeState>();
+    const attributed = entries.filter((entry) => (entry.sourceMessageRefs?.length ?? 0) > 0);
+    if (attributed.length === 0) return states;
+    const swipes = await activeSwipesFor(
+      attributed.flatMap((entry) => entry.sourceMessageRefs!.map((ref) => ref.id)),
+      new Map(swipeOverride),
+    );
+    const stale = attributed.filter((entry) => !sourceRefsHold(entry.sourceMessageRefs!, swipes));
+    if (stale.length === 0) return states;
+    const snapshots = new Map(
+      (
+        await db
+          .select({
+            id: lorebookEntries.id,
+            previousContent: lorebookEntries.previousContent,
+            previousSourceMessageRefs: lorebookEntries.previousSourceMessageRefs,
+            previousSourceAgentId: lorebookEntries.previousSourceAgentId,
+            previousKeys: lorebookEntries.previousKeys,
+            previousTag: lorebookEntries.previousTag,
+            previousDescription: lorebookEntries.previousDescription,
+          })
+          .from(lorebookEntries)
+          .where(
+            inArray(
+              lorebookEntries.id,
+              stale.map((entry) => entry.id),
+            ),
+          )
+      ).map((row) => [row.id, row]),
+    );
+    await activeSwipesFor(
+      [...snapshots.values()].flatMap((row) =>
+        parseSourceMessageRefs(row.previousSourceMessageRefs).map((ref) => ref.id),
+      ),
+      swipes,
+    );
+    for (const entry of stale) {
+      states.set(entry.id, agentLoreSwipeState(entry.sourceMessageRefs!, snapshots.get(entry.id), swipes));
+    }
+    return states;
+  };
+
   return {
-    // ── Lorebooks ──
+    // Lorebooks
 
     async list() {
       const rows = await db.select().from(lorebooks).orderBy(desc(lorebooks.updatedAt));
@@ -469,31 +599,67 @@ export function createLorebooksStorage(db: DB) {
       if (options.active) {
         clauses.push(eq(lorebooks.enabled, "true"));
         const activeLorebookIds = new Set(options.active.lorebookIds);
-        if (options.active.characterIds.length > 0) {
+        // The chat's cast and player match a book by either link list, like lorebookLinkedToCards: a card moved
+        // to the other library keeps its books (#10015). Card ids are unique, so an unmoved card matches as before.
+        const cardIds = [
+          ...new Set([...options.active.characterIds, options.active.personaId].filter((id): id is string => !!id)),
+        ];
+        if (cardIds.length > 0) {
           const linkedCharacters = await db
             .select({ lorebookId: lorebookCharacterLinks.lorebookId })
             .from(lorebookCharacterLinks)
-            .where(inArray(lorebookCharacterLinks.characterId, options.active.characterIds));
+            .where(inArray(lorebookCharacterLinks.characterId, cardIds));
           for (const link of linkedCharacters) activeLorebookIds.add(link.lorebookId);
-        }
-        if (options.active.personaId) {
           const linkedPersonas = await db
             .select({ lorebookId: lorebookPersonaLinks.lorebookId })
             .from(lorebookPersonaLinks)
-            .where(eq(lorebookPersonaLinks.personaId, options.active.personaId));
+            .where(inArray(lorebookPersonaLinks.personaId, cardIds));
           for (const link of linkedPersonas) activeLorebookIds.add(link.lorebookId);
         }
         const activeClauses = [eq(lorebooks.isGlobal, "true")];
         if (activeLorebookIds.size > 0) activeClauses.push(inArray(lorebooks.id, Array.from(activeLorebookIds)));
-        if (options.active.characterIds.length > 0) {
-          activeClauses.push(inArray(lorebooks.characterId, options.active.characterIds));
+        if (cardIds.length > 0) {
+          activeClauses.push(inArray(lorebooks.characterId, cardIds));
+          activeClauses.push(inArray(lorebooks.personaId, cardIds));
         }
-        if (options.active.personaId) activeClauses.push(eq(lorebooks.personaId, options.active.personaId));
         if (options.active.chatId) activeClauses.push(eq(lorebooks.chatId, options.active.chatId));
         clauses.push(or(...activeClauses));
       }
 
       const whereClause = clauses.length > 0 ? and(...clauses) : undefined;
+      if (isTokenSort(options.sort)) {
+        // Size is not a column, so rank every matching book by its estimate, then page the ranked list.
+        const sort = options.sort;
+        const matching = await (whereClause
+          ? db.select().from(lorebooks).where(whereClause)
+          : db.select().from(lorebooks));
+        const totals = await getLorebookEntryTotals(db);
+        const ranked = matching.sort(
+          (a, b) =>
+            compareTokenEstimates(sort, totals.get(a.id)?.tokens, totals.get(b.id)?.tokens) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id),
+        );
+        const pageRows = ranked.slice(options.offset, options.offset + options.limit + 1);
+        // Each folder's total over its matching books, so folders rank by size before all their books are loaded.
+        const matchingIds = new Set(ranked.map((row) => row.id));
+        const folderTokenTotals: Record<string, number> = {};
+        for (const folder of await createLibraryFoldersStorage(db).list("lorebooks")) {
+          folderTokenTotals[folder.id] = folder.itemIds.reduce(
+            (total, id) => total + (matchingIds.has(id) ? (totals.get(id)?.tokens ?? 0) : 0),
+            0,
+          );
+        }
+        return {
+          ...toPaginatedList(pageRows, options.limit, options.offset),
+          // Hydrate with the snapshot the ranking used, so a row's count always matches its place in the order.
+          items: await hydrateLorebookRows(db, pageRows.slice(0, options.limit), {
+            includeLinkedNames: true,
+            entryTotals: totals,
+          }),
+          folderTokenTotals,
+        };
+      }
       const rows = await (whereClause
         ? db
             .select()
@@ -551,12 +717,15 @@ export function createLorebooksStorage(db: DB) {
           description: input.description ?? "",
           category: input.category ?? "uncategorized",
           imagePath: input.imagePath ?? null,
+          imageCrop: serializeImageCrop(input.imageCrop),
           scanDepth: input.scanDepth ?? 2,
           tokenBudget: input.tokenBudget ?? 2048,
           entryLimit: normalizeLorebookEntryLimit(input.entryLimit),
           recursiveScanning: String(input.recursiveScanning ?? false),
           maxRecursionDepth: input.maxRecursionDepth ?? 3,
-          excludeFromVectorization: String(input.excludeFromVectorization ?? true),
+          excludeFromVectorization: String(
+            input.excludeFromVectorization ?? defaultNewLorebookExcludeFromVectorization(),
+          ),
           vectorQueryDepth: normalizeLorebookVectorQueryDepth(input.vectorQueryDepth),
           vectorIncludeAssistant: String(input.vectorIncludeAssistant ?? false),
           vectorScoreThreshold: normalizeLorebookVectorScoreThreshold(input.vectorScoreThreshold),
@@ -585,6 +754,9 @@ export function createLorebooksStorage(db: DB) {
       if (input.description !== undefined) updates.description = input.description;
       if (input.category !== undefined) updates.category = input.category;
       if (input.imagePath !== undefined) updates.imagePath = input.imagePath;
+      // Removing the picture drops its crop; a crop sent with it wins.
+      if (input.imageCrop !== undefined) updates.imageCrop = serializeImageCrop(input.imageCrop);
+      else if (input.imagePath === null) updates.imageCrop = null;
       if (input.scanDepth !== undefined) updates.scanDepth = input.scanDepth;
       if (input.tokenBudget !== undefined) updates.tokenBudget = input.tokenBudget;
       if (input.entryLimit !== undefined) updates.entryLimit = normalizeLorebookEntryLimit(input.entryLimit);
@@ -677,12 +849,12 @@ export function createLorebooksStorage(db: DB) {
         await tx.delete(lorebookCharacterLinks).where(eq(lorebookCharacterLinks.lorebookId, id));
         await tx.delete(lorebookPersonaLinks).where(eq(lorebookPersonaLinks.lorebookId, id));
         await tx.delete(lorebooks).where(eq(lorebooks.id, id));
-        await createLibraryFoldersStorage(tx).removeItemReferences("lorebooks", [id]);
+        await createLibraryFoldersStorage(tx).removeItemReferences(LOREBOOK_ITEM_SCOPES, [id]);
         return entries.map((entry) => entry.id);
       }, id);
     },
 
-    // ── Entries ──
+    // Entries
 
     async listEntries(lorebookId: string) {
       const rows = await db
@@ -845,13 +1017,8 @@ export function createLorebooksStorage(db: DB) {
           if (b.isGlobal) return true;
           // Explicitly added to this chat.
           if (activeLorebookMatchesFilters(b, filters)) return true;
-          // Belongs to one of the active characters
-          if ((b.characterIds ?? []).some((id) => filters.characterIds?.includes(id))) return true;
-          if (b.characterId && filters.characterIds?.includes(b.characterId)) return true;
-          // Belongs to the active persona
-          if (filters.personaId && (b.personaIds ?? []).includes(filters.personaId)) return true;
-          if (b.personaId && b.personaId === filters.personaId) return true;
-          // Belongs to this chat
+          // Belongs to one of the active characters or the player, by either link list (#10015)
+          if (lorebookLinkedToCards(b, [...(filters.characterIds ?? []), filters.personaId])) return true;
           if (b.chatId && b.chatId === filters.chatId) return true;
           return false;
         });
@@ -919,7 +1086,25 @@ export function createLorebooksStorage(db: DB) {
       return updated ? this.getEntry(id) : null;
     },
 
-    async createEntry(input: CreateLorebookEntryInput & EntryProvenanceInput) {
+    async createEntry(
+      input: CreateLorebookEntryInput & EntryProvenanceInput,
+      writerOrder?: LorebookWriterOrder,
+    ): Promise<ReturnType<typeof parseEntryRow> | null> {
+      if (writerOrder === "growing") {
+        // Serialize the read and insert with other Growing saves.
+        return db.transaction(async (tx) => {
+          const [last] = await tx
+            .select({ order: lorebookEntries.order })
+            .from(lorebookEntries)
+            .where(eq(lorebookEntries.lorebookId, input.lorebookId))
+            .orderBy(desc(lorebookEntries.order))
+            .limit(1);
+          // Older imports can contain fractional orders. New entries use whole numbers.
+          const order = Math.floor(Number(last?.order ?? 0)) + 1;
+          if (!Number.isSafeInteger(order)) throw new Error("No higher entry order is available in this lorebook.");
+          return createLorebooksStorage(tx).createEntry({ ...input, order });
+        });
+      }
       const images = createLorebookEntrySchema.shape.images.parse(input.images ?? []);
       const id = newId();
       const timestamp = now();
@@ -953,7 +1138,7 @@ export function createLorebooksStorage(db: DB) {
         position: input.position ?? 0,
         outletName: input.outletName ?? "",
         depth: input.depth ?? 0,
-        order: input.order ?? 100,
+        order: writerOrder ?? input.order ?? DEFAULT_LOREBOOK_WRITER_ORDER,
         role: input.role ?? "system",
         sticky: input.sticky ?? null,
         cooldown: input.cooldown ?? null,
@@ -979,6 +1164,39 @@ export function createLorebooksStorage(db: DB) {
         updatedAt: timestamp,
       });
       return this.getEntry(id);
+    },
+
+    readAgentLoreSwipeStates,
+
+    /**
+     * #9999: entries as they read for the chat's active swipes. An agent-written entry from a swipe the chat has left
+     * reads as its earlier version when that still holds (its embedding was made from the left version, so it goes)
+     * and is dropped when nothing does. Prompts, lore search and Lorebook Keeper's own view of the book all read this.
+     */
+    async withActiveSwipes<T extends { id: string; sourceMessageRefs?: readonly SourceMessageRef[] | null }>(
+      entries: T[],
+      swipeOverride?: SwipeOverride,
+    ): Promise<T[]> {
+      const states = await readAgentLoreSwipeStates(entries, swipeOverride);
+      if (states.size === 0) return entries;
+      return entries.flatMap((entry) => {
+        const state = states.get(entry.id);
+        if (!state || state.view === "current") return [entry];
+        if (state.view === "hidden") return [];
+        return [
+          {
+            ...entry,
+            content: state.content,
+            ...(state.keys ? { keys: state.keys } : {}),
+            ...(state.tag !== null ? { tag: state.tag } : {}),
+            ...(state.description !== null ? { description: state.description } : {}),
+            sourceMessageRefs: state.sourceMessageRefs,
+            sourceAgentId: state.sourceAgentId,
+            embedding: null,
+            embeddingSpaceId: null,
+          } as T,
+        ];
+      });
     },
 
     async updateEntry(
@@ -1079,6 +1297,10 @@ export function createLorebooksStorage(db: DB) {
       if (input.decisionStatement !== undefined)
         updates.decisionStatement = parseLorebookDecisionActivation(input).decisionStatement;
       if (input.decisionMode !== undefined) updates.decisionMode = parseLorebookDecisionActivation(input).decisionMode;
+      if (input.decisionPictures !== undefined)
+        updates.decisionPictures = parseLorebookDecisionActivation(input).decisionPictures;
+      if (input.decisionMediaWithin !== undefined)
+        updates.decisionMediaWithin = parseLorebookDecisionActivation(input).decisionMediaWithin;
       if (shouldClearEmbedding) {
         updates.embedding = null;
         updates.embeddingSpaceId = null;
@@ -1090,17 +1312,33 @@ export function createLorebooksStorage(db: DB) {
       if (input.sourceAgentId !== undefined) {
         // Agent write: snapshot the immediate pre-write state (depth-1 undo,
         // mirroring addSwipe's outgoing-swipe backfill) and take the new refs.
+        // #9999: a write from the refs the entry already has is the same turn's, whichever agent makes it, so the
+        // turn's first write keeps the undo; taking the turn's own lore as the undo lost the version before it.
         if (input.content !== undefined) {
           const current = (await db.select().from(lorebookEntries).where(eq(lorebookEntries.id, id)))[0];
           if (
             current &&
             ((!input.sourceMessageRefs?.length && !input.preserveProvenanceSnapshot) ||
-              current.sourceAgentId !== input.sourceAgentId ||
               current.sourceMessageRefs !== serializeMessageRefs(input.sourceMessageRefs))
           ) {
-            updates.previousContent = current.content;
-            updates.previousSourceMessageRefs = current.sourceMessageRefs ?? "[]";
-            updates.previousSourceAgentId = current.sourceAgentId ?? null;
+            // #9999: over content from a swipe the chat has left, the snapshot that still holds stays the undo, so
+            // the left swipe's lore never becomes what a later delete or swipe switch reverts to (and deleting the
+            // message cannot take the older entry with it). Judged by the swipes this write came from, not the one
+            // shown now: the user may have swiped back while the agent ran.
+            const currentState = (
+              await readAgentLoreSwipeStates(
+                [{ id, sourceMessageRefs: parseSourceMessageRefs(current.sourceMessageRefs) }],
+                swipeOverrideFromRefs(input.sourceMessageRefs, input.swipeOverride),
+              )
+            ).get(id);
+            if (currentState?.view !== "previous") {
+              updates.previousContent = current.content;
+              updates.previousSourceMessageRefs = current.sourceMessageRefs ?? "[]";
+              updates.previousSourceAgentId = current.sourceAgentId ?? null;
+              updates.previousKeys = current.keys ?? "[]";
+              updates.previousTag = current.tag ?? "";
+              updates.previousDescription = current.description ?? "";
+            }
           }
         }
         updates.sourceAgentId = input.sourceAgentId;
@@ -1114,6 +1352,9 @@ export function createLorebooksStorage(db: DB) {
         updates.previousContent = null;
         updates.previousSourceMessageRefs = null;
         updates.previousSourceAgentId = null;
+        updates.previousKeys = null;
+        updates.previousTag = null;
+        updates.previousDescription = null;
       }
 
       await db
@@ -1362,7 +1603,7 @@ export function createLorebooksStorage(db: DB) {
       });
     },
 
-    // ── Folders ──
+    // Folders
 
     async listFolders(lorebookId: string) {
       const rows = await db
@@ -1602,7 +1843,7 @@ export function createLorebooksStorage(db: DB) {
       return newRootId ? this.getFolder(newRootId, lorebookId) : null;
     },
 
-    // ── Search ──
+    // Search
 
     /** Search entries by keyword match in name/content/keys. */
     async searchEntries(query: string) {

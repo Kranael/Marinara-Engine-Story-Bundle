@@ -1,22 +1,13 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
+import { ONE_THEME, prepareApp } from "./ui-state-fixture.js";
 import { prepareViteFixtureDependencies } from "./vite-fixture-dependencies.js";
 import { clickTopbarPanel } from "./topbar-navigation.js";
 import { chooseConnection } from "./connection-picker.js";
-
-const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+import { chooseOption } from "./select-field.js";
 
 async function prepare(page: Page, theme: "dark" | "light") {
-  await isolateSyncedUISettings(page);
-  await seedUIState(page, {
-    hasCompletedOnboarding: true,
-    sidebarOpen: false,
-    rightPanelOpen: false,
-    appAccentPulseMode: false,
-    theme,
-  });
-  await page.addInitScript((value) => localStorage.setItem("marinara:whats-new:seen-version", value), version);
+  await prepareApp(page, { ui: { appAccentPulseMode: false, theme } });
   await page.goto("/");
   await expect(page.locator('[data-component="AppShell"]')).toBeVisible();
 }
@@ -70,7 +61,7 @@ async function capture(page: Page, info: TestInfo, label: string, anchor: Locato
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 }
 
-for (const theme of ["dark", "light"] as const) {
+for (const theme of ONE_THEME) {
   test(`Music connection test saves, plays a sample and reports provider errors without stale results (${theme})`, async ({
     page,
     request,
@@ -423,10 +414,11 @@ for (const theme of ["dark", "light"] as const) {
       const format = editor.getByRole("combobox", { name: "Generation API format", exact: true });
       const musicPath = editor.getByLabel("Music endpoint path", { exact: true });
       const sfxPath = editor.getByLabel("Sound-effect endpoint path", { exact: true });
-      await expect(format).toHaveValue("binary");
+      await expect(format).toHaveAttribute("data-value", "binary");
       if (info.project.name.startsWith("mobile-")) {
         const typography = await Promise.all(
-          [format, musicPath, sfxPath].map((control) =>
+          // The format field is a button now, which iOS never zooms for; only the text inputs need the 16px floor.
+          [musicPath, sfxPath].map((control) =>
             control.evaluate((element) => ({
               coarsePointer: matchMedia("(pointer: coarse)").matches,
               rootFontSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
@@ -445,13 +437,13 @@ for (const theme of ["dark", "light"] as const) {
         });
       }
       // #8456 removed the compatible server's help text; its format and endpoint fields are checked above.
-      await format.selectOption("chat_completions");
+      await chooseOption(page, format, "Chat Completions → inline audio (ACE-Step compatible)");
       await musicPath.fill("chat/completions");
       await sfxPath.fill("audio/generations");
       await editor.getByText("Sound-effect generation", { exact: true }).click();
       await editor.getByText("Music generation", { exact: true }).click();
-      await expect(editor.getByRole("checkbox", { name: /^Sound-effect generation/u })).toBeChecked();
-      await expect(editor.getByRole("checkbox", { name: /^Music generation/u })).toBeChecked();
+      await expect(editor.getByRole("switch", { name: /^Sound-effect generation/u })).toBeChecked();
+      await expect(editor.getByRole("switch", { name: /^Music generation/u })).toBeChecked();
       const save = editor.getByRole("button", { name: "Save", exact: true });
       await save.click();
       await expect.poll(stored).toMatchObject({
@@ -468,13 +460,14 @@ for (const theme of ["dark", "light"] as const) {
 
       await page.reload();
       editor = await openConnection(page, id);
-      await expect(editor.getByRole("combobox", { name: "Generation API format", exact: true })).toHaveValue(
+      await expect(editor.getByRole("combobox", { name: "Generation API format", exact: true })).toHaveAttribute(
+        "data-value",
         "chat_completions",
       );
       await expect(editor.getByLabel("Music endpoint path", { exact: true })).toHaveValue("chat/completions");
       await expect(editor.getByLabel("Sound-effect endpoint path", { exact: true })).toHaveValue("audio/generations");
-      await expect(editor.getByRole("checkbox", { name: /^Sound-effect generation/u })).toBeChecked();
-      await expect(editor.getByRole("checkbox", { name: /^Music generation/u })).toBeChecked();
+      await expect(editor.getByRole("switch", { name: /^Sound-effect generation/u })).toBeChecked();
+      await expect(editor.getByRole("switch", { name: /^Music generation/u })).toBeChecked();
 
       await editor.getByLabel("Music endpoint path", { exact: true }).fill("https://other.example.test/generate");
       await editor.getByRole("button", { name: "Save", exact: true }).click();

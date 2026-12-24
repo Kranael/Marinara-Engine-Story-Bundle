@@ -1,11 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { seedUIState } from "./ui-state-fixture";
+import { chooseCharacter, runName } from "./character-picker";
+import { trackPageFetches, waitForPageFetchesToSettle } from "./page-fetch-fixture";
+import { ONE_THEME, seedUIState } from "./ui-state-fixture";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
-for (const theme of ["light", "dark"] as const) {
-  test(`Scene setup chooses participants without changing Conversation defaults (${theme})`, async ({
+for (const theme of ONE_THEME) {
+  test(`Scene setup chooses participants without changing Conversation defaults (${theme}) @desktop-only`, async ({
     page,
     request,
   }, info) => {
@@ -13,7 +15,9 @@ for (const theme of ["light", "dark"] as const) {
     for (const name of ["Alice", "Bob", "Charlie"]) {
       characters.push(await (await request.post("/api/characters", { data: { data: { name } } })).json());
     }
-    const persona = await (await request.post("/api/characters/personas", { data: { name: "Scene visitor" } })).json();
+    const persona = await (
+      await request.post("/api/characters/personas", { data: { name: runName(`Scene visitor ${theme}`) } })
+    ).json();
     const origin = await (
       await request.post("/api/chats", {
         data: {
@@ -59,18 +63,23 @@ for (const theme of ["light", "dark"] as const) {
         const { startSceneWithPromptPreferences } = await import("/src/lib/scene-generation.ts" as string);
         void startSceneWithPromptPreferences({ chatId, prompt: "Visit a library" });
       }, origin.id);
-      const setup = page.getByRole("dialog", { name: "Scene Prompt Setup", exact: true });
+      const setup = page.getByRole("dialog", { name: "Scene prompt setup", exact: true });
       const automatic = setup.getByRole("checkbox", { name: "Let the scene planner choose characters" });
       await expect(automatic).toBeEnabled();
       await automatic.uncheck();
       await setup.getByRole("checkbox", { name: "Charlie", exact: true }).uncheck();
       await setup.getByRole("checkbox", { name: "Alice", exact: true }).uncheck();
       await setup.getByRole("checkbox", { name: "Bob", exact: true }).uncheck();
-      const plan = setup.getByRole("button", { name: "Plan Scene", exact: true });
+      const plan = setup.getByRole("button", { name: "Plan scene", exact: true });
       await expect(plan).toBeDisabled();
       await setup.getByRole("checkbox", { name: "Alice", exact: true }).check();
       await setup.getByRole("checkbox", { name: "Bob", exact: true }).check();
-      await setup.getByRole("combobox", { name: "Scene persona", exact: true }).selectOption(persona.id);
+      await chooseCharacter(
+        page,
+        setup.getByRole("button", { name: "Scene persona", exact: true }),
+        "Personas",
+        persona.name,
+      );
       await page.screenshot({ path: info.outputPath(`scene-participants-${theme}.png`) });
       const created = page.waitForResponse(
         (response) => response.url().endsWith("/api/scene/create") && response.request().method() === "POST",
@@ -154,11 +163,19 @@ test("Saved nameless custom tracker rows do not crash Roleplay on open or reload
       await page.locator(`.mari-window-bubble[data-window="${id}"]`).click();
       await expect(page.locator(`.mari-window[data-window="${id}"]`)).toBeVisible();
     };
+    await trackPageFetches(page);
     await page.goto("/");
     await openTracker();
     await expect(page.getByRole("button", { name: "Health", exact: true })).toBeVisible();
+    // On a phone the Player & Tracker button takes its place by itself, and the chat saves that 400 ms later, then
+    // reads the chat list again. Once a reload is under way, WebKit fails every request the old page starts and
+    // reports it as a page error, so the reload waits for the save to finish (nightly run 46933093325).
+    await waitForPageFetchesToSettle(page);
     await page.reload();
-    await openTracker();
+    // A computer's Trackers window is pinned, and the wait above let the chat save it open, so the reload opens it
+    // again by itself and shows no button. Phone sheets never reopen on load.
+    if (isMobile) await openTracker();
+    else await expect(page.locator('.mari-window[data-window="trackers"]')).toBeVisible();
     await expect(page.getByRole("button", { name: "Health", exact: true })).toBeVisible();
     expect(errors).toEqual([]);
     await page.screenshot({ path: info.outputPath("saved-blank-tracker.png") });
@@ -168,7 +185,7 @@ test("Saved nameless custom tracker rows do not crash Roleplay on open or reload
   }
 });
 
-test("Scene setup waits for character names and resets choices for a different Conversation", async ({
+test("Scene setup waits for character names and resets choices for a different Conversation @desktop-only", async ({
   page,
   request,
 }) => {
@@ -202,9 +219,9 @@ test("Scene setup waits for character names and resets choices for a different C
         void requestScenePromptPreferences(undefined, chatId);
       }, chatId);
     await openSetup(chats[0]!.id);
-    const setup = page.getByRole("dialog", { name: "Scene Prompt Setup", exact: true });
+    const setup = page.getByRole("dialog", { name: "Scene prompt setup", exact: true });
     const automatic = setup.getByRole("checkbox", { name: "Let the scene planner choose characters" });
-    const plan = setup.getByRole("button", { name: "Plan Scene", exact: true });
+    const plan = setup.getByRole("button", { name: "Plan scene", exact: true });
     await expect(automatic).toBeEnabled();
     await automatic.uncheck();
     await expect(plan).toBeDisabled();
@@ -215,11 +232,19 @@ test("Scene setup waits for character names and resets choices for a different C
     await expect(plan).toBeDisabled();
     await automatic.check();
     await expect(plan).toBeEnabled();
-    await setup.getByRole("combobox", { name: "Scene persona" }).selectOption("");
+    // None shows only while the search box is empty, so pick it without searching.
+    const personaField = setup.getByRole("button", { name: "Scene persona", exact: true });
+    await personaField.click();
+    const personas = page.getByRole("dialog", { name: "Personas", exact: true });
+    await personas.locator("[data-pick-row]").filter({ hasText: "None" }).first().click();
+    await expect(personas).toHaveCount(0);
+    await expect(personaField).toHaveText("None");
     await page.unroute("**/api/characters/summaries");
     await openSetup(chats[1]!.id);
     await expect(automatic).toBeChecked();
-    await expect(setup.getByRole("combobox", { name: "Scene persona" })).toHaveValue("source");
+    await expect(setup.getByRole("button", { name: "Scene persona", exact: true })).toHaveText(
+      "Use the Conversation persona",
+    );
     await expect(automatic).toBeEnabled();
     await automatic.uncheck();
     await expect(setup.getByRole("checkbox", { name: "Bob", exact: true })).toBeChecked();

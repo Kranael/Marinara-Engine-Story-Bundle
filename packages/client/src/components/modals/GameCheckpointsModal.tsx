@@ -1,21 +1,21 @@
-// ──────────────────────────────────────────────
 // Checkpoints — a game's saved rewind points, newest first, with Load and Delete.
 // Opened from Game controls (next to Edit game data). The State Editor takes one
 // before each save, so an edit can always be undone.
-// ──────────────────────────────────────────────
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { AlertTriangle, Flag, History, Loader2, Trash2 } from "lucide-react";
+import { toastError } from "../../lib/error-text";
+import { AlertTriangle, Flag, History, Trash2 } from "lucide-react";
 import type { GameCheckpoint, GameState } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal";
 import { api } from "../../lib/api-client";
 import { showConfirmDialog } from "../../lib/app-dialogs";
-import { chatKeys } from "../../hooks/use-chats";
+import { invalidateChatMessages, invalidateChatRecords } from "../../lib/chat-keys";
 import { gameKeys } from "../../hooks/use-game";
 import { useGameStateStore } from "../../stores/game-state.store";
 import { GAME_CHECKPOINT_LOADED_EVENT } from "../../lib/game-checkpoint-events";
+import { Spinner } from "../ui/Spinner";
 
 interface GameCheckpointsModalProps {
   open: boolean;
@@ -63,13 +63,14 @@ export function GameCheckpointsModal({ open, onClose, chatId, highlight }: GameC
         await api.post("/game/checkpoint/load", { chatId, checkpointId: checkpoint.id });
         window.dispatchEvent(new Event(GAME_CHECKPOINT_LOADED_EVENT));
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : localizeUi("ui.game.checkpoints.loadFailed"));
+        toastError(error, localizeUi("ui.game.checkpoints.loadFailed"));
         setBusyId(null);
         return;
       }
       // The load landed on the server: whatever the game-state read does, the chat, its messages and the
       // game surface's caches are stale now, so they reload either way.
-      void qc.invalidateQueries({ queryKey: chatKeys.all });
+      void invalidateChatRecords(qc, [chatId]);
+      void invalidateChatMessages(qc, chatId);
       void qc.invalidateQueries({ queryKey: gameKeys.all });
       try {
         // The tracker the game surface draws: it only fetches one when the store holds none for this chat,
@@ -107,7 +108,7 @@ export function GameCheckpointsModal({ open, onClose, chatId, highlight }: GameC
         await api.delete(`/game/checkpoint/${checkpoint.id}?chatId=${chatId}`);
         void qc.invalidateQueries({ queryKey });
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : localizeUi("ui.game.checkpoints.deleteFailed"));
+        toastError(error, localizeUi("ui.game.checkpoints.deleteFailed"));
       } finally {
         setBusyId(null);
       }
@@ -123,7 +124,7 @@ export function GameCheckpointsModal({ open, onClose, chatId, highlight }: GameC
       <div className="flex max-h-[min(70dvh,36rem)] flex-col gap-2 overflow-y-auto">
         {checkpoints.isPending ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-[var(--muted-foreground)]">
-            <Loader2 size="1rem" className="animate-spin" />
+            <Spinner size="md" />
             {localizeUi("ui.game.checkpoints.loading")}
           </div>
         ) : checkpoints.isError ? (
@@ -172,7 +173,7 @@ export function GameCheckpointsModal({ open, onClose, chatId, highlight }: GameC
                 type="button"
                 onClick={() => void load(checkpoint)}
                 disabled={busyId !== null}
-                className="inline-flex min-h-8 items-center gap-1 rounded-md bg-[var(--secondary)] px-2.5 text-xs font-medium text-[var(--foreground)] ring-1 ring-[var(--border)] hover:bg-[var(--accent)]"
+                className="inline-flex min-h-8 max-sm:min-h-11 items-center gap-1 rounded-md bg-[var(--secondary)] px-2.5 text-xs font-medium text-[var(--foreground)] ring-1 ring-[var(--border)] hover:bg-[var(--accent)]"
               >
                 <History size="0.75rem" />
                 {localizeUi("ui.game.checkpoints.load")}
@@ -183,7 +184,7 @@ export function GameCheckpointsModal({ open, onClose, chatId, highlight }: GameC
                 disabled={busyId !== null}
                 aria-label={localizeUi("ui.game.checkpoints.delete")}
                 title={localizeUi("ui.game.checkpoints.delete")}
-                className="inline-flex size-8 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--destructive)]/15 hover:text-[var(--destructive)]"
+                className="inline-flex size-8 max-sm:min-h-11 max-sm:min-w-11 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--destructive)]/15 hover:text-[var(--destructive)]"
               >
                 <Trash2 size="0.875rem" />
               </button>

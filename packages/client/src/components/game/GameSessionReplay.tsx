@@ -7,19 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import {
-  Check,
-  ChevronRight,
-  History,
-  Loader2,
-  Maximize2,
-  Pause,
-  Play,
-  RotateCcw,
-  Volume2,
-  VolumeX,
-  X,
-} from "lucide-react";
+import { Check, ChevronRight, History, Maximize2, Pause, Play, RotateCcw, Volume2, VolumeX, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import type {
   DirectionCommand,
@@ -29,7 +17,7 @@ import type {
   Message,
 } from "@marinara-engine/shared";
 import type { SpriteInfo } from "../../hooks/use-characters";
-import { useGameSessions } from "../../hooks/use-game";
+import { gameKeys, useGameSessions } from "../../hooks/use-game";
 import { useGameTurnStoryboards } from "../../hooks/use-game-storyboards";
 import { api } from "../../lib/api-client";
 import { audioManager } from "../../lib/game-audio";
@@ -49,6 +37,7 @@ import { GameChoiceCards } from "./GameChoiceCards";
 import { GameNarration } from "./GameNarration";
 import { StoryboardBackgroundControls } from "./StoryboardBackgroundControls";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
 
 interface SpeakerAvatarInfo {
   url: string;
@@ -393,6 +382,7 @@ interface GameSessionReplayProps {
   activeCharacterIds: string[];
   personaInfo?: PersonaInfo;
   spriteMap: Map<string, SpriteInfo[]>;
+  linkedSpriteMap?: Map<string, SpriteInfo[]>;
   speakerAvatarMap: Map<string, SpeakerAvatarInfo>;
   gameVoiceVolume: number;
   directionsActive: boolean;
@@ -412,6 +402,7 @@ export function GameSessionReplay({
   activeCharacterIds,
   personaInfo,
   spriteMap,
+  linkedSpriteMap,
   speakerAvatarMap,
   gameVoiceVolume,
   directionsActive,
@@ -433,7 +424,7 @@ export function GameSessionReplay({
     [gameSessionsQuery.data, sessionNumber],
   );
   const replayMessagesQuery = useQuery({
-    queryKey: ["game", "session-replay", sessionChat?.id ?? ""],
+    queryKey: gameKeys.sessionReplay(sessionChat?.id ?? ""),
     queryFn: () => api.get<Message[]>(`/chats/${sessionChat!.id}/messages`),
     enabled: !!sessionChat?.id,
     staleTime: 60_000,
@@ -538,7 +529,7 @@ export function GameSessionReplay({
             "flex items-center gap-2 rounded-xl border border-white/15 bg-black/70 px-4 py-3 text-sm text-white/80 shadow-lg",
           )}
         >
-          <Loader2 size={15} className="animate-spin" />
+          <Spinner size="md" />
           {localizeUi("ui.game.gamesessionreplay.loadingSession")} {sessionNumber}{" "}
           {localizeUi("ui.game.gamesessionreplay.replay")}
         </div>
@@ -589,7 +580,7 @@ export function GameSessionReplay({
 
   const choicesSlot =
     turnComplete && hasChoices && !replayComplete ? (
-      <div className="pointer-events-auto mb-2 flex max-h-[clamp(8rem,30svh,14rem)] min-h-0 w-full shrink justify-center overflow-hidden sm:max-h-[clamp(9rem,36svh,20rem)] md:max-h-[min(52dvh,32rem)]">
+      <div className="pointer-events-auto mb-2 flex max-h-[clamp(8rem,36svh,17rem)] min-h-0 w-full shrink justify-center overflow-hidden sm:max-h-[clamp(9rem,36svh,20rem)] md:max-h-[min(52dvh,32rem)]">
         <GameChoiceCards
           key={turn.message.id}
           choices={choiceLabels}
@@ -695,6 +686,7 @@ export function GameSessionReplay({
         activeCharacterIds={activeCharacterIds}
         personaInfo={personaInfo}
         spriteMap={spriteMap}
+        linkedSpriteMap={linkedSpriteMap}
         speakerAvatarMap={speakerAvatarMap}
         onActiveSpeakerChange={onActiveSpeakerChange}
         onSegmentEnter={(segmentIndex) => {

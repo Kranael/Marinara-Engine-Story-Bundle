@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Game: Narration Area (VN-style segmented box)
-// ──────────────────────────────────────────────
 import { artPortraitFor } from "@marinara-engine/shared";
 import { ArtIcon } from "./ArtIcon";
 import {
@@ -35,7 +32,6 @@ import {
   Trash2,
   Volume2,
   VolumeX,
-  Loader2,
   Wand2,
   RotateCcw,
   GitBranch,
@@ -51,6 +47,7 @@ import { hasVisibleGameNarrationText, parseGmTags, stripGmTagsKeepReadables } fr
 import { truncateMessageContentAtSegment } from "../../lib/narration-truncation";
 import { audioManager } from "../../lib/game-audio";
 import { normalizeSpriteExpressionKey, resolveSpriteExpression } from "../../lib/sprite-expression-match";
+import { findSpeakerSprites } from "../../lib/game-full-body-pose";
 import { normalizeGameTtsEmotion } from "../../lib/game-tts-emotion";
 import type { SpriteInfo } from "../../hooks/use-characters";
 import { useTranslate } from "../../hooks/use-translate";
@@ -82,7 +79,11 @@ import { getOrCreateCachedTTSAudioBlob } from "../../lib/tts-audio-cache";
 import {
   findTTSCharacterIdBySpeakerName,
   isTTSSpeakerAmbiguous,
+  getTTSNarratorSource,
+  withGameGmVoice,
+  getTTSNarratorSourceCacheKeyParts,
   getTTSPersonaVoice,
+  isTTSNarratorSpeaker,
   resolveTTSNarratorVoice,
   resolveTTSVoiceForSpeaker,
   splitTTSChunks,
@@ -114,13 +115,11 @@ import { createNarrationHtmlCache } from "./narration-html-cache";
 import { MessageMemo } from "./message-memo";
 import { publishAvatarGameLine } from "../../features/avatars/director/game-line-feed";
 import { prepareAvatarAudioBlob, setGameVoicePlayback } from "../../features/avatars/audio/avatar-audio";
-import {
-  CroppedAvatar,
-  ExpressionReaction,
-  PartyOverlayBox,
-  nameColorStyle,
-  type SpeakerAvatarInfo,
-} from "./GameNarrationVisuals";
+import { CroppedAvatar, ExpressionReaction, PartyOverlayBox, type SpeakerAvatarInfo } from "./GameNarrationVisuals";
+import { nameColorStyle } from "../../lib/inline-name-colors";
+import { Spinner } from "../ui/Spinner";
+import { isPhoneWindowLayout } from "../../stores/floating-window.store";
+import { formatNumber } from "../../lib/format";
 
 const GamePeekPromptButton = lazy(() => import("./GamePeekPromptButton"));
 
@@ -141,10 +140,6 @@ const PARTY_TYPE_ICONS: Record<string, string> = {
 const GAME_DIALOGUE_AVATAR_CLASS =
   "h-[calc(4rem*var(--game-avatar-scale))] w-[calc(4rem*var(--game-avatar-scale))] max-h-[min(8.5rem,32vw)] max-w-[min(8.5rem,32vw)] rounded-xl border-2 border-white/15 shadow-xl sm:h-[calc(5rem*var(--game-avatar-scale))] sm:w-[calc(5rem*var(--game-avatar-scale))] sm:max-h-[min(9.5rem,26vw)] sm:max-w-[min(9.5rem,26vw)]";
 
-function isMobileGameViewport(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
-}
-
 type NarrationMessage = Pick<
   Message,
   "id" | "chatId" | "role" | "content" | "characterId" | "extra" | "activeSwipeIndex"
@@ -158,7 +153,7 @@ function formatTokenEstimate(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1).replace(/\.0$/, "")}m`;
   if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
-  return tokens.toLocaleString();
+  return formatNumber(tokens);
 }
 
 export interface NarrationSegment {
@@ -190,6 +185,8 @@ function narrationSegmentAnchorKey(segment: NarrationSegment): string {
 }
 
 type GameSegmentVoiceEntry =
+  // Text to speech is on but Game autoplay is off: the line can be voiced, and is generated only when asked for.
+  | { status: "idle"; speaker?: string; tone?: string; voice?: string; chunks: string[] }
   | { status: "loading"; speaker?: string; tone?: string; voice?: string; chunks: string[] }
   | {
       status: "ready";
@@ -203,6 +200,8 @@ type GameSegmentVoiceEntry =
   | { status: "error"; speaker?: string; tone?: string; voice?: string; chunks: string[] };
 
 const GAME_VOICE_CACHE_MAX_ENTRIES = 80;
+/** A line that can be voiced on demand (autoplay off) but has no audio yet; kept out of the bounded audio cache. */
+const GAME_VOICE_IDLE_ENTRY: GameSegmentVoiceEntry = { status: "idle", chunks: [] };
 
 function revokeGameVoiceEntry(entry: GameSegmentVoiceEntry | undefined): void {
   if (entry?.status !== "ready") return;
@@ -213,6 +212,8 @@ interface GameSegmentVoiceRequest {
   speaker?: string;
   tone?: string;
   voice?: string;
+  /** Read by the narrator voice on the narrator's own source (getTTSNarratorSource). */
+  narrator?: boolean;
   chunks: string[];
 }
 
@@ -266,6 +267,8 @@ function hasExactCachedPrompt(message: Pick<Message, "extra"> | null): boolean {
   return Array.isArray(cachedPrompt) && cachedPrompt.length > 0;
 }
 
+type GameVoiceConfig = TTSConfig & { campaignNarratorSource?: string };
+
 interface GameVoiceAudioJob {
   cacheKey: string;
   textCacheKey: string;
@@ -273,6 +276,8 @@ interface GameVoiceAudioJob {
   speaker?: string;
   tone?: string;
   voice?: string;
+  narrator?: boolean;
+  campaignNarratorSource?: string;
 }
 
 interface GameVoiceEntryPlan {
@@ -295,8 +300,7 @@ const GAME_TTS_CHUNK_ATTEMPTS = 2;
 function GameGenerationStatus() {
   const { t: localizeUi } = useUiTranslation();
   const narrationSaved = useChatStore((s) => (s.activeChatId ? s.narrationSavedChatIds.has(s.activeChatId) : false));
-  // How long the turn has been waiting, so a slow or stalled provider is not five silent minutes
-  // (playtest 2026-10-26). Shown once the wait is long enough to wonder about.
+  // How long the turn has been waiting, so a slow or stalled provider is not five silent minutes. Shown once the wait is long enough to wonder about.
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   useEffect(() => {
     const startedAt = Date.now();
@@ -321,7 +325,7 @@ function GameGenerationStatus() {
 }
 
 interface GameNarrationProps {
-  /** Clicks on its empty space reach what is drawn beneath it (the overworld, worldgen W8). */
+  /** Clicks on its empty space reach what is drawn beneath it (the overworld). */
   passThrough?: boolean;
   messages: NarrationMessage[];
   isStreaming: boolean;
@@ -330,6 +334,8 @@ interface GameNarrationProps {
   personaInfo?: PersonaInfo;
   /** Map of lowercase character name → sprite images for expression resolution */
   spriteMap?: Map<string, SpriteInfo[]>;
+  /** Sprites of the cards tracked NPCs are linked to, for their exact name only (see findSpeakerSprites). */
+  linkedSpriteMap?: Map<string, SpriteInfo[]>;
   /** Additional lowercase speaker name → avatar entries, e.g. matched library cards outside the party. */
   speakerAvatarMap?: Map<string, SpeakerAvatarInfo>;
   onActiveSpeakerChange?: (speaker: { name: string; avatarUrl: string; expression?: string } | null) => void;
@@ -661,7 +667,7 @@ function hashVoiceKey(value: string): string {
   return Math.abs(hash).toString(36);
 }
 
-function buildVoiceConfigSignature(config?: TTSConfig | null): string {
+function buildVoiceConfigSignature(config?: GameVoiceConfig | null): string {
   if (!config) return "tts:none";
   return [
     config.connectionId,
@@ -688,6 +694,9 @@ function buildVoiceConfigSignature(config?: TTSConfig | null): string {
     // fields ("all"/"") so existing voice-line cache keys stay valid.
     "all",
     "",
+    // A campaign pick can route differently even if it has the same voice name as the global narrator.
+    ...(config.campaignNarratorSource !== undefined ? ["gm", config.campaignNarratorSource] : []),
+    ...getTTSNarratorSourceCacheKeyParts(config),
   ].join("|");
 }
 
@@ -707,6 +716,8 @@ function buildVoiceLineTextCacheKey(
     job.speaker ?? "",
     job.tone ?? "",
     job.chunk,
+    ...(job.campaignNarratorSource !== undefined ? ["gm", job.campaignNarratorSource] : []),
+    ...(job.narrator ? getTTSNarratorSourceCacheKeyParts(config) : []),
   ].join("\n");
   return `game-voice-line-v2:${rawKey.length}:${hashVoiceKey(rawKey)}`;
 }
@@ -718,7 +729,7 @@ function buildVoiceLineSegmentCacheKey(segmentVoiceKey: string, jobIndex: number
 function buildGameVoiceAudioJobs(
   key: string,
   requests: GameSegmentVoiceRequest[],
-  config: TTSConfig,
+  config: GameVoiceConfig,
 ): GameVoiceAudioJob[] {
   let voiceJobIndex = 0;
   return requests.flatMap((request) =>
@@ -730,6 +741,8 @@ function buildGameVoiceAudioJobs(
         speaker: request.speaker,
         tone: request.tone,
         voice: request.voice,
+        narrator: request.narrator,
+        campaignNarratorSource: request.narrator ? config.campaignNarratorSource : undefined,
       };
       const textCacheKey = buildVoiceLineTextCacheKey(config, job);
       return {
@@ -793,6 +806,8 @@ async function generateGameVoiceJobBlob(job: GameVoiceAudioJob, controller: Abor
             speaker: job.speaker,
             tone: job.tone,
             voice: job.voice,
+            narrator: job.narrator,
+            campaignNarratorSource: job.campaignNarratorSource,
           }),
         [job.textCacheKey],
       );
@@ -815,7 +830,14 @@ function findNpcVoiceHint(speaker: string | null | undefined, gameNpcs: GameNpc[
   const normalizedSpeaker = normalizeTextForMatch(speakerName);
   const npc = gameNpcs.find((candidate) => normalizeTextForMatch(candidate.name) === normalizedSpeaker);
   if (!npc) return { name: speakerName };
-  return { name: npc.name, description: npc.description, gender: npc.gender, pronouns: npc.pronouns, notes: npc.notes };
+  return {
+    name: npc.name,
+    description: npc.description,
+    gender: npc.gender,
+    pronouns: npc.pronouns,
+    notes: npc.notes,
+    ttsVoice: npc.ttsVoice,
+  };
 }
 
 type GameSegmentVoiceOptions = {
@@ -869,7 +891,7 @@ function shouldSkipGameVoiceSegment(
 
 function getGameSegmentVoiceRequest(
   segment: NarrationSegment,
-  config: TTSConfig,
+  config: GameVoiceConfig,
   gameNpcs: GameNpc[] = [],
   options: GameSegmentVoiceOptions = {},
 ): GameSegmentVoiceRequest | null {
@@ -879,6 +901,7 @@ function getGameSegmentVoiceRequest(
   const playerSpeaker =
     isGameVoicePlayerSpeaker(segment.speaker, options.playerSpeakerNames) ||
     (segment.type === "narration" && isGameVoicePlayerTaggedNarration(segment.content, options.playerSpeakerNames));
+  const narratorSource = config.campaignNarratorSource !== undefined || Boolean(getTTSNarratorSource(config));
   if (segment.type === "dialogue" || playerSpeaker) {
     const chunks = splitTTSChunks(segment.content, config);
     if (chunks.length === 0) return null;
@@ -892,12 +915,14 @@ function getGameSegmentVoiceRequest(
           findNpcVoiceHint(segment.speaker, gameNpcs),
           Boolean(options.isAmbiguousSpeaker?.(segment.speaker)),
         );
-    if (config.source === "elevenlabs" && !voice) return null;
+    const narrator = !playerSpeaker && narratorSource && isTTSNarratorSpeaker(segment.speaker);
+    if (config.source === "elevenlabs" && !voice && !narrator) return null;
     return {
       chunks,
       speaker: playerSpeaker ? options.persona?.name || segment.speaker : segment.speaker,
       tone,
       voice,
+      ...(narrator ? { narrator } : {}),
     };
   }
 
@@ -905,8 +930,10 @@ function getGameSegmentVoiceRequest(
   const chunks = splitTTSChunks(segment.content, config);
   if (chunks.length === 0) return null;
   const voice = resolveTTSNarratorVoice(config);
-  if (config.source === "elevenlabs" && !voice) return null;
-  return { chunks, voice };
+  // Narration with no named speaker is the narrator's, so it goes to the narrator's own source when one is set.
+  const narrator = narratorSource;
+  if (config.source === "elevenlabs" && !voice && !narrator) return null;
+  return { chunks, voice, ...(narrator ? { narrator } : {}) };
 }
 
 function getGameSegmentVoiceKeyForRequests(
@@ -915,7 +942,9 @@ function getGameSegmentVoiceKeyForRequests(
   requests: GameSegmentVoiceRequest[],
 ): string | null {
   if (!segment.sourceMessageId || segment.sourceSegmentIndex == null || requests.length === 0) return null;
-  return `${segment.sourceMessageId}:${segment.sourceSegmentIndex}:${hashVoiceKey(configSignature)}`;
+  // The voices the line resolved are part of its key, so a voice picked for an NPC (#10907) reads it again.
+  const voiceSignature = [configSignature, ...requests.map((request) => request.voice ?? "")].join("\n");
+  return `${segment.sourceMessageId}:${segment.sourceSegmentIndex}:${hashVoiceKey(voiceSignature)}`;
 }
 
 function getGameSideLineVoiceKeyForRequests(
@@ -931,7 +960,8 @@ function getGameSideLineVoiceKeyForRequests(
   if (!sourceMessageId || sourceSegmentIndex == null) return null;
 
   const suffix = line.voiceSourceSegmentIndex == null ? `:side:${sideIndex}` : "";
-  return `${sourceMessageId}:${sourceSegmentIndex}${suffix}:${hashVoiceKey(configSignature)}`;
+  const voiceSignature = [configSignature, ...requests.map((request) => request.voice ?? "")].join("\n");
+  return `${sourceMessageId}:${sourceSegmentIndex}${suffix}:${hashVoiceKey(voiceSignature)}`;
 }
 
 function withSegmentSource(
@@ -1088,7 +1118,9 @@ function formatSkillCheckLogContent(
         content: localizeUi(
           skillCheck.reason === "untrained"
             ? "game.narration.skillCheckUntrained"
-            : "game.narration.skillCheckUnknownRoller",
+            : skillCheck.reason === "not-pushable"
+              ? "game.narration.skillCheckNotPushable"
+              : "game.narration.skillCheckUnknownRoller",
           { skill: skillCheck.skill },
         ),
       };
@@ -1126,6 +1158,7 @@ export function GameNarration({
   activeCharacterIds,
   personaInfo,
   spriteMap,
+  linkedSpriteMap,
   speakerAvatarMap,
   onActiveSpeakerChange,
   onSegmentEnter,
@@ -1276,11 +1309,19 @@ export function GameNarration({
   const mobileSegmentPointerStartRef = useRef<{ segmentId: string; x: number; y: number } | null>(null);
   const lastMobileSegmentTapRef = useRef<{ segmentId: string; time: number } | null>(null);
   const segmentSourceMessageIdsRef = useRef<Array<string | null>>([]);
-  const { data: ttsConfig } = useTTSConfig();
+  const { data: globalTtsConfig } = useTTSConfig();
+  const ttsConfig = useMemo(
+    () => withGameGmVoice(globalTtsConfig, parsedActiveChatMetadata.gameGmVoice),
+    [globalTtsConfig, parsedActiveChatMetadata.gameGmVoice],
+  );
   const [gameVoiceVersion, setGameVoiceVersion] = useState(0);
   const [gameVoicePlayingKey, setGameVoicePlayingKey] = useState<string | null>(null);
   const [gameVoicePausedKey, setGameVoicePausedKey] = useState<string | null>(null);
   const gameVoiceCacheRef = useRef<Map<string, GameSegmentVoiceEntry>>(new Map());
+  /** Lines that can be voiced on demand. Separate from the audio cache so its eviction never drops a play button. */
+  const gameVoiceIdleKeysRef = useRef(new Set<string>());
+  const getGameVoiceEntry = (key: string) =>
+    gameVoiceCacheRef.current.get(key) ?? (gameVoiceIdleKeysRef.current.has(key) ? GAME_VOICE_IDLE_ENTRY : undefined);
   const gameVoicePendingRef = useRef<Map<string, AbortController>>(new Map());
   const gameVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
   // Every voice <audio> currently created/playing. gameVoiceAudioRef only tracks
@@ -1488,7 +1529,7 @@ export function GameNarration({
       event.stopPropagation();
       if (!speaker) return;
 
-      if (isMobileGameViewport() && canGenerateNpcPortrait(speaker)) {
+      if (isPhoneWindowLayout() && canGenerateNpcPortrait(speaker)) {
         const normalizedSpeaker = normalizeTextForMatch(speaker);
         setMobilePortraitActionsSpeaker((current) => (current === normalizedSpeaker ? null : normalizedSpeaker));
         return;
@@ -2243,7 +2284,7 @@ export function GameNarration({
     sourceMessagesById,
   ]);
 
-  // ── One-request dice: the inline marker (#6215) ──
+  // One-request dice: the inline marker (#6215)
   // The substituted number is saved bare, so the breakdown is reattached here at render
   // time and nowhere else. A record that cannot be matched to exactly one number in this
   // text is skipped: the plain number is still true, the session log still carries the
@@ -2326,6 +2367,12 @@ export function GameNarration({
   const activeCopyKey = active ? `active:${active.id}` : null;
   const activeCopyText = active ? (active.readableContent ?? stripGmTagsKeepReadables(active.content)) : "";
   const gameVoiceEnabled = Boolean(ttsConfig?.enabled && ttsConfig.autoplayGame);
+  /** Lines can be voiced on demand (a play button) whenever text to speech is on, with or without autoplay. */
+  const gameVoiceAvailable = Boolean(ttsConfig?.enabled);
+  /** Voice keys the user asked to hear while autoplay is off; only these are generated. */
+  const requestedGameVoiceKeysRef = useRef(new Set<string>());
+  const playWhenReadyGameVoiceKeyRef = useRef<string | null>(null);
+  const [gameVoiceRequestTick, setGameVoiceRequestTick] = useState(0);
   const gameVoiceConfigSignature = useMemo(() => buildVoiceConfigSignature(ttsConfig), [ttsConfig]);
   const normalizedGameVoiceVolume = Math.max(0, Math.min(1, gameVoiceVolume));
   const [pendingPersonaReadings, setPendingPersonaReadings] = useState<Set<string>>(() => new Set());
@@ -2591,36 +2638,57 @@ export function GameNarration({
 
   const restartGameVoiceKey = useCallback((key: string) => playGameVoiceKey(key), [playGameVoiceKey]);
 
+  // A new voice or a later playback command supersedes the queued click.
+  // Let any in-flight clip finish caching so the user can still replay it.
+  const cancelPendingManualPlayback = useCallback(() => {
+    requestedGameVoiceKeysRef.current.clear();
+    playWhenReadyGameVoiceKeyRef.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    cancelPendingManualPlayback();
+  }, [cancelPendingManualPlayback, gameVoiceConfigSignature]);
+
   const handleGameVoiceButtonClick = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>, key: string) => {
       event.preventDefault();
       event.stopPropagation();
+      cancelPendingManualPlayback();
       queueLogScrollTopRestore();
       audioManager.unlock();
+      if (!gameVoiceCacheRef.current.has(key) && gameVoiceIdleKeysRef.current.has(key)) {
+        // Generate this line now and play it once it is ready.
+        requestedGameVoiceKeysRef.current.add(key);
+        playWhenReadyGameVoiceKeyRef.current = key;
+        setGameVoiceRequestTick((tick) => tick + 1);
+        return;
+      }
       toggleGameVoiceKey(key);
     },
-    [queueLogScrollTopRestore, toggleGameVoiceKey],
+    [cancelPendingManualPlayback, queueLogScrollTopRestore, toggleGameVoiceKey],
   );
 
   const handleRestartGameVoiceButtonClick = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>, key: string) => {
       event.preventDefault();
       event.stopPropagation();
+      cancelPendingManualPlayback();
       queueLogScrollTopRestore();
       audioManager.unlock();
       restartGameVoiceKey(key);
     },
-    [queueLogScrollTopRestore, restartGameVoiceKey],
+    [cancelPendingManualPlayback, queueLogScrollTopRestore, restartGameVoiceKey],
   );
 
   const handleStopGameVoiceButtonClick = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>) => {
       event.preventDefault();
       event.stopPropagation();
+      cancelPendingManualPlayback();
       queueLogScrollTopRestore();
       stopGameVoicePlayback();
     },
-    [queueLogScrollTopRestore, stopGameVoicePlayback],
+    [cancelPendingManualPlayback, queueLogScrollTopRestore, stopGameVoicePlayback],
   );
 
   const isAmbiguousGameSpeaker = useCallback(
@@ -2701,7 +2769,7 @@ export function GameNarration({
   }, [active, activeIndex]);
 
   useLayoutEffect(() => {
-    if (!active || editingContent !== null || messageOffset > 0 || !isMobileGameViewport()) return;
+    if (!active || editingContent !== null || messageOffset > 0 || !isPhoneWindowLayout()) return;
     const scrollEl = activeSegmentScrollRef.current;
     if (!scrollEl) return;
 
@@ -2719,12 +2787,7 @@ export function GameNarration({
   );
   const handleMobileSegmentPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>, segment: NarrationSegment) => {
-      if (
-        !activeCanEditSegment ||
-        editingContent !== null ||
-        !isMobileGameViewport() ||
-        event.pointerType === "mouse"
-      ) {
+      if (!activeCanEditSegment || editingContent !== null || !isPhoneWindowLayout() || event.pointerType === "mouse") {
         mobileSegmentPointerStartRef.current = null;
         return;
       }
@@ -2735,7 +2798,7 @@ export function GameNarration({
 
   const handleMobileSegmentTapToEdit = useCallback(
     (event: ReactPointerEvent<HTMLElement>, segment: NarrationSegment) => {
-      if (!activeCanEditSegment || editingContent !== null || !isMobileGameViewport()) return;
+      if (!activeCanEditSegment || editingContent !== null || !isPhoneWindowLayout()) return;
       if (event.pointerType === "mouse") return;
 
       const pointerStart = mobileSegmentPointerStartRef.current;
@@ -3315,11 +3378,16 @@ export function GameNarration({
         : (() => {
             const avatar = findNamedMapValue(speakerAvatarInfos, active.speaker);
             if (avatar) return { name: active.speaker, avatarUrl: avatar.url, expression: active.sprite };
-            const sprites = spriteMap ? findNamedMapValue(spriteMap, active.speaker) : null;
+            const sprites = findSpeakerSprites(spriteMap, linkedSpriteMap, active.speaker);
             const expressionSprites = sprites?.filter((sprite) => !sprite.expression.toLowerCase().startsWith("full_"));
-            if (!expressionSprites?.length) return null;
-            const sprite = resolveSpriteExpression(expressionSprites, active.sprite ?? "neutral");
-            return sprite ? { name: active.speaker, avatarUrl: sprite.url, expression: active.sprite } : null;
+            const sprite = expressionSprites?.length
+              ? resolveSpriteExpression(expressionSprites, active.sprite ?? "neutral")
+              : null;
+            if (sprite) return { name: active.speaker, avatarUrl: sprite.url, expression: active.sprite };
+            // A speaker with full-body sprites only, such as an NPC without a portrait, still gets their sprite.
+            return sprites?.some((each) => each.expression.toLowerCase().startsWith("full_"))
+              ? { name: active.speaker, avatarUrl: "", expression: active.sprite }
+              : null;
           })();
 
     // Composite key catches legitimate expression/avatar changes, not just name
@@ -3327,7 +3395,7 @@ export function GameNarration({
     if (nextKey === lastReportedSpeakerRef.current) return;
     lastReportedSpeakerRef.current = nextKey;
     onActiveSpeakerChange(next);
-  }, [active, speakerAvatarInfos, spriteMap, onActiveSpeakerChange]);
+  }, [active, speakerAvatarInfos, spriteMap, linkedSpriteMap, onActiveSpeakerChange]);
 
   // Avatars show the line on screen with the Game Master's expression for it (not while reviewing past turns).
   useEffect(() => {
@@ -3501,13 +3569,47 @@ export function GameNarration({
   }, [active, narrationMessageChanged, scenePreparing, visibleChars, onReadable]);
 
   useEffect(() => {
-    if (!ttsConfig || !gameVoiceEnabled || isStreaming || generationFailed || disableVoiceGeneration) return;
+    if (!ttsConfig || !gameVoiceAvailable || isStreaming || generationFailed || disableVoiceGeneration) {
+      // A line asked for now can't be generated; drop the request so it never starts playing later on its own.
+      // A line already generating keeps its request and still plays once ready.
+      for (const key of requestedGameVoiceKeysRef.current) {
+        if (!gameVoicePendingRef.current.has(key)) requestedGameVoiceKeysRef.current.delete(key);
+      }
+      // Voice switched off drops it even then.
+      const voiceOff = !ttsConfig || !gameVoiceAvailable;
+      const playWhenReadyKey = playWhenReadyGameVoiceKeyRef.current;
+      if (playWhenReadyKey && (voiceOff || !gameVoicePendingRef.current.has(playWhenReadyKey))) {
+        playWhenReadyGameVoiceKeyRef.current = null;
+      }
+      if (voiceOff) {
+        // Stop the clips still generating too, and forget their unfinished entries so the lines show play again.
+        for (const [key, controller] of gameVoicePendingRef.current) {
+          controller.abort();
+          if (gameVoiceCacheRef.current.get(key)?.status === "loading") gameVoiceCacheRef.current.delete(key);
+        }
+        gameVoicePendingRef.current.clear();
+        requestedGameVoiceKeysRef.current.clear();
+      }
+      return;
+    }
 
     const plans: GameVoiceEntryPlan[] = [];
+    let idleAdded = false;
     const queuePlan = (key: string | null, requests: GameSegmentVoiceRequest[]) => {
-      if (!key || gameVoiceCacheRef.current.has(key) || gameVoicePendingRef.current.has(key)) return;
+      if (!key || gameVoicePendingRef.current.has(key)) return;
+      const wanted = gameVoiceEnabled || requestedGameVoiceKeysRef.current.has(key);
+      if (gameVoiceCacheRef.current.has(key)) return;
       const audioJobs = buildGameVoiceAudioJobs(key, requests, ttsConfig);
       if (audioJobs.length === 0) return;
+      if (!wanted) {
+        // Autoplay is off: show a play button for the line without spending a request on it yet.
+        if (!gameVoiceIdleKeysRef.current.has(key)) {
+          gameVoiceIdleKeysRef.current.add(key);
+          idleAdded = true;
+        }
+        return;
+      }
+      requestedGameVoiceKeysRef.current.delete(key);
 
       const controller = new AbortController();
       gameVoicePendingRef.current.set(key, controller);
@@ -3535,7 +3637,10 @@ export function GameNarration({
       }
     }
 
-    if (plans.length === 0) return;
+    if (plans.length === 0) {
+      if (idleAdded) setGameVoiceVersion((version) => version + 1);
+      return;
+    }
     setGameVoiceVersion((version) => version + 1);
 
     const runPlans = async () => {
@@ -3597,8 +3702,10 @@ export function GameNarration({
     cacheGameVoiceEntry,
     disableVoiceGeneration,
     gameNpcs,
+    gameVoiceAvailable,
     gameVoiceConfigSignature,
     gameVoiceEnabled,
+    gameVoiceRequestTick,
     generationFailed,
     getVoiceRequestForSideLine,
     getVoiceRequestsForSegment,
@@ -3607,6 +3714,16 @@ export function GameNarration({
     segments,
     ttsConfig,
   ]);
+
+  // A line asked for while autoplay is off plays as soon as its voice is ready.
+  useEffect(() => {
+    const key = playWhenReadyGameVoiceKeyRef.current;
+    if (!key) return;
+    const entry = gameVoiceCacheRef.current.get(key);
+    if (!entry || entry.status === "loading" || entry.status === "idle") return;
+    playWhenReadyGameVoiceKeyRef.current = null;
+    if (entry.status === "ready" && gameVoiceAvailable) playGameVoiceKey(key);
+  }, [gameVoiceAvailable, gameVoiceVersion, playGameVoiceKey]);
 
   const activeVoiceKey = active ? getVoiceKeyForSegment(active) : null;
   const activeSideLines = useMemo(
@@ -3655,7 +3772,7 @@ export function GameNarration({
   }, [activeIndex, activeVoiceKey, clearSideVoiceAutoPlayRetry, stopGameVoicePlayback]);
 
   useEffect(() => {
-    if (gameVoiceEnabled && !isStreaming && !scenePreparing && !directionsActive && !gameVoicePlaybackBlocked) return;
+    if (gameVoiceAvailable && !isStreaming && !scenePreparing && !directionsActive && !gameVoicePlaybackBlocked) return;
     if (isStreaming || scenePreparing || directionsActive || gameVoicePlaybackBlocked) {
       if (isStreaming || scenePreparing || directionsActive || gameVoiceExternallyBlocked) {
         lastAutoPlayedVoiceKeyRef.current = null;
@@ -3674,7 +3791,7 @@ export function GameNarration({
   }, [
     clearSideVoiceAutoPlayRetry,
     directionsActive,
-    gameVoiceEnabled,
+    gameVoiceAvailable,
     gameVoiceExternallyBlocked,
     gameVoicePlaybackBlocked,
     gameVoicePlayingKey,
@@ -3824,8 +3941,7 @@ export function GameNarration({
     const charsPerTick = Math.max(1, Math.round((cps * TICK_MS) / 1000));
 
     // Read off the clock as well as counted per tick: a browser slows the timers of a tab it hides
-    // to one a second, and counted alone a turn then took minutes to type out (the 2026-10-23
-    // playtest's fight that waited 6.5 minutes on the narration).
+    // to one a second, and counted alone a turn then took minutes to type out (a playtest's fight that waited 6.5 minutes on the narration).
     const startedAt = performance.now();
     const from = tw.pos;
     const interval = setInterval(() => {
@@ -4034,9 +4150,9 @@ export function GameNarration({
 
   const resolveExpressionAvatar = useCallback(
     (speaker?: string, expression?: string): SpeakerAvatarInfo | null => {
-      if (!speaker || !expression || !spriteMap) return null;
+      if (!speaker || !expression) return null;
 
-      const sprites = findNamedMapValue(spriteMap, speaker);
+      const sprites = findSpeakerSprites(spriteMap, linkedSpriteMap, speaker);
       if (!sprites?.length) return null;
 
       const exprKey = normalizeSpriteExpressionKey(expression);
@@ -4046,7 +4162,7 @@ export function GameNarration({
       const match = resolveSpriteExpression(expressionSprites, exprKey);
       return match ? { url: match.url } : null;
     },
-    [spriteMap],
+    [spriteMap, linkedSpriteMap],
   );
 
   const activeAvatar = useMemo<SpeakerAvatarInfo | null>(() => {
@@ -4058,7 +4174,7 @@ export function GameNarration({
     return findNamedMapValue(speakerAvatarInfos, active.speaker) ?? null;
   }, [active, resolveExpressionAvatar, speakerAvatarInfos]);
 
-  // ── Collapsible narration box (#5209) ──────────────────────────────────────
+  // Collapsible narration box (#5209)
   // Three inputs decide whether the box is folded down to its handle:
   //   1. `gameNarrationCollapsed` — the player's stored preference (ui.store).
   //   2. `requestsCollapsedNarration` — a running Experience asking for it RIGHT NOW
@@ -4120,7 +4236,7 @@ export function GameNarration({
           : localizeUi("ui.game.gamenarration.startCombat")
       }
     >
-      {combatStarting ? <Loader2 size={12} className="animate-spin" /> : <Sword size={12} />}
+      {combatStarting ? <Spinner size="sm" /> : <Sword size={12} />}
       <span className="hidden sm:inline">
         {combatGenerationFailed
           ? localizeUi("ui.game.gamenarration.retryCombat")
@@ -4139,7 +4255,7 @@ export function GameNarration({
         )}
       >
         <span className="flex min-w-0 items-center gap-2">
-          {combatStarting ? <Loader2 size={13} className="shrink-0 animate-spin" /> : <AlertTriangle size={13} />}
+          {combatStarting ? <Spinner size="sm" className="shrink-0" /> : <AlertTriangle size={13} />}
           <span>
             {combatStarting
               ? localizeUi("ui.game.gamenarration.combatStartingPleaseWait")
@@ -4521,7 +4637,7 @@ export function GameNarration({
             : "ui.chat.chatmessage.translate",
         )}
       >
-        {activeIsTranslating ? <Loader2 size={11} className="animate-spin" /> : <Languages size={11} />}
+        {activeIsTranslating ? <Spinner size="sm" /> : <Languages size={11} />}
       </button>
     ) : null;
   const activeEditButton =
@@ -4699,7 +4815,7 @@ export function GameNarration({
               : localizeUi("ui.chat.chatmessage.translate")
           }
         >
-          {isTranslating ? <Loader2 size={11} className="animate-spin" /> : <Languages size={11} />}
+          {isTranslating ? <Spinner size="sm" /> : <Languages size={11} />}
         </button>
       ) : null;
     const deleteButton = showDeleteButton ? (
@@ -4859,7 +4975,7 @@ export function GameNarration({
       ) : null;
 
     const voiceKey = getVoiceKeyForSegment(seg);
-    const voiceEntry = voiceKey ? gameVoiceCacheRef.current.get(voiceKey) : undefined;
+    const voiceEntry = voiceKey ? getGameVoiceEntry(voiceKey) : undefined;
     const voicePaused = gameVoicePausedKey === voiceKey;
     const voiceActive = gameVoicePlayingKey === voiceKey;
     const voiceButton =
@@ -4889,7 +5005,7 @@ export function GameNarration({
             }
           >
             {voiceEntry.status === "loading" ? (
-              <Loader2 size={11} className="animate-spin" />
+              <Spinner size="sm" />
             ) : voiceActive ? (
               voicePaused ? (
                 <Play size={11} />
@@ -4983,7 +5099,7 @@ export function GameNarration({
                   )}
                   title={localizeUi("ui.game.npcsview.generateNpcPortrait")}
                 >
-                  {logPortraitGenerating ? <Loader2 size="0.6rem" className="animate-spin" /> : <Wand2 size="0.6rem" />}
+                  {logPortraitGenerating ? <Spinner size="sm" /> : <Wand2 size="0.6rem" />}
                 </button>
               )}
             </div>
@@ -5204,7 +5320,7 @@ export function GameNarration({
                 const charColor = findNamedMapValue(speakerColors, line.character);
                 const charNameColor = findNamedMapValue(speakerNameColors, line.character);
                 const sideVoiceKey = active ? getVoiceKeyForSideLine(active, line, i) : null;
-                const voiceEntry = sideVoiceKey ? gameVoiceCacheRef.current.get(sideVoiceKey) : undefined;
+                const voiceEntry = sideVoiceKey ? getGameVoiceEntry(sideVoiceKey) : undefined;
                 const voicePaused = gameVoicePausedKey === sideVoiceKey;
                 const voiceActive = gameVoicePlayingKey === sideVoiceKey;
                 const sourceMessageId = line.voiceSourceMessageId ?? active?.sourceMessageId ?? null;
@@ -5270,7 +5386,7 @@ export function GameNarration({
                         }
                       >
                         {voiceEntry.status === "loading" ? (
-                          <Loader2 size={11} className="animate-spin" />
+                          <Spinner size="sm" />
                         ) : voiceActive ? (
                           voicePaused ? (
                             <Play size={11} />
@@ -5347,7 +5463,7 @@ export function GameNarration({
             {/* Scene preparation gate: wait for effects before showing narration */}
             {scenePreparing && (
               <div className="flex items-center gap-2 py-3">
-                <div className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--muted)]/40 border-t-[var(--foreground)]/70 dark:border-white/30 dark:border-t-white" />
+                <Spinner size="md" className="text-[var(--foreground)]/70 dark:text-white/70" />
                 <span className="text-sm text-[var(--muted-foreground)] dark:text-white/70">
                   {assetsGenerating
                     ? localizeUi("ui.game.gamenarration.generatingSprites")
@@ -5479,11 +5595,7 @@ export function GameNarration({
                                 )}
                                 title={localizeUi("ui.game.npcsview.generateNpcPortrait")}
                               >
-                                {activePortraitGenerating ? (
-                                  <Loader2 size="0.75rem" className="animate-spin" />
-                                ) : (
-                                  <Wand2 size="0.75rem" />
-                                )}
+                                {activePortraitGenerating ? <Spinner size="sm" /> : <Wand2 size="0.75rem" />}
                               </button>
                             )}
                           </div>
@@ -5579,7 +5691,7 @@ export function GameNarration({
                                 ref={editTextareaRef}
                                 value={editingContent}
                                 onChange={(e) => setEditingContent(e.target.value)}
-                                className="w-full resize-none bg-transparent text-sm leading-relaxed text-[var(--foreground)] outline-none"
+                                className="w-full resize-none rounded bg-transparent text-sm leading-relaxed text-[var(--foreground)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--primary)]/40"
                                 style={narrationFontStyle}
                                 rows={3}
                                 autoFocus
@@ -5684,7 +5796,7 @@ export function GameNarration({
                       ref={editTextareaRef}
                       value={editingContent}
                       onChange={(e) => setEditingContent(e.target.value)}
-                      className="w-full resize-none bg-transparent text-sm leading-relaxed text-[var(--foreground)] outline-none"
+                      className="w-full resize-none rounded bg-transparent text-sm leading-relaxed text-[var(--foreground)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--primary)]/40"
                       style={narrationFontStyle}
                       rows={3}
                       autoFocus
@@ -6133,7 +6245,7 @@ export function GameNarration({
                                 : localizeUi("ui.chat.chatmessage.translate")
                             }
                           >
-                            {isTranslating ? <Loader2 size={11} className="animate-spin" /> : <Languages size={11} />}
+                            {isTranslating ? <Spinner size="sm" /> : <Languages size={11} />}
                           </button>
                         ) : null;
                       const deleteButton = showDeleteButton ? (
@@ -6180,7 +6292,7 @@ export function GameNarration({
                         ) : null;
 
                       const voiceKey = getVoiceKeyForSegment(seg);
-                      const voiceEntry = voiceKey ? gameVoiceCacheRef.current.get(voiceKey) : undefined;
+                      const voiceEntry = voiceKey ? getGameVoiceEntry(voiceKey) : undefined;
                       const voicePaused = gameVoicePausedKey === voiceKey;
                       const voiceActive = gameVoicePlayingKey === voiceKey;
                       const voiceButton =
@@ -6210,7 +6322,7 @@ export function GameNarration({
                               }
                             >
                               {voiceEntry.status === "loading" ? (
-                                <Loader2 size={11} className="animate-spin" />
+                                <Spinner size="sm" />
                               ) : voiceActive ? (
                                 voicePaused ? (
                                   <Play size={11} />
@@ -6439,11 +6551,7 @@ export function GameNarration({
                                     )}
                                     title={localizeUi("ui.game.npcsview.generateNpcPortrait")}
                                   >
-                                    {logPortraitGenerating ? (
-                                      <Loader2 size="0.6rem" className="animate-spin" />
-                                    ) : (
-                                      <Wand2 size="0.6rem" />
-                                    )}
+                                    {logPortraitGenerating ? <Spinner size="sm" /> : <Wand2 size="0.6rem" />}
                                   </button>
                                 )}
                               </div>

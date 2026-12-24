@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// File Browser — Toolbar (breadcrumb, actions, dropdowns)
-// ──────────────────────────────────────────────
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -18,8 +15,10 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useDismiss } from "../../hooks/use-dismiss";
 import { SearchInput } from "./SearchInput";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Checkbox } from "../ui/Checkbox";
 
 const TOOLBAR_MENU_MARGIN = 8;
 const TOOLBAR_MENU_WIDTH = 176;
@@ -104,30 +103,27 @@ export function Toolbar({
   const [newPos, setNewPos] = useState({ x: 0, y: 0 });
   const [colsPos, setColsPos] = useState({ x: 0, y: 0 });
 
-  // Close dropdowns when clicking outside (proper target check, no stopPropagation hack)
+  // A press outside a dropdown and its button, or Escape, closes it; each button toggles its own dropdown.
+  useDismiss(newDropdownRef, newOpen, () => setNewOpen(false), {
+    openerRef: newBtnRef,
+    openerInside: true,
+    back: false,
+  });
+  useDismiss(colsDropdownRef, colsOpen, () => setColsOpen(false), {
+    openerRef: colsBtnRef,
+    openerInside: true,
+    back: false,
+  });
+  // The dropdowns stay where their button was, so a scroll closes them.
   useEffect(() => {
     if (!newOpen && !colsOpen) return;
-    const handle = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (newOpen && !newBtnRef.current?.contains(t) && !newDropdownRef.current?.contains(t)) {
-        setNewOpen(false);
-      }
-      if (colsOpen && !colsBtnRef.current?.contains(t) && !colsDropdownRef.current?.contains(t)) {
-        setColsOpen(false);
-      }
-    };
     const onScroll = () => {
       setNewOpen(false);
       setColsOpen(false);
     };
-    // Defer registration to avoid the same click that opened the dropdown closing it.
-    const raf = requestAnimationFrame(() => {
-      document.addEventListener("mousedown", handle);
-      window.addEventListener("scroll", onScroll, true);
-    });
+    const raf = requestAnimationFrame(() => window.addEventListener("scroll", onScroll, true));
     return () => {
       cancelAnimationFrame(raf);
-      document.removeEventListener("mousedown", handle);
       window.removeEventListener("scroll", onScroll, true);
     };
   }, [newOpen, colsOpen]);
@@ -155,7 +151,7 @@ export function Toolbar({
           <div
             data-chat-floating-panel
             ref={ref}
-            className="fixed z-[60] min-w-[10rem] rounded-lg border border-[var(--border)] bg-[var(--card)] py-1 shadow-xl"
+            className="mari-menu fixed z-[60] min-w-[10rem] py-1"
             style={{ left: pos.x, top: pos.y }}
           >
             {children}
@@ -253,18 +249,16 @@ export function Toolbar({
               colsOpen,
               colsPos,
               <>
-                <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs text-[var(--foreground)] hover:bg-[var(--accent)]">
-                  <input
-                    type="checkbox"
+                <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs text-[var(--foreground)] hover:bg-foreground/[0.06]">
+                  <Checkbox
                     checked={listColumns.size}
                     onChange={() => onToggleColumn("size")}
                     className="rounded border-[var(--border)]"
                   />
                   {localizeUi("ui.gameAssets.assetgrid.size")}
                 </label>
-                <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs text-[var(--foreground)] hover:bg-[var(--accent)]">
-                  <input
-                    type="checkbox"
+                <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs text-[var(--foreground)] hover:bg-foreground/[0.06]">
+                  <Checkbox
                     checked={listColumns.modified}
                     onChange={() => onToggleColumn("modified")}
                     className="rounded border-[var(--border)]"
@@ -333,7 +327,7 @@ export function Toolbar({
                 onNewFolder();
                 setNewOpen(false);
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--accent)]"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-foreground/[0.06]"
             >
               <Folder size="0.875rem" />
               {localizeUi("ui.gameAssets.toolbar.newFolder")}
@@ -343,7 +337,7 @@ export function Toolbar({
                 onNewTextFile();
                 setNewOpen(false);
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--accent)]"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-foreground/[0.06]"
             >
               <FileText size="0.875rem" />
               {localizeUi("ui.gameAssets.toolbar.newTextFile")}
@@ -353,7 +347,7 @@ export function Toolbar({
                 onNewMarkdownFile();
                 setNewOpen(false);
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--accent)]"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-foreground/[0.06]"
             >
               <FilePlus size="0.875rem" />
               {localizeUi("ui.gameAssets.toolbar.newMarkdownFile")}

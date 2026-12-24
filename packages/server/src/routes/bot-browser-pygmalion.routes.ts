@@ -1,10 +1,8 @@
-// ──────────────────────────────────────────────
-// Routes: Browser — Pygmalion provider
-// ──────────────────────────────────────────────
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { logger } from "../lib/logger.js";
 import { BotBrowserUpstreamError, fetchBotBrowserJson } from "../services/bot-browser/fetch-json.js";
 import { resolveValidatedImage, safeFetch } from "../utils/security.js";
+import { notFound } from "../utils/not-found.js";
 
 const PYGMALION_API_HOSTS = ["server.pygmalion.chat"];
 const PYGMALION_API_BASE = "https://server.pygmalion.chat/galatea.v1.PublicCharacterService";
@@ -98,7 +96,7 @@ function isPygmalionHost(hostname: string): boolean {
 }
 
 export async function botBrowserPygmalionRoutes(app: FastifyInstance) {
-  // ── Store token directly (user pastes their auth token) ──
+  // Store token directly (user pastes their auth token)
   // The token is checked with Pygmalion first and stored only when accepted.
   app.post<{ Body: { token?: unknown } }>("/pygmalion/set-token", async (req, reply) => {
     const { token } = req.body ?? {};
@@ -128,7 +126,7 @@ export async function botBrowserPygmalionRoutes(app: FastifyInstance) {
     return { ok: true, active: true };
   });
 
-  // ── Validate stored token by making a test authenticated search ──
+  // Validate stored token by making a test authenticated search
   app.get("/pygmalion/validate", async () => {
     if (!pygToken) {
       return { valid: false, reason: "no token stored" };
@@ -143,19 +141,18 @@ export async function botBrowserPygmalionRoutes(app: FastifyInstance) {
     return { valid: false, reason: FAILURES[failure].error };
   });
 
-  // ── Logout (clear stored token) ──
+  // Logout (clear stored token)
   app.post("/pygmalion/logout", async () => {
     pygToken = "";
     logger.info("[bot-browser] Pygmalion token cleared");
     return { ok: true };
   });
 
-  // ── Check session status ──
   app.get("/pygmalion/session", async () => {
     return { active: !!pygToken, hasToken: !!pygToken };
   });
 
-  // ── Search characters on Pygmalion via Connect RPC ──
+  // Search characters on Pygmalion via Connect RPC
   app.get<{
     Querystring: {
       q?: string;
@@ -217,7 +214,7 @@ export async function botBrowserPygmalionRoutes(app: FastifyInstance) {
     });
   });
 
-  // ── Get full character detail from Pygmalion ──
+  // Get full character detail from Pygmalion
   app.get<{
     Querystring: {
       id: string;
@@ -244,7 +241,7 @@ export async function botBrowserPygmalionRoutes(app: FastifyInstance) {
     });
   });
 
-  // ── Proxy Pygmalion avatar images ──
+  // Proxy Pygmalion avatar images
   // Relative paths live on assets.pygmalion.chat; absolute URLs must stay on Pygmalion's own domain.
   app.get<{ Params: { "*": string } }>("/pygmalion/avatar/*", async (req, reply) => {
     const assetPath = (req.params as Record<string, string>)["*"];
@@ -264,7 +261,7 @@ export async function botBrowserPygmalionRoutes(app: FastifyInstance) {
         policy: { allowedProtocols: ["https:"], allowedHostnames: [url.hostname] },
         maxResponseBytes: 25 * 1024 * 1024,
       });
-      if (!res.ok) return reply.status(404).send({ error: "Avatar not found" });
+      if (!res.ok) return notFound(reply, "Avatar not found");
       const buf = Buffer.from(await res.arrayBuffer());
       const image = resolveValidatedImage(buf);
       if (!image) {

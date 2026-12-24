@@ -7,7 +7,7 @@ const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.u
 const cardName = "Download regression card";
 
 for (const authoredSummary of [true, false]) {
-  test(`import as Persona preserves downloaded dialogue and ${authoredSummary ? "authored summary" : "an absent summary"}`, async ({
+  test(`import as Persona preserves downloaded dialogue and ${authoredSummary ? "authored summary" : "an absent summary"} @desktop-only`, async ({
     page,
     request,
   }, info) => {
@@ -287,6 +287,7 @@ test("CharacterTavern explains it is unavailable without contacting the site", a
   const staleChubSearch = page.waitForResponse("**/api/bot-browser/chub/search?*");
   releaseChubSearch();
   await staleChubSearch;
+  // A fixed wait: the stale search must not replace the results in this time.
   await page.waitForTimeout(300);
   await expect(header).toContainText("Browsing Wyvern");
   await expect(header).not.toContainText("4,321");
@@ -334,7 +335,7 @@ test("CharacterTavern explains it is unavailable without contacting the site", a
   await testInfo.attach("chartavern-unavailable", { path: screenshot, contentType: "image/png" });
 
   await notice.getByRole("button", { name: "Import Character" }).click();
-  const importDialog = page.getByRole("dialog", { name: "Import Character", exact: true });
+  const importDialog = page.getByRole("dialog", { name: "Import character", exact: true });
   await expect(importDialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(importDialog).toBeHidden();

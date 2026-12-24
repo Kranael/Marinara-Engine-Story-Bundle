@@ -164,7 +164,6 @@ Forcing TypeScript unused checks produced **57 server diagnostics** and **3 clie
 - `services/prompt/assembler.ts`: unused `PromptPreset`, `PromptSection`, `PromptGroup`, `groupOrder`, and `chatHistoryEndIdx`.
 - `services/sidecar/scene-analyzer.ts`: dead `widgetUpdateHint` and `widgetStateSummary` helpers.
 - `services/sidecar/scene-postprocess.ts`: dead `normalizeExpression` helper.
-- `services/sidecar/sidecar-process.service.ts`: `lastReadyAt` is assigned but never read.
 - `services/storage/noodle.storage.ts`: unused `NoodlerStageProfile`.
 - `services/storage/prompts.storage.ts`: unused `presetId` parameter in `reorderVariables`; verify callers and storage ordering semantics before changing the signature.
 
@@ -228,7 +227,7 @@ There is real consolidation value, but merging either pair wholesale would creat
 
 ### 6.3 Active complexity hotspots
 
-The largest active modules are `server/routes/game.routes.ts`, `client/components/game/GameSurface.tsx`, `client/components/chat/ChatSettingsDrawer.tsx`, `server/routes/generate.routes.ts`, and `client/components/panels/SettingsPanel.tsx`. They are not deletion candidates. Continue extracting bounded route handlers, domain services, drawer sections, and pure helpers only when the affected feature is already being changed. A standalone “split everything” PR would add churn without reliable behavioral proof.
+The largest active modules are `server/routes/game.routes.ts`, `client/components/game/GameSurface.tsx`, `client/features/chat-settings/ChatSettingsDrawer.tsx`, `server/routes/generate.routes.ts`, and `client/components/panels/SettingsPanel.tsx`. They are not deletion candidates. Continue extracting bounded route handlers, domain services, drawer sections, and pure helpers only when the affected feature is already being changed. A standalone “split everything” PR would add churn without reliable behavioral proof. The Chat Settings Drawer was the exception: it was split one section per PR (#9119), and the rules for its folder are in `packages/client/.instructions.md` § Chat Settings.
 
 ## 7. Items deliberately excluded from cleanup
 

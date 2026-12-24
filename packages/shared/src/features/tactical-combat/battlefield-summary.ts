@@ -1,16 +1,14 @@
 import {
   gridDimensions,
+  MARINARA_BOARD_NARROWING,
   TACTICAL_BATTLEFIELD_GENERATOR_VERSION,
   validateTacticalBattlefieldBrief,
 } from "./grid-gen.js";
 import { TACTICAL_BATTLEFIELD_SIZES, TERRAIN_DATA, type TacticalBattlefieldSize } from "./types.js";
+import { isJsonRecord } from "../../utils/json-record.js";
 
 const BATTLEFIELD_SIZES = new Set<string>(TACTICAL_BATTLEFIELD_SIZES);
 const MAX_SUMMARY_LENGTH = 1000;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 function isKnownTerrain(value: unknown): value is keyof typeof TERRAIN_DATA {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(TERRAIN_DATA, value);
@@ -18,11 +16,11 @@ function isKnownTerrain(value: unknown): value is keyof typeof TERRAIN_DATA {
 
 /**
  * Creates bounded GM context from an accepted tactical board, generated or painted by hand for the
- * fight's place (worldgen W9g). The unknown input keeps this safe for persisted snapshots at the server
+ * fight's place. The unknown input keeps this safe for persisted snapshots at the server
  * boundary.
  */
 export function summarizeTacticalBattlefield(value: unknown): string | undefined {
-  if (!isRecord(value) || !isRecord(value.battlefield) || !isRecord(value.grid)) return undefined;
+  if (!isJsonRecord(value) || !isJsonRecord(value.battlefield) || !isJsonRecord(value.grid)) return undefined;
   const provenance = value.battlefield;
   // A hand-made board's name, as the Game Master may be told it: one plain line, with nothing a macro or a
   // prompt tag is made of (a round-tripped snapshot is the client's JSON).
@@ -37,8 +35,8 @@ export function summarizeTacticalBattlefield(value: unknown): string | undefined
   if (
     !(
       madeName ||
-      // Any generator: version 1 boards are flat, version 2 ones may have foothills (combat C6b),
-      // version 3 ones may be cut to an outline (2026-10-24).
+      // Any generator: version 1 boards are flat, version 2 ones may have foothills,
+      // version 3 ones may be cut to an outline.
       (provenance.kind === "generated" &&
         (provenance.generatorVersion === 1 ||
           provenance.generatorVersion === 2 ||
@@ -49,13 +47,16 @@ export function summarizeTacticalBattlefield(value: unknown): string | undefined
     return undefined;
   }
 
-  const { width, height } = gridDimensions(0, provenance.size as TacticalBattlefieldSize);
+  const full = gridDimensions(0, provenance.size as TacticalBattlefieldSize);
+  // A Classic Marinara board is the same size made narrower (MARINARA_BOARD_NARROWING).
+  const narrowed = gridDimensions(0, provenance.size as TacticalBattlefieldSize, MARINARA_BOARD_NARROWING);
+  const { width, height } = value.grid.width === narrowed.width ? narrowed : full;
   const tiles = value.grid.tiles;
   if (value.grid.width !== width || value.grid.height !== height || !Array.isArray(tiles) || tiles.length !== height) {
     return undefined;
   }
 
-  // Off the map is no terrain of the board's (2026-10-24): it is counted apart.
+  // Off the map is no terrain of the board's: it is counted apart.
   const outside = (value.grid as { outside?: unknown }).outside;
   const off = (x: number, y: number) =>
     Array.isArray(outside) && Array.isArray(outside[y]) && (outside[y] as unknown[])[x] === true;
@@ -98,7 +99,7 @@ export function summarizeTacticalBattlefield(value: unknown): string | undefined
         .join(", ")}`,
     );
   }
-  // Raised ground (combat C6b), counted by level, so the Game Master can tell it: higher ground hits
+  // Raised ground, counted by level, so the Game Master can tell it: higher ground hits
   // harder and sees further, and a step of two levels or more is a cliff.
   const elevation = (value.grid as { elevation?: unknown }).elevation;
   if (Array.isArray(elevation)) {

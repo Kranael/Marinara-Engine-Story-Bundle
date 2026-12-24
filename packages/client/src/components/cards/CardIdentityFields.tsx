@@ -3,6 +3,11 @@ import { HelpTooltip } from "../ui/HelpTooltip";
 import { MariFieldReview } from "../characters/MariFieldReview";
 
 type Kind = "character" | "persona";
+const HINT_KEYS = {
+  name: "editor.hints.name",
+  comment: "editor.hints.comment",
+  creator: "editor.hints.creator",
+} as const;
 type Fields = { name: string; comment: string; creator: string; phoneticName?: string };
 
 export function CardIdentityFields({
@@ -75,15 +80,12 @@ export function CardIdentityFields({
           />
         );
         return (
-          <label
-            key={key}
-            className={key === "name" || key === "comment" ? "space-y-1.5 sm:col-span-2" : "space-y-1.5"}
-            data-mari-field={review ? key : undefined}
-          >
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--muted-foreground)]">
+          <label key={key} className="mari-editor-labeled" data-mari-field={review ? key : undefined}>
+            <span className="mari-editor-label inline-flex items-center gap-1">
               {label} <HelpTooltip text={help} />
             </span>
             {review ? <MariFieldReview field={key}>{input}</MariFieldReview> : input}
+            {key !== "phoneticName" && <span className="mari-editor-hint">{t(HINT_KEYS[key])}</span>}
           </label>
         );
       })}

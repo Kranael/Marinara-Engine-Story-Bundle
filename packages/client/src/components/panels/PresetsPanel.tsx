@@ -1,19 +1,14 @@
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
+import { useAsideOpener } from "../../hooks/use-panel-aside";
+import { PanelVirtualList } from "./PanelVirtualList";
+import { usePanelListColumns } from "../layout/panel-layout";
 import { useLibraryOrder } from "../../hooks/use-library-order";
-// ──────────────────────────────────────────────
-// Panel: Presets (overhauled — search, assign, edit, duplicate)
-// ──────────────────────────────────────────────
-import {
-  useState,
-  useMemo,
-  useCallback,
-  useRef,
-  type ChangeEvent,
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-} from "react";
+import { useContextMenu } from "../../hooks/use-context-menu";
+import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
+import { useState, useMemo, useCallback, useRef, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
+import { activateRowFromKey } from "../../lib/activate-row-from-key";
 import {
   usePresets,
   useDeletePreset,
@@ -28,6 +23,7 @@ import {
   useImportRegexScript,
   useUpdateRegexScript,
   useReorderRegexScripts,
+  useSetRegexScriptsEnabled,
   type RegexScriptRow,
 } from "../../hooks/use-regex-scripts";
 import {
@@ -37,70 +33,113 @@ import {
   useDeleteCustomTool,
   useCustomToolCapabilities,
   useReorderCustomTools,
+  useSetCustomToolsEnabled,
   type CustomToolCapabilities,
   type CustomToolRow,
 } from "../../hooks/use-custom-tools";
 import { useChatStore } from "../../stores/chat.store";
-import { useUIStore, type ResourcePanelSort } from "../../stores/ui.store";
-import { api, ApiError } from "../../lib/api-client";
+import { useUIStore } from "../../stores/ui.store";
+import { api } from "../../lib/api-client";
 import { EXPORT_FAILED_TOAST_ID } from "../../lib/file-download";
-import { confirmNonEmptyFolderDelete, showConfirmDialog } from "../../lib/app-dialogs";
+import {
+  confirmNonEmptyFolderDelete,
+  promptFolderParent,
+  promptMoveToFolder,
+  promptNewFolderName,
+  promptNewSubfolderName,
+  showConfirmDialog,
+} from "../../lib/app-dialogs";
+import { folderTree, nestFolders, withFolderDescendants } from "../../lib/folder-tree";
 import { ChoiceSelectionModal } from "../presets/ChoiceSelectionModal";
 import { SelectionActionBar } from "../ui/SelectionActionBar";
+import { buildFolderCollapseActions, LibraryToolbar, SegmentedButtons, useFolderExpansion } from "../ui/LibraryToolbar";
+import { LibraryFolderHeader } from "../ui/LibraryFolderHeader";
+import { EmptyState } from "../ui/EmptyState";
 import {
-  Plus,
-  Download,
   FileText,
   Trash2,
   Check,
   Copy,
-  Search,
-  ArrowUpDown,
   Code2,
   Hash,
   Star,
   Regex,
   GripVertical,
   Pencil,
-  ChevronDown,
-  ChevronRight,
-  FolderPlus,
+  FolderInput,
+  Pause,
   Wrench,
-  Upload,
   ShieldCheck,
   Camera,
+  SlidersHorizontal,
+  Upload,
+  Power,
+  PowerOff,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { sortBasicPanelItems, sortPanelFolders } from "../../lib/panel-sort";
+import { translate } from "../../localization/i18n";
+import {
+  sortBasicPanelItems,
+  sortFoldersByTokens,
+  sortItemsByTokens,
+  sortPanelFolders,
+  type LibrarySort,
+} from "../../lib/panel-sort";
+import { formatEstimatedTokens } from "../../lib/character-token-count";
 import { downloadJsonFile } from "../../lib/download-json";
 import { downloadZipFile } from "../../lib/download-zip";
-import { getFolderImportEntries, isPatternSafe, isStockMarinaraUniversalPreset } from "@marinara-engine/shared";
+import {
+  getFolderImportEntries,
+  isBuiltInRegexScript,
+  isPatternSafe,
+  isStockMarinaraUniversalPreset,
+  isTokenSort,
+} from "@marinara-engine/shared";
+import { BuiltInPresetBadge } from "./BuiltInPresetBadge";
 import {
   createCustomToolFolderPackageFiles,
+  exportableWebhookUrl,
   importCustomToolEntries,
   serializeCustomToolForTransfer,
   type CustomToolImportReview,
 } from "../../lib/custom-tool-transfer";
-import { collectFolderPackageEntries, type FolderPackageImportEntry } from "../../lib/folder-package-transfer";
-import { isZipFile, readTextFilesFromZip } from "../../lib/read-zip-text";
-import { SettingsSwitch } from "./settings/SettingControls";
 import {
-  getNextUnnamedLibraryFolderName,
+  createRegexScriptExport,
+  describeImportError,
+  getNextRegexOrderBase,
+  getRegexImportEntries,
+  getUnsupportedStRegexPlacements,
+  normalizeRegexImportEntry,
+  parseStringArray,
+  regexImportSkipReason,
+} from "../../lib/regex-script-transfer";
+import { collectFolderPackageEntries, type FolderPackageImportEntry } from "../../lib/folder-package-transfer";
+import { formatZipReadError, isZipFile, readFilesFromZip, readTextFilesFromZip } from "../../lib/read-zip-text";
+import { ImportFileModal, type ImportFileResult } from "../modals/ImportFileModal";
+import { ImportExportModal } from "../modals/ImportExportModal";
+import { LIBRARY_ROW_ART, LibraryArt } from "../ui/LibraryPickers";
+import { SettingsSwitch } from "./settings/SettingControls";
+import { PausableLibraryFolder, useLibraryMoveMenu, type EditingLibraryFolder } from "./PausableLibraryFolder";
+import {
   useCreateLibraryFolder,
   useDeleteLibraryFolder,
   useLibraryFolders,
   useMoveLibraryItem,
   useUpdateLibraryFolder,
+  type LibraryFolder,
 } from "../../hooks/use-library-folders";
-import { handleFolderRenameKeyDown, useFolderRenameGesture } from "../../hooks/use-folder-rename-gesture";
 import { useTouchFolderDrag } from "../../hooks/use-touch-folder-drag";
 import { SmoothFolderContent } from "../ui/SmoothFolderContent";
 import { getTouchReorderDropIndex } from "../../lib/touch-reorder";
-import { useLocalizedUiText } from "../../localization/use-localized-ui-text";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { clearActiveChatResourceDrag, writeChatResourceDragPayload } from "../../lib/chat-resource-drag";
 import { ChatResourceActionButton } from "../chat/ChatResourceActionButton";
 import { resolvePresetArtwork } from "../../lib/preset-artwork";
+import { readBlobAsDataUrl } from "../../lib/read-file";
+import { ProfilesSection } from "./ProfilesSection";
+import { Checkbox } from "../ui/Checkbox";
+import { Button, IconButton } from "../ui/Button";
+import { pickFiles } from "../../lib/pick-files";
 
 type PresetRow = {
   id: string;
@@ -112,178 +151,53 @@ type PresetRow = {
   author?: string;
   systemKey?: string;
   sectionOrder?: string | string[];
+  tokenEstimate?: number;
   createdAt?: string;
   updatedAt?: string;
 };
 
-type JsonRecord = Record<string, unknown>;
-
-function isJsonRecord(value: unknown): value is JsonRecord {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function parseBooleanValue(value: unknown, fallback = true) {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "string") return value === "true" || value === "1";
-  return fallback;
-}
-
-function parseStringArray(value: unknown): string[] {
-  const parsed = (() => {
-    if (Array.isArray(value)) return value;
-    if (typeof value !== "string") return [];
-    try {
-      const json = JSON.parse(value);
-      return Array.isArray(json) ? json : [];
-    } catch {
-      return [];
-    }
-  })();
-
-  return parsed.filter((item): item is string => typeof item === "string");
-}
-
-function parseNullableNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-
-type RegexApplyMode = "prompt" | "display" | "both";
-
-function isRegexApplyMode(value: unknown): value is RegexApplyMode {
-  return value === "prompt" || value === "display" || value === "both";
-}
-
-function looksLikeSillyTavernRegex(entry: Record<string, unknown>): boolean {
+// ponytail: rows are pinned only for the dragged id; ceiling = one dragged row
+function VirtualRows<T extends { id: string }>({
+  listKey,
+  items,
+  dragId,
+  gap,
+  estimate,
+  render,
+}: {
+  listKey: string;
+  items: T[];
+  dragId: string | null;
+  gap: number;
+  estimate: number;
+  render: (item: T, index: number) => ReactNode;
+}) {
+  const dragged = dragId ? items.findIndex((item) => item.id === dragId) : -1;
+  // #10024: a wide floating window lays the rows out in columns.
+  const columns = usePanelListColumns();
   return (
-    typeof entry.scriptName === "string" ||
-    (Array.isArray(entry.placement) && entry.placement.some((placement) => typeof placement === "number")) ||
-    "markdownOnly" in entry ||
-    "markdown_only" in entry ||
-    "onlyFormatDisplay" in entry
+    <PanelVirtualList
+      columns={columns}
+      listKey={listKey}
+      count={items.length}
+      getItemKey={(index) => items[index]!.id}
+      renderRow={(index) => render(items[index]!, index)}
+      estimateSize={estimate}
+      gap={gap}
+      pinnedIndex={dragged >= 0 ? dragged : undefined}
+    />
   );
-}
-
-function readRegexApplyMode(entry: Record<string, unknown>): RegexApplyMode {
-  if (isRegexApplyMode(entry.applyMode)) return entry.applyMode;
-  const promptOnly =
-    parseBooleanValue(entry.promptOnly, false) ||
-    parseBooleanValue(entry.prompt_only, false) ||
-    parseBooleanValue(entry.onlyFormatPrompt, false);
-  const markdownOnly =
-    parseBooleanValue(entry.markdownOnly, false) ||
-    parseBooleanValue(entry.markdown_only, false) ||
-    parseBooleanValue(entry.onlyFormatDisplay, false);
-  if (promptOnly && !markdownOnly) return "prompt";
-  if (markdownOnly && !promptOnly) return "display";
-  if (looksLikeSillyTavernRegex(entry)) return "both";
-  return promptOnly ? "prompt" : "display";
-}
-
-function getImportEntries(parsed: unknown, envelopeKeys: string[]) {
-  return getFolderImportEntries(parsed, envelopeKeys);
-}
-
-function serializeRegexScript(script: RegexScriptRow) {
-  return {
-    name: script.name,
-    enabled: parseBooleanValue(script.enabled),
-    findRegex: script.findRegex,
-    replaceString: script.replaceString,
-    trimStrings: parseStringArray(script.trimStrings),
-    placement: parseStringArray(script.placement),
-    flags: script.flags,
-    promptOnly: parseBooleanValue(script.promptOnly, false),
-    applyMode: isRegexApplyMode(script.applyMode)
-      ? script.applyMode
-      : readRegexApplyMode(script as unknown as Record<string, unknown>),
-    targetCharacterIds: parseStringArray(script.targetCharacterIds),
-    targetPromptPresetIds: parseStringArray(script.targetPromptPresetIds),
-    order: script.order,
-    minDepth: script.minDepth,
-    maxDepth: script.maxDepth,
-  };
-}
-
-function describeImportError(error: unknown): string {
-  if (error instanceof ApiError && isJsonRecord(error.payload)) {
-    const details = error.payload.details ?? error.payload.issues;
-    if (Array.isArray(details)) {
-      const messages = details
-        .map((issue) => {
-          if (!isJsonRecord(issue) || typeof issue.message !== "string") return null;
-          const path = Array.isArray(issue.path) ? issue.path.join(".") : "";
-          return path ? `${path}: ${issue.message}` : issue.message;
-        })
-        .filter((message): message is string => !!message);
-      if (messages.length > 0) return messages[0]!;
-    }
-  }
-  if (error instanceof Error && error.message) return error.message;
-  return "Failed to import";
-}
-
-function getNextRegexOrderBase(regexScripts: RegexScriptRow[] | undefined) {
-  return (regexScripts ?? []).reduce((maxOrder, script) => Math.max(maxOrder, script.order), -1) + 1;
-}
-
-function getUnsupportedStRegexPlacements(entry: unknown): number[] {
-  if (!isJsonRecord(entry) || !Array.isArray(entry.placement)) return [];
-  return entry.placement.filter(
-    (placement): placement is number =>
-      typeof placement === "number" && placement !== 0 && placement !== 1 && placement !== 2,
-  );
-}
-
-function normalizeRegexImportEntry(entry: unknown, fallbackOrder: number) {
-  if (!isJsonRecord(entry)) return null;
-  const name =
-    typeof entry.name === "string" ? entry.name : typeof entry.scriptName === "string" ? entry.scriptName : "";
-  let findRegex = typeof entry.findRegex === "string" ? entry.findRegex : "";
-  let flags = typeof entry.flags === "string" ? entry.flags : "gi";
-  const delimited = findRegex.match(/^\/(.+)\/([dgimsuy]*)$/s);
-  if (delimited) {
-    findRegex = delimited[1] ?? "";
-    flags = delimited[2] || "g";
-  }
-  if (!name || !findRegex) return null;
-
-  const stPlacementMap: Record<number, string> = { 0: "ai_output", 1: "user_input", 2: "ai_output" };
-  const rawPlacement = Array.isArray(entry.placement) ? entry.placement : [];
-  const mappedPlacement = rawPlacement
-    .map((placementValue) => (typeof placementValue === "number" ? stPlacementMap[placementValue] : placementValue))
-    .filter(
-      (placementValue): placementValue is string => placementValue === "ai_output" || placementValue === "user_input",
-    );
-
-  return {
-    name,
-    enabled: parseBooleanValue(entry.enabled, entry.disabled === undefined ? true : !parseBooleanValue(entry.disabled)),
-    findRegex,
-    replaceString: typeof entry.replaceString === "string" ? entry.replaceString : "",
-    trimStrings: parseStringArray(entry.trimStrings),
-    placement: mappedPlacement.length > 0 ? mappedPlacement : ["ai_output"],
-    flags,
-    promptOnly: readRegexApplyMode(entry) === "prompt",
-    applyMode: readRegexApplyMode(entry),
-    targetCharacterIds: parseStringArray(entry.targetCharacterIds),
-    targetPromptPresetIds: parseStringArray(entry.targetPromptPresetIds),
-    order: typeof entry.order === "number" ? fallbackOrder + entry.order : fallbackOrder,
-    minDepth: parseNullableNumber(entry.minDepth),
-    maxDepth: parseNullableNumber(entry.maxDepth),
-  };
 }
 
 export function PresetsPanel() {
   const manualOrder = useLibraryOrder("preset");
   const { active: manualOrderActive, orderItems: orderLibraryItems } = manualOrder;
-  const folderDrag = useLibraryFolderDrag("preset");
+  // Nested folders (#10402): the tree and the save are set up further down; drags only call them later.
+  const folderDrag = useLibraryFolderDrag("preset", undefined, {
+    parentOf: (id) => presetFolderTree.parentOf(id),
+    onNest: (ids, parentId) => nestPresetFolders(ids, parentId),
+  });
   const { t: localizeUi } = useUiTranslation();
-  const localize = useLocalizedUiText();
   const { data: presets, isLoading } = usePresets();
   const { data: regexScripts } = useRegexScripts();
   const { data: customTools } = useCustomTools();
@@ -306,9 +220,18 @@ export function PresetsPanel() {
   const deletePresetFolder = useDeleteLibraryFolder("presets");
   const movePresetItem = useMoveLibraryItem("presets");
   const openModal = useUIStore((s) => s.openModal);
-  const openPresetDetail = useUIStore((s) => s.openPresetDetail);
-  const openRegexDetail = useUIStore((s) => s.openRegexDetail);
-  const openToolDetail = useUIStore((s) => s.openToolDetail);
+  const openPresetDetail = useAsideOpener(
+    "presets",
+    useUIStore((s) => s.openPresetDetail),
+  );
+  const openRegexDetail = useAsideOpener(
+    "presets",
+    useUIStore((s) => s.openRegexDetail),
+  );
+  const openToolDetail = useAsideOpener(
+    "presets",
+    useUIStore((s) => s.openToolDetail),
+  );
   const sort = useUIStore((s) => s.presetPanelSort);
   const setSort = useUIStore((s) => s.setPresetPanelSort);
   const activeChat = useChatStore((s) => s.activeChat);
@@ -316,10 +239,17 @@ export function PresetsPanel() {
   const updateMetadata = useUpdateChatMetadata();
   const [search, setSearch] = useState("");
   const [choiceModalPresetId, setChoiceModalPresetId] = useState<string | null>(null);
-  const [selectionTarget, setSelectionTarget] = useState<"presets" | "regex" | null>(null);
+  const [tab, setTab] = useState<"presets" | "regex" | "functions" | "profiles">("presets");
+  const [selectionTarget, setSelectionTarget] = useState<"presets" | "regex" | "functions" | "profiles" | null>(null);
   const selectionMode = selectionTarget === "presets";
+  const presetContextMenu = useContextMenu<{ id: string; name: string; isDefault: boolean; isStock: boolean }>({
+    surface: "library",
+    disabled: selectionMode,
+  });
   const [selectedPresetIds, setSelectedPresetIds] = useState<Set<string>>(new Set());
   const [exportingSelected, setExportingSelected] = useState(false);
+  const [presetImportExportOpen, setPresetImportExportOpen] = useState(false);
+  const [movingSelected, setMovingSelected] = useState(false);
   const [regexImportError, setRegexImportError] = useState<string | null>(null);
   const [regexImportWarning, setRegexImportWarning] = useState<string | null>(null);
   const [regexImportSuccess, setRegexImportSuccess] = useState<string | null>(null);
@@ -330,14 +260,11 @@ export function PresetsPanel() {
   const [regexDragReadyId, setRegexDragReadyId] = useState<string | null>(null);
   const [draggedFunctionId, setDraggedFunctionId] = useState<string | null>(null);
   const [functionDragReadyId, setFunctionDragReadyId] = useState<string | null>(null);
-  const [expandedFolderId, setExpandedFolderId] = useState<string | null>(null);
-  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
-  const [editFolderName, setEditFolderName] = useState("");
+  const presetFolderIds = useMemo(() => presetFolders.map((folder) => folder.id), [presetFolders]);
+  const presetFolderExpansion = useFolderExpansion(presetFolderIds);
   const [draggedPresetId, setDraggedPresetId] = useState<string | null>(null);
-  const presetImageInputRef = useRef<HTMLInputElement>(null);
   const imageTargetPresetIdRef = useRef<string | null>(null);
   const suppressPresetClickRef = useRef(false);
-  const handleFolderRenameGesture = useFolderRenameGesture();
 
   const canAssignToActiveChat = !!activeChat && activeChat.mode !== "conversation";
   const activePresetId = canAssignToActiveChat ? (activeChat?.promptPresetId ?? null) : null;
@@ -353,17 +280,26 @@ export function PresetsPanel() {
         (p.author ?? "").toLowerCase().includes(q),
     );
   }, [presets, search]);
+  const sortPresetRows = useCallback(
+    (items: readonly PresetRow[]) =>
+      isTokenSort(sort)
+        ? sortItemsByTokens(
+            items,
+            sort,
+            (preset) => preset.tokenEstimate,
+            (preset) => preset.name,
+          )
+        : sortBasicPanelItems(
+            items,
+            sort,
+            (preset) => preset.name,
+            (preset) => preset.createdAt || preset.updatedAt,
+          ),
+    [sort],
+  );
   const sortedPresets = useMemo(
-    () =>
-      orderLibraryItems(
-        sortBasicPanelItems(
-          filteredPresets,
-          sort,
-          (preset) => preset.name,
-          (preset) => preset.createdAt || preset.updatedAt,
-        ),
-      ),
-    [filteredPresets, sort, orderLibraryItems],
+    () => orderLibraryItems(sortPresetRows(filteredPresets)),
+    [filteredPresets, sortPresetRows, orderLibraryItems],
   );
   const presetSearchActive = search.trim().length > 0;
 
@@ -380,6 +316,31 @@ export function PresetsPanel() {
   const rootPresets = useMemo(
     () => sortedPresets.filter((preset) => !folderedPresetIds.has(preset.id)),
     [sortedPresets, folderedPresetIds],
+  );
+  const presetFolderById = new Map(presetFolders.map((folder) => [folder.id, folder]));
+  // The presets a folder and its subfolders hold, among those the search shows.
+  const presetFolderItems = (folderId: string) =>
+    new Set(
+      [...withFolderDescendants(presetFolders, [folderId])]
+        .flatMap((id) => presetFolderById.get(id)?.itemIds ?? [])
+        .filter((id) => presetById.has(id)),
+    );
+  const presetFolderTree = folderTree(presetFolders, (siblings) =>
+    folderDrag.orderItems(
+      isTokenSort(sort)
+        ? sortFoldersByTokens(siblings, sort, (folder) =>
+            [...presetFolderItems(folder.id)].reduce(
+              (total, id) => total + (presetById.get(id)?.tokenEstimate ?? 0),
+              0,
+            ),
+          )
+        : sortPanelFolders(siblings, sort),
+    ),
+  );
+  const builtInPresets = rootPresets.filter(isStockMarinaraUniversalPreset);
+  const otherRootPresets = rootPresets.filter((preset) => !isStockMarinaraUniversalPreset(preset));
+  const hasVisiblePresetFolder = presetFolders.some(
+    (folder) => !presetSearchActive || folder.itemIds.some((id) => presetById.has(id)),
   );
 
   // Presets shows GLOBAL regex scripts only. Character-scoped scripts (non-empty
@@ -451,7 +412,10 @@ export function PresetsPanel() {
     }
   }, []);
 
+  const selectionSessionRef = useRef(0);
+
   const exitSelectionMode = () => {
+    selectionSessionRef.current += 1;
     setSelectionTarget((target) => (target === "presets" ? null : target));
     setSelectedPresetIds(new Set());
   };
@@ -465,17 +429,9 @@ export function PresetsPanel() {
     });
   }, []);
 
-  const handlePickPresetImage = useCallback((presetId: string) => {
-    imageTargetPresetIdRef.current = presetId;
-    if (presetImageInputRef.current) {
-      presetImageInputRef.current.value = "";
-      presetImageInputRef.current.click();
-    }
-  }, []);
-
   const handlePresetImageSelected = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
+    (files: FileList) => {
+      const file = files[0];
       const presetId = imageTargetPresetIdRef.current;
       if (!file || !presetId) return;
 
@@ -485,48 +441,47 @@ export function PresetsPanel() {
         return;
       }
 
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const image = typeof reader.result === "string" ? reader.result : "";
-        if (!image) {
-          toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage"));
-          return;
-        }
-
-        try {
-          await uploadPresetImage.mutateAsync({ id: presetId, image });
-          toast.success(localizeUi("ui.panels.presetspanel.presetPictureUpdated"));
-        } catch (error) {
-          toast.error(
-            error instanceof Error ? error.message : localizeUi("ui.panels.presetspanel.failedToUploadPresetPicture"),
-          );
-        } finally {
+      void readBlobAsDataUrl(file).then(
+        async (image) => {
+          try {
+            await uploadPresetImage.mutateAsync({ id: presetId, image });
+            toast.success(localizeUi("ui.panels.presetspanel.presetPictureUpdated"));
+          } catch (error) {
+            toastError(error, localizeUi("ui.panels.presetspanel.failedToUploadPresetPicture"));
+          } finally {
+            imageTargetPresetIdRef.current = null;
+          }
+        },
+        () => {
           imageTargetPresetIdRef.current = null;
-        }
-      };
-      reader.onerror = () => {
-        imageTargetPresetIdRef.current = null;
-        toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage"));
-      };
-      reader.readAsDataURL(file);
+          toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage"));
+        },
+      );
     },
     [localizeUi, uploadPresetImage],
   );
 
-  const handleExportSelected = async () => {
-    if (selectedPresetIds.size === 0) return;
+  const handlePickPresetImage = useCallback(
+    (presetId: string) => {
+      imageTargetPresetIdRef.current = presetId;
+      pickFiles({ accept: "image/*", onSelect: handlePresetImageSelected });
+    },
+    [handlePresetImageSelected],
+  );
+
+  const exportPresetIds = async (ids: string[]) => {
+    if (ids.length === 0) return;
     setExportingSelected(true);
     try {
-      const saveStatus = await api.downloadPost(
-        "/prompts/export-bulk",
-        { ids: [...selectedPresetIds] },
-        "marinara-presets.zip",
-      );
+      const saveStatus =
+        ids.length === 1
+          ? await api.download(`/prompts/${ids[0]}/export`, "preset.marinara.json")
+          : await api.downloadPost("/prompts/export-bulk", { ids }, "marinara-presets.zip");
       if (saveStatus === "saved")
         toast.success(
           localizeUi("ui.panels.presetspanel.exportedValue1PresetValue2", {
-            value1: selectedPresetIds.size,
-            value2: selectedPresetIds.size === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
+            value1: ids.length,
+            value2: ids.length === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
           }),
         );
     } catch (error) {
@@ -537,6 +492,12 @@ export function PresetsPanel() {
       setExportingSelected(false);
     }
   };
+
+  const handleExportSelected = () => exportPresetIds([...selectedPresetIds]);
+  const allPresetIds = useMemo(
+    () => ((presets as PresetRow[] | undefined) ?? []).map((preset) => preset.id),
+    [presets],
+  );
 
   const handleCreateRegex = useCallback(() => {
     openRegexDetail("__new__");
@@ -553,15 +514,7 @@ export function PresetsPanel() {
         return;
       }
 
-      void downloadJsonFile(
-        {
-          kind: "marinara.regex-scripts",
-          version: 1,
-          exportedAt: new Date().toISOString(),
-          regexScripts: scripts.map(serializeRegexScript),
-        },
-        "marinara-regexes.json",
-      ).then((saveStatus) => {
+      void downloadJsonFile(createRegexScriptExport(scripts), "marinara-regexes.json").then((saveStatus) => {
         if (saveStatus === "saved")
           toast.success(
             localizeUi("ui.panels.presetspanel.exportedValue1RegexValue2", {
@@ -575,161 +528,233 @@ export function PresetsPanel() {
   );
 
   const handleImportRegex = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
+    async (files: File[]): Promise<ImportFileResult[]> => {
       setRegexImportError(null);
       setRegexImportWarning(null);
       setRegexImportSuccess(null);
-      const file = event.target.files?.[0];
-      if (!file) return;
-
-      try {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-        const entries = getImportEntries(parsed, ["regexScripts", "regexes", "scripts"]);
-        if (entries.length === 0) throw new Error("No regex scripts found in file");
-
-        let imported = 0;
-        const failed: string[] = [];
-        const warnings: string[] = [];
-        const orderBase = getNextRegexOrderBase((regexScripts ?? []) as RegexScriptRow[]);
-        for (const [index, entry] of entries.entries()) {
-          const unsupportedPlacements = getUnsupportedStRegexPlacements(entry);
-          const normalized = normalizeRegexImportEntry(entry, orderBase + index);
-          if (!normalized) {
-            failed.push(`Entry ${index + 1}: missing name or find pattern.`);
-            continue;
-          }
+      const nextResults: ImportFileResult[] = [];
+      const expandedFiles: File[] = [];
+      for (const file of files) {
+        if (isZipFile(file)) {
           try {
-            await importRegexScript.mutateAsync(normalized);
-            imported++;
-            if (!isPatternSafe(normalized.findRegex.replace(/\{\{[^}]*\}\}/g, "x"))) {
-              warnings.push(
-                localizeUi("ui.regex.importUnsafePatternWarning", {
-                  value1: index + 1,
-                  value2: normalized.name,
-                }),
-              );
-            }
-            if (unsupportedPlacements.length > 0) {
-              warnings.push(
-                localizeUi("ui.panels.presetspanel.ignoredUnsupportedRegexPlacements", {
-                  value1: index + 1,
-                  value2: unsupportedPlacements.join(", "),
-                }),
-              );
+            const unpacked = await readFilesFromZip(file, [".json"]);
+            if (unpacked.length === 0) {
+              nextResults.push({
+                filename: file.name,
+                success: false,
+                message: localizeUi("ui.modals.import.zipNoMatchingFiles"),
+              });
+            } else {
+              expandedFiles.push(...unpacked);
             }
           } catch (error) {
-            failed.push(`Entry ${index + 1} (${normalized.name}): ${describeImportError(error)}`);
+            nextResults.push({
+              filename: file.name,
+              success: false,
+              message: formatZipReadError(error, localizeUi),
+            });
           }
+        } else {
+          expandedFiles.push(file);
         }
-
-        if (imported > 0) {
-          setRegexImportSuccess(`Imported ${imported} regex script${imported === 1 ? "" : "s"}.`);
-        }
-        if (failed.length > 0) {
-          setRegexImportError(`Skipped ${failed.length} regex script${failed.length === 1 ? "" : "s"}. ${failed[0]}`);
-        }
-        if (warnings.length > 0) {
-          setRegexImportWarning(warnings.join(" "));
-        }
-        if (imported === 0 && failed.length === 0) {
-          setRegexImportError("No valid regex scripts found in file.");
-        }
-      } catch (error) {
-        setRegexImportError(error instanceof Error ? error.message : "Failed to import regex scripts");
       }
 
-      event.target.value = "";
+      const allWarnings: string[] = [];
+      let orderBase = getNextRegexOrderBase((regexScripts ?? []) as RegexScriptRow[]);
+      for (const file of expandedFiles) {
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const entries = getRegexImportEntries(parsed);
+          if (entries.length === 0) throw new Error(localizeUi("ui.panels.regexsection.noScriptsFound"));
+
+          let imported = 0;
+          let maxSavedOrder = orderBase - 1;
+          const failed: string[] = [];
+          const warnings: string[] = [];
+          for (const [index, entry] of entries.entries()) {
+            const unsupportedPlacements = getUnsupportedStRegexPlacements(entry);
+            const normalized = normalizeRegexImportEntry(entry, orderBase + index);
+            if (!normalized) {
+              const skipReason = regexImportSkipReason(entry);
+              failed.push(
+                translate("ui.regex.importEntryRejected", {
+                  number: index + 1,
+                  reason: skipReason ?? translate("ui.regex.importEntryMissingFields"),
+                }),
+              );
+              continue;
+            }
+            try {
+              await importRegexScript.mutateAsync(normalized);
+              imported++;
+              if (typeof normalized.order === "number" && normalized.order > maxSavedOrder) {
+                maxSavedOrder = normalized.order;
+              }
+              if (!isPatternSafe(normalized.findRegex.replace(/\{\{[^}]*\}\}/g, "x"))) {
+                warnings.push(
+                  localizeUi("ui.regex.importUnsafePatternWarning", {
+                    value1: index + 1,
+                    value2: normalized.name,
+                  }),
+                );
+              }
+              if (unsupportedPlacements.length > 0) {
+                warnings.push(
+                  localizeUi("ui.panels.presetspanel.ignoredUnsupportedRegexPlacements", {
+                    value1: index + 1,
+                    value2: unsupportedPlacements.join(", "),
+                  }),
+                );
+              }
+            } catch (error) {
+              failed.push(
+                localizeUi("ui.panels.regexsection.importEntryFailed", {
+                  number: index + 1,
+                  name: normalized.name,
+                  error: describeImportError(error),
+                }),
+              );
+            }
+          }
+          orderBase = Math.max(orderBase + entries.length, maxSavedOrder + 1);
+          allWarnings.push(...warnings);
+
+          if (imported > 0) {
+            nextResults.push({
+              filename: file.name,
+              success: true,
+              message:
+                failed.length > 0
+                  ? localizeUi("ui.panels.regexsection.importedWithSkipped", { imported, skipped: failed.length })
+                  : localizeUi("ui.panels.regexsection.importedCount", { count: imported }),
+              details: [...warnings, ...failed],
+            });
+          } else {
+            nextResults.push({
+              filename: file.name,
+              success: false,
+              message: failed[0] ?? localizeUi("ui.panels.regexsection.noValidScriptsFound"),
+              details: failed.slice(1),
+            });
+          }
+        } catch (error) {
+          nextResults.push({
+            filename: file.name,
+            success: false,
+            message: error instanceof Error ? error.message : localizeUi("ui.panels.regexsection.importFailed"),
+          });
+        }
+      }
+      if (allWarnings.length > 0) setRegexImportWarning(allWarnings.join(" "));
+      return nextResults;
     },
     [importRegexScript, localizeUi, regexScripts],
   );
 
-  const handleExportFunctions = useCallback(async () => {
-    if (customToolRows.length === 0) {
-      toast.error(localizeUi("ui.panels.presetspanel.noFunctionsToExport"));
-      return;
-    }
+  const handleExportFunctions = useCallback(
+    async (tools = customToolRows) => {
+      if (tools.length === 0) {
+        toast.error(localizeUi("ui.panels.presetspanel.noFunctionsToExport"));
+        return;
+      }
 
-    const includesWebhookCredentials = customToolRows.some(
-      (tool) => tool.executionType === "webhook" && Boolean(tool.webhookUrl),
-    );
-    if (
-      includesWebhookCredentials &&
-      !(await showConfirmDialog({
-        title: localizeUi("ui.panels.presetspanel.exportWebhookCredentials"),
-        message: localizeUi("ui.panels.presetspanel.exportWebhookCredentialsWarning"),
-        confirmLabel: localizeUi("ui.panels.presetspanel.exportWithCredentials"),
-        tone: "destructive",
-      }))
-    ) {
-      return;
-    }
+      const includesWebhookCredentials = tools.some((tool) =>
+        exportableWebhookUrl(tool.executionType, tool.webhookUrl),
+      );
+      if (
+        includesWebhookCredentials &&
+        !(await showConfirmDialog({
+          title: localizeUi("ui.panels.presetspanel.exportWebhookCredentials"),
+          message: localizeUi("ui.panels.presetspanel.exportWebhookCredentialsWarning"),
+          confirmLabel: localizeUi("ui.panels.presetspanel.exportWithCredentials"),
+          tone: "destructive",
+        }))
+      ) {
+        return;
+      }
 
-    void downloadZipFile(
-      createCustomToolFolderPackageFiles(customToolRows.map(serializeCustomToolForTransfer)),
-      "marinara-functions.zip",
-    ).then((saveStatus) => {
-      if (saveStatus === "saved")
-        toast.success(
-          localizeUi("ui.panels.presetspanel.exportedValue1FunctionValue2", {
-            value1: customToolRows.length,
-            value2: customToolRows.length === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
-          }),
-        );
-    });
-  }, [customToolRows, localizeUi]);
+      void downloadZipFile(
+        createCustomToolFolderPackageFiles(tools.map(serializeCustomToolForTransfer)),
+        "marinara-functions.zip",
+      ).then((saveStatus) => {
+        if (saveStatus === "saved")
+          toast.success(
+            localizeUi("ui.panels.presetspanel.exportedValue1FunctionValue2", {
+              value1: tools.length,
+              value2: tools.length === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
+            }),
+          );
+      });
+    },
+    [customToolRows, localizeUi],
+  );
 
   const handleImportFunctions = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
+    async (files: File[]): Promise<ImportFileResult[]> => {
       setFunctionImportError(null);
       setFunctionImportSuccess(null);
       setFunctionImportReviews([]);
-      const file = event.target.files?.[0];
-      if (!file) return;
+      const nextResults: ImportFileResult[] = [];
+      const allReviews: CustomToolImportReview[] = [];
 
-      try {
-        const entries: FolderPackageImportEntry[] = isZipFile(file)
-          ? collectFolderPackageEntries(await readTextFilesFromZip(file), {
-              rootFilenames: ["marinara-functions.json"],
-              collectionKeys: ["functions", "customTools", "tools"],
-            })
-          : getImportEntries(JSON.parse(await file.text()), ["functions", "customTools", "tools"]).map(
-              (raw): FolderPackageImportEntry => ({
-                raw,
-                path: file.name,
-                basePath: "",
-                resolveTextFile: () => null,
-              }),
-            );
-        if (entries.length === 0) {
-          throw new Error(localizeUi("ui.panels.functionssection.noFunctionsFoundInFile"));
-        }
+      for (const file of files) {
+        try {
+          const entries: FolderPackageImportEntry[] = isZipFile(file)
+            ? collectFolderPackageEntries(await readTextFilesFromZip(file), {
+                rootFilenames: ["marinara-functions.json"],
+                collectionKeys: ["functions", "customTools", "tools"],
+              })
+            : getFolderImportEntries(JSON.parse(await file.text()), ["functions", "customTools", "tools"]).map(
+                (raw): FolderPackageImportEntry => ({
+                  raw,
+                  path: file.name,
+                  basePath: "",
+                  resolveTextFile: () => null,
+                }),
+              );
+          if (entries.length === 0) {
+            throw new Error(localizeUi("ui.panels.functionssection.noFunctionsFoundInFile"));
+          }
 
-        const { imported, failed, reviews } = await importCustomToolEntries(entries, createCustomTool);
-        setFunctionImportReviews(reviews);
+          const { imported, failed, reviews } = await importCustomToolEntries(entries, createCustomTool);
+          allReviews.push(...reviews);
 
-        if (imported === 0 && failed.length === 0) {
-          throw new Error(localizeUi("ui.panels.functionssection.noValidFunctionsFoundInFile"));
+          if (imported > 0) {
+            nextResults.push({
+              filename: file.name,
+              success: true,
+              message: localizeUi("ui.panels.functionssection.importedFunctions", { count: imported }),
+              details: failed,
+            });
+          } else {
+            nextResults.push({
+              filename: file.name,
+              success: false,
+              message:
+                failed.length > 0
+                  ? localizeUi("ui.panels.functionssection.failedFunctions", {
+                      count: failed.length,
+                      error: failed[0],
+                    })
+                  : localizeUi("ui.panels.functionssection.noValidFunctionsFoundInFile"),
+            });
+          }
+        } catch (error) {
+          nextResults.push({
+            filename: file.name,
+            success: false,
+            message: isZipFile(file)
+              ? formatZipReadError(error, localizeUi)
+              : error instanceof Error
+                ? error.message
+                : localizeUi("ui.panels.functionssection.failedToImportFunctions"),
+          });
         }
-
-        if (imported > 0) {
-          setFunctionImportSuccess(localizeUi("ui.panels.functionssection.importedFunctions", { count: imported }));
-        }
-        if (failed.length > 0) {
-          setFunctionImportError(
-            localizeUi("ui.panels.functionssection.failedFunctions", {
-              count: failed.length,
-              error: failed[0],
-            }),
-          );
-        }
-      } catch (error) {
-        setFunctionImportError(
-          error instanceof Error ? error.message : localizeUi("ui.panels.functionssection.failedToImportFunctions"),
-        );
       }
 
-      event.target.value = "";
+      setFunctionImportReviews(allReviews);
+      return nextResults;
     },
     [createCustomTool, localizeUi],
   );
@@ -793,14 +818,20 @@ export function PresetsPanel() {
   const handleDeleteSelected = useCallback(async () => {
     const ids = [...selectedPresetIds];
     if (ids.length === 0) return;
+    const stockPreset = presets?.find(
+      (preset) => selectedPresetIds.has(preset.id) && isStockMarinaraUniversalPreset(preset),
+    );
+    const message = localizeUi("ui.panels.presetspanel.deleteValue1PresetValue2", {
+      value1: ids.length,
+      value2: ids.length === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
+    });
 
     if (
       !(await showConfirmDialog({
         title: localizeUi("ui.panels.presetspanel.deletePresets"),
-        message: localizeUi("ui.panels.presetspanel.deleteValue1PresetValue2", {
-          value1: ids.length,
-          value2: ids.length === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
-        }),
+        message: stockPreset
+          ? `${message}\n\n${localizeUi("presets.builtIn.deleteRestores", { name: stockPreset.name })}`
+          : message,
         confirmLabel: localizeUi("lorebook.editor.batch.delete"),
         tone: "destructive",
       }))
@@ -833,28 +864,109 @@ export function PresetsPanel() {
     }
 
     exitSelectionMode();
-  }, [selectedPresetIds, deletePreset, localizeUi]);
+  }, [selectedPresetIds, presets, deletePreset, localizeUi]);
 
-  const handleCreateFolder = useCallback(() => {
+  const handleCreateFolder = useCallback(async () => {
+    const name = await promptNewFolderName(localizeUi);
+    if (!name) return;
     createPresetFolder.mutate(
-      { name: getNextUnnamedLibraryFolderName(presetFolders) },
+      { name },
       {
         onSuccess: (folder) => {
-          setExpandedFolderId(folder.id);
+          presetFolderExpansion.expand(folder.id);
         },
       },
     );
-  }, [createPresetFolder, presetFolders]);
+  }, [createPresetFolder, localizeUi, presetFolderExpansion]);
 
-  const handleRenameFolder = useCallback(
-    (folderId: string) => {
-      const name = editFolderName.trim();
-      if (name) updatePresetFolder.mutate({ id: folderId, name });
-      setEditingFolderId(null);
-      setEditFolderName("");
-    },
-    [editFolderName, updatePresetFolder],
-  );
+  const handleMoveSelected = useCallback(async () => {
+    const ids = [...selectedPresetIds];
+    if (ids.length === 0 || movingSelected) return;
+
+    const session = selectionSessionRef.current;
+    setMovingSelected(true);
+    try {
+      const targetFolderId = await promptMoveToFolder({
+        folders: presetFolders,
+        message: localizeUi("ui.folders.chooseFolderForItems", { count: ids.length }),
+      });
+      if (targetFolderId === undefined || selectionSessionRef.current !== session) return;
+
+      try {
+        await movePresetItem.mutateAsync({ itemIds: ids, folderId: targetFolderId });
+        if (selectionSessionRef.current === session) {
+          exitSelectionMode();
+        }
+      } catch (error) {
+        toastError(error, localizeUi("ui.folders.moveFailed"));
+      }
+    } finally {
+      setMovingSelected(false);
+    }
+  }, [localizeUi, movePresetItem, movingSelected, presetFolders, selectedPresetIds]);
+
+  // Opens a folder and every folder above it, so a folder just put inside shows.
+  const openPresetFolderPath = (id: string) => {
+    for (let at: string | null = id; at; at = presetFolderTree.parentOf(at)) presetFolderExpansion.expand(at);
+  };
+  const reportPresetFolderError = (error: unknown) =>
+    toast.error(localizeUi("ui.folders.saveFailed", { error: error instanceof Error ? error.message : String(error) }));
+
+  // Saves the new parents one at a time, then opens the destination. Returns whether every move passed the checks.
+  const nestPresetFolders = (ids: string[], parentId: string | null) => {
+    const moving: string[] = [];
+    const allowed = nestFolders(presetFolders, ids, parentId, (id) => {
+      moving.push(id);
+    });
+    void (async () => {
+      try {
+        for (const id of moving) await updatePresetFolder.mutateAsync({ id, parentId });
+        if (parentId && moving.length > 0) openPresetFolderPath(parentId);
+      } catch (error) {
+        reportPresetFolderError(error);
+      }
+    })();
+    return allowed;
+  };
+
+  const handleCreatePresetSubfolder = async (parent: LibraryFolder) => {
+    const name = await promptNewSubfolderName(parent.name);
+    if (!name) return;
+    try {
+      const folder = await createPresetFolder.mutateAsync({ name, parentId: parent.id });
+      openPresetFolderPath(parent.id);
+      presetFolderExpansion.expand(folder.id);
+    } catch (error) {
+      reportPresetFolderError(error);
+    }
+  };
+
+  const handleMovePresetFolder = async (folder: LibraryFolder) => {
+    const parentId = await promptFolderParent({ folders: presetFolders, folderId: folder.id, folderName: folder.name });
+    if (parentId !== undefined) nestPresetFolders([folder.id], parentId);
+  };
+
+  const handleDeletePresetFolder = async (folder: LibraryFolder) => {
+    const parentId = presetFolderTree.parentOf(folder.id);
+    const subfolderCount = presetFolderTree.childrenOf(folder.id).length;
+    const message = localizeUi("ui.folders.deletePresetsMessage", { name: folder.name, count: folder.itemIds.length });
+    const ok = await confirmNonEmptyFolderDelete(folder.itemIds.length + subfolderCount, {
+      title: localizeUi("ui.folders.deleteTitle"),
+      message: parentId
+        ? localizeUi("ui.folders.deleteNestedMessage", {
+            name: folder.name,
+            parent: presetFolderById.get(parentId)?.name ?? "",
+          })
+        : subfolderCount > 0
+          ? localizeUi("ui.folders.deleteTopWithSubfoldersMessage", { name: folder.name })
+          : message,
+      confirmLabel: localizeUi("ui.folders.delete"),
+      tone: "destructive",
+    });
+    if (!ok) return;
+    deletePresetFolder.mutate(folder.id);
+    presetFolderExpansion.collapse(folder.id);
+  };
 
   const getDraggedPresetIds = useCallback(
     (presetId: string) =>
@@ -926,6 +1038,11 @@ export function PresetsPanel() {
       const wrapFormat = (preset.wrapFormat ?? "xml") as string;
       const isDefault = String(preset.isDefault) === "true";
       const isStock = isStockMarinaraUniversalPreset(preset);
+      const defaultBadge = isDefault && (
+        <span className="mari-chrome-muted-badge shrink-0 rounded px-1 py-0.5 text-[0.5625rem]">
+          {localizeUi("ui.panels.presetspanel.default")}
+        </span>
+      );
       const artwork = resolvePresetArtwork(preset);
       const pictureLabel = artwork
         ? localizeUi("ui.panels.presetspanel.replacePresetPicture")
@@ -985,14 +1102,26 @@ export function PresetsPanel() {
             setDraggedPresetId(null);
             clearActiveChatResourceDrag();
           }}
+          onContextMenu={(event) => {
+            presetContextMenu.open(event, { id: preset.id, name: preset.name, isDefault, isStock });
+          }}
         >
           <div
+            data-drag-surface
+            role="button"
+            tabIndex={0}
             className="flex min-w-0 flex-1 items-center gap-3"
             onClick={() => {
               if (suppressPresetClickRef.current) return;
               if (selectionMode) toggleSelection(preset.id);
               else openPresetDetail(preset.id);
             }}
+            onKeyDown={(event) =>
+              activateRowFromKey(event, () => {
+                if (selectionMode) toggleSelection(preset.id);
+                else openPresetDetail(preset.id);
+              })
+            }
           >
             {selectionMode && (
               <div
@@ -1007,8 +1136,6 @@ export function PresetsPanel() {
               </div>
             )}
             {selectionMode ? (
-              <div className={cn(imageClasses, "overflow-hidden")}>{imageContent}</div>
-            ) : isStock ? (
               <div className={cn(imageClasses, "overflow-hidden")}>{imageContent}</div>
             ) : (
               <button
@@ -1043,25 +1170,37 @@ export function PresetsPanel() {
             )}
             <div
               data-preset-open-action={preset.id}
-              className={cn("min-w-0 flex-1", !selectionMode && "pr-0 max-md:pr-36 [@media(pointer:coarse)]:pr-36")}
+              className={cn("min-w-0 flex-1", !selectionMode && "max-md:pr-36 [@media(pointer:coarse)]:pr-36")}
             >
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5" title={preset.name}>
+                <span
+                  className={cn("min-w-0 flex-1 text-sm font-medium leading-5", isStock ? "break-words" : "truncate")}
+                  title={preset.name}
+                >
                   {preset.name}
                 </span>
-                {isDefault && (
-                  <span className="mari-chrome-muted-badge shrink-0 rounded px-1 py-0.5 text-[0.5625rem]">
-                    {localizeUi("ui.panels.presetspanel.default")}
-                  </span>
-                )}
+                {!isStock && defaultBadge}
               </div>
-              <div className="flex min-w-0 items-center gap-2 text-[0.6875rem] leading-4 text-[var(--muted-foreground)]">
+              <div
+                className={cn(
+                  "flex min-w-0 items-center gap-x-2 text-[0.6875rem] leading-4 text-[var(--muted-foreground)]",
+                  isStock && "flex-wrap gap-y-0.5",
+                )}
+              >
+                {isStock && <BuiltInPresetBadge />}
+                {isStock && defaultBadge}
                 <span className="flex shrink-0 items-center gap-0.5">
                   {wrapFormat === "xml" ? <Code2 size="0.5625rem" /> : <Hash size="0.5625rem" />}
                   {wrapFormat.toUpperCase()}
                 </span>
                 <span className="shrink-0">
                   {sectionCount} {localizeUi("ui.presets.sectionstab.sections")}
+                </span>
+                <span
+                  className="mari-chrome-text-muted flex shrink-0 items-center gap-1"
+                  title={localizeUi("ui.panels.presetspanel.tokenEstimateHint")}
+                >
+                  {formatEstimatedTokens(preset.tokenEstimate ?? 0, localizeUi)}
                 </span>
                 {preset.author && (
                   <span
@@ -1081,16 +1220,14 @@ export function PresetsPanel() {
                 payload={{ version: 1, kind: "preset", ids: [preset.id], label: preset.name }}
               />
               {canAssignToActiveChat && isSelected && (
-                <button
-                  type="button"
+                <Button
                   onClick={(event) => {
                     event.stopPropagation();
                     selectPreset(preset.id);
                   }}
-                  className={cn(
-                    "mari-chrome-control mari-chrome-control--small p-1.5",
-                    isSelected && "mari-chrome-control--selected",
-                  )}
+                  size="small"
+                  selected={isSelected}
+                  className="p-1.5"
                   title={
                     isSelected
                       ? localizeUi("ui.panels.presetspanel.unassignFromChat")
@@ -1103,7 +1240,7 @@ export function PresetsPanel() {
                   }
                 >
                   <Check size="0.75rem" />
-                </button>
+                </Button>
               )}
               <button
                 type="button"
@@ -1130,41 +1267,43 @@ export function PresetsPanel() {
               >
                 <Star size="0.75rem" className={isDefault ? "fill-yellow-500" : ""} />
               </button>
-              <button
-                type="button"
+              <Button
                 onClick={(event) => {
                   event.stopPropagation();
                   duplicatePreset.mutate(preset.id);
                 }}
-                className="mari-chrome-control mari-chrome-control--small p-1.5"
+                size="small"
+                className="p-1.5"
                 title={localizeUi("ui.presets.sectionstab.duplicate")}
                 aria-label={localizeUi("ui.panels.presetspanel.duplicatePreset")}
               >
                 <Copy size="0.75rem" />
-              </button>
-              {!isStock && (
-                <button
-                  type="button"
-                  onClick={async (event) => {
-                    event.stopPropagation();
-                    if (
-                      await showConfirmDialog({
-                        title: localizeUi("ui.panels.presetspanel.deletePreset_a513ba6"),
-                        message: localizeUi("ui.panels.agentspanel.deleteValue1", { value1: preset.name }),
-                        confirmLabel: localizeUi("lorebook.editor.batch.delete"),
-                        tone: "destructive",
-                      })
-                    ) {
-                      deletePreset.mutate(preset.id);
-                    }
-                  }}
-                  className="mari-chrome-control mari-chrome-control--small p-1.5"
-                  title={localizeUi("lorebook.editor.batch.delete")}
-                  aria-label={localizeUi("ui.panels.presetspanel.deletePreset")}
-                >
-                  <Trash2 size="0.75rem" />
-                </button>
-              )}
+              </Button>
+              <Button
+                onClick={async (event) => {
+                  event.stopPropagation();
+                  const message = localizeUi("ui.panels.agentspanel.deleteValue1", { value1: preset.name });
+                  if (
+                    await showConfirmDialog({
+                      title: localizeUi("ui.panels.presetspanel.deletePreset_a513ba6"),
+                      // Deleting the built-in preset restores its defaults; its row stays.
+                      message: isStock
+                        ? `${message}\n\n${localizeUi("presets.builtIn.deleteRestores", { name: preset.name })}`
+                        : message,
+                      confirmLabel: localizeUi("lorebook.editor.batch.delete"),
+                      tone: "destructive",
+                    })
+                  ) {
+                    deletePreset.mutate(preset.id);
+                  }
+                }}
+                size="small"
+                className="p-1.5"
+                title={localizeUi("lorebook.editor.batch.delete")}
+                aria-label={localizeUi("ui.panels.presetspanel.deletePreset")}
+              >
+                <Trash2 size="0.75rem" />
+              </Button>
             </div>
           )}
         </div>
@@ -1180,6 +1319,7 @@ export function PresetsPanel() {
       getSectionCount,
       handlePickPresetImage,
       openPresetDetail,
+      presetContextMenu,
       selectedPresetIds,
       selectPreset,
       selectionMode,
@@ -1190,275 +1330,148 @@ export function PresetsPanel() {
     ],
   );
 
-  return (
-    <div className="flex min-h-full flex-col gap-2 p-3">
-      <input
-        ref={presetImageInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={handlePresetImageSelected}
-      />
+  // Nested folders (#10402): a folder's subfolders render inside it, above its presets.
+  const renderPresetFolder = (folder: LibraryFolder): ReactNode => {
+    const folderItems = orderLibraryItems(
+      sortPresetRows(folder.itemIds.map((id) => presetById.get(id)).filter((item): item is PresetRow => Boolean(item))),
+    );
+    // Its count covers its subfolders too.
+    const itemCount = presetFolderItems(folder.id).size;
+    if (presetSearchActive && itemCount === 0) return null;
+    const isExpanded = (presetSearchActive && itemCount > 0) || presetFolderExpansion.isExpanded(folder.id);
+    const subfolders = presetFolderTree.childrenOf(folder.id).map(renderPresetFolder).filter(Boolean);
+    return (
+      <div
+        key={folder.id}
+        {...folderDrag.bind(folder.id)}
+        data-preset-folder-id={folder.id}
+        onDragOver={(event) => {
+          if (draggedPresetId) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+          }
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const payload = event.dataTransfer.getData("application/x-marinara-preset-ids");
+          handlePresetDrop(folder.id, payload ? (JSON.parse(payload) as string[]) : undefined);
+        }}
+        className="flex flex-col rounded-lg transition-colors"
+      >
+        <LibraryFolderHeader
+          tone="presets"
+          folder={folder}
+          expanded={isExpanded}
+          onToggle={() => presetFolderExpansion.toggle(folder.id)}
+          count={itemCount}
+          depth={presetFolderTree.depthOf(folder.id)}
+          onRename={(name) => updatePresetFolder.mutate({ id: folder.id, name })}
+          onCreateSubfolder={() => void handleCreatePresetSubfolder(folder)}
+          onMove={() => void handleMovePresetFolder(folder)}
+          onDelete={() => void handleDeletePresetFolder(folder)}
+        />
+        <SmoothFolderContent
+          open={isExpanded}
+          className="ml-4 border-l border-[var(--border)]/20 pb-1 pl-1"
+          innerClassName="flex flex-col gap-0.5"
+        >
+          {subfolders}
+          {folderItems.length > 0 ? (
+            <VirtualRows
+              listKey={`presets:folder:${folder.id}`}
+              items={folderItems}
+              dragId={draggedPresetId}
+              gap={2}
+              estimate={64}
+              render={renderPresetRow}
+            />
+          ) : subfolders.length === 0 ? (
+            <p className="mari-chrome-text-muted py-2 text-[0.625rem] italic">
+              {localizeUi("ui.panels.presetspanel.dropPresetsHere")}
+            </p>
+          ) : null}
+        </SmoothFolderContent>
+      </div>
+    );
+  };
 
-      {/* Action buttons */}
-      <div className="flex gap-2">
-        <button
-          type="button"
-          onClick={() => openModal("create-preset")}
-          className="mari-panel-gradient-button mari-panel-gradient--presets flex-1 text-xs"
-          aria-label={localizeUi("ui.panels.presetspanel.createPreset")}
-          title={localizeUi("ui.lorebooks.lorebookassignmentsection.new")}
-        >
-          <Plus size="0.8125rem" />
-        </button>
-        <button
-          type="button"
-          onClick={() => openModal("import-preset")}
-          className="mari-chrome-control mari-chrome-control--primary flex-1 text-xs"
-          aria-label={localizeUi("ui.panels.presetspanel.importPreset")}
-          title={localizeUi("ui.chat.chatbranchselector.import")}
-        >
-          <Download size="0.8125rem" />
-        </button>
-        <button
-          type="button"
-          onClick={() => {
+  const presetLibrary = (
+    <>
+      <LibraryToolbar
+        tabActive={tab === "presets"}
+        tone="presets"
+        create={{
+          label: localizeUi("ui.panels.presetspanel.createPreset"),
+          title: localizeUi("ui.lorebooks.lorebookassignmentsection.new"),
+          onClick: () => openModal("create-preset", { stepAside: true }),
+        }}
+        importAction={{
+          label: localizeUi("ui.modals.importExport.presetsTitle"),
+          title: localizeUi("ui.modals.importExport.presetsTitle"),
+          unified: true,
+          onClick: () => setPresetImportExportOpen(true),
+        }}
+        select={{
+          active: selectionMode,
+          label: selectionMode
+            ? localizeUi("ui.panels.presetspanel.exitPresetSelectionMode")
+            : localizeUi("ui.panels.presetspanel.selectPresets"),
+          title: localizeUi("settings.common.select"),
+          onToggle: () => {
             if (selectionMode) exitSelectionMode();
             else setSelectionTarget("presets");
-          }}
-          className={cn(
-            "mari-chrome-control mari-chrome-control--primary flex-1 text-xs",
-            selectionMode && "mari-chrome-control--selected",
-          )}
-          aria-label={
-            selectionMode
-              ? localizeUi("ui.panels.presetspanel.exitPresetSelectionMode")
-              : localizeUi("ui.panels.presetspanel.selectPresets")
-          }
-          title={localizeUi("settings.common.select")}
-        >
-          <Check size="0.8125rem" />
-        </button>
-      </div>
+          },
+        }}
+        search={{ value: search, placeholder: localizeUi("search.panels.presets"), onChange: setSearch }}
+        sort={{
+          value: manualOrderActive || folderDrag.active ? "custom" : sort,
+          label: localizeUi("ui.panels.presetspanel.sortPresets"),
+          onChange: (value) => {
+            manualOrder.setActive(value === "custom");
+            folderDrag.setActive(value === "custom");
+            if (value !== "custom") setSort(value as LibrarySort);
+          },
+          tokenSort: true,
+        }}
+        moreActions={{
+          items: [
+            {
+              label: localizeUi("ui.panels.presetspanel.exportAllPresets"),
+              icon: <Upload size="0.75rem" />,
+              disabled: exportingSelected || allPresetIds.length === 0,
+              onSelect: () => void exportPresetIds(allPresetIds),
+            },
+            ...buildFolderCollapseActions(localizeUi, {
+              hasFolders: presetFolders.length > 0,
+              allCollapsed: presetFolderExpansion.allCollapsed,
+              allExpanded: presetFolderExpansion.allExpanded,
+              forcedOpen: presetSearchActive,
+              onFoldAll: presetFolderExpansion.foldAll,
+              onOpenAll: presetFolderExpansion.openAll,
+            }),
+          ],
+        }}
+        folder={{
+          label: localizeUi("ui.panels.backgroundpicker.newFolder"),
+          onCreate: () => void handleCreateFolder(),
+          helper:
+            presetFolders.length > 0
+              ? localizeUi("ui.panels.presetspanel.dragAndDropPresetsToFoldersDoubleClickOr")
+              : undefined,
+        }}
+      />
 
-      {/* Search + Sort */}
-      <div className="flex gap-1.5">
-        <div className="relative flex-1">
-          <Search
-            size="0.8125rem"
-            className="mari-chrome-field-icon pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-          />
-          <input
-            type="text"
-            placeholder={localize("Search presets")}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="mari-chrome-field h-10 w-full py-0 pl-8 pr-3 text-xs md:h-9"
-          />
-        </div>
-        <div className="relative">
-          <select
-            value={manualOrderActive || folderDrag.active ? "custom" : sort}
-            onChange={(e) => {
-              manualOrder.setActive(e.target.value === "custom");
-              folderDrag.setActive(e.target.value === "custom");
-              if (e.target.value !== "custom") setSort(e.target.value as ResourcePanelSort);
-            }}
-            className="mari-chrome-field mari-chrome-sort-field mari-accent-animated h-10 appearance-none py-0 pl-2.5 pr-7 text-[0.6875rem] md:h-9"
-            title={localizeUi("ui.panels.agentspanel.sortOrder")}
-            aria-label={localizeUi("ui.panels.presetspanel.sortPresets")}
-          >
-            <option value="custom" title={localizeUi("dragDrop.manualOrderHelp")}>
-              {localizeUi("dragDrop.manualOrder")}
-            </option>
-            <option value="name-asc">{localizeUi("ui.panels.backgroundpicker.aZ")}</option>
-            <option value="name-desc">{localizeUi("ui.panels.backgroundpicker.zA")}</option>
-            <option value="newest">{localizeUi("ui.panels.backgroundpicker.newest")}</option>
-            <option value="oldest">{localizeUi("ui.panels.backgroundpicker.oldest")}</option>
-          </select>
-          <ArrowUpDown
-            size="0.625rem"
-            className="mari-chrome-field-icon mari-chrome-sort-icon mari-accent-animated pointer-events-none absolute right-2 top-1/2 -translate-y-1/2"
-          />
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-0.5">
-        <div className="flex items-center gap-1">
-          <button
-            onClick={handleCreateFolder}
-            className="mari-chrome-control mari-chrome-control--small flex-1 justify-start text-[0.6875rem]"
-          >
-            <FolderPlus size="0.75rem" />
-            {localizeUi("ui.panels.backgroundpicker.newFolder")}
-          </button>
-        </div>
-        {presetFolders.length > 0 && (
-          <p className="mari-folder-helper">
-            {localizeUi("ui.panels.presetspanel.dragAndDropPresetsToFoldersDoubleClickOr")}
-          </p>
+      <div className="flex flex-col gap-1">
+        {builtInPresets.length > 0 && (
+          <div className="stagger-children flex flex-col gap-1 rounded-xl transition-colors">
+            {builtInPresets.map(renderPresetRow)}
+            {(otherRootPresets.length > 0 || hasVisiblePresetFolder) && (
+              <hr className="mx-2 my-1 border-[var(--border)]" />
+            )}
+          </div>
         )}
-      </div>
-
-      <PanelSection title={localizeUi("ui.panels.presetspanel.prompts")} icon={<FileText size="0.8125rem" />}>
-        <div className="flex flex-col gap-0.5">
-          {folderDrag.orderItems(sortPanelFolders(presetFolders, sort)).map((folder) => {
-            const isEditing = editingFolderId === folder.id;
-            const folderItems = orderLibraryItems(
-              sortBasicPanelItems(
-                folder.itemIds.map((id) => presetById.get(id)).filter((item): item is PresetRow => Boolean(item)),
-                sort,
-                (preset) => preset.name,
-                (preset) => preset.createdAt || preset.updatedAt,
-              ),
-            );
-            if (presetSearchActive && folderItems.length === 0) return null;
-            const isExpanded = (presetSearchActive && folderItems.length > 0) || expandedFolderId === folder.id;
-            return (
-              <div
-                key={folder.id}
-                {...folderDrag.bind(folder.id)}
-                data-preset-folder-id={folder.id}
-                onDragOver={(event) => {
-                  if (draggedPresetId) {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                  }
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const payload = event.dataTransfer.getData("application/x-marinara-preset-ids");
-                  handlePresetDrop(folder.id, payload ? (JSON.parse(payload) as string[]) : undefined);
-                }}
-                className="flex flex-col rounded-lg transition-colors"
-              >
-                <div
-                  data-drag-surface
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={isExpanded}
-                  aria-label={localizeUi("ui.panels.agentspanel.value1FolderValue2DoubleTapOrPressF2To", {
-                    value1: isExpanded
-                      ? localizeUi("ui.panels.ttsconfigcard.collapse")
-                      : localizeUi("ui.panels.ttsconfigcard.expand"),
-                    value2: folder.name,
-                  })}
-                  title={localizeUi("ui.panels.backgroundpicker.doubleClickDoubleTapOrPressF2ToRename")}
-                  className="group relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-all hover:bg-[var(--sidebar-accent)]/40 max-md:pr-12 [@media(pointer:coarse)]:pr-12"
-                  onClick={(event) =>
-                    handleFolderRenameGesture(folder.id, event, {
-                      onSingleClick: () => setExpandedFolderId(isExpanded ? null : folder.id),
-                      onRename: () => {
-                        setEditingFolderId(folder.id);
-                        setEditFolderName(folder.name);
-                      },
-                    })
-                  }
-                  onKeyDown={(event) => {
-                    if (event.target !== event.currentTarget) return;
-                    handleFolderRenameKeyDown(event, {
-                      onSingleClick: () => setExpandedFolderId(isExpanded ? null : folder.id),
-                      onRename: () => {
-                        setEditingFolderId(folder.id);
-                        setEditFolderName(folder.name);
-                      },
-                    });
-                  }}
-                >
-                  <ChevronRight
-                    size="0.75rem"
-                    className={cn(
-                      "mari-chrome-accent-icon mari-accent-animated shrink-0 transition-transform duration-200 ease-out",
-                      isExpanded && "rotate-90",
-                    )}
-                  />
-                  <div className="min-w-0 flex-1">
-                    {isEditing ? (
-                      <input
-                        autoFocus
-                        value={editFolderName}
-                        onChange={(event) => setEditFolderName(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") event.currentTarget.blur();
-                          if (event.key === "Escape") {
-                            event.preventDefault();
-                            setEditingFolderId(null);
-                            setEditFolderName("");
-                          }
-                        }}
-                        onClick={(event) => event.stopPropagation()}
-                        onBlur={() => handleRenameFolder(folder.id)}
-                        className="w-full rounded bg-transparent px-1 py-0.5 text-xs font-medium outline-none ring-1 ring-[var(--marinara-chat-chrome-input-border-focus)]"
-                      />
-                    ) : (
-                      <>
-                        <div className="mari-chrome-text truncate text-xs font-medium">{folder.name}</div>
-                      </>
-                    )}
-                  </div>
-                  {folderItems.length > 0 && (
-                    <span
-                      data-folder-item-count="inline"
-                      className="shrink-0 text-[0.5625rem] text-[var(--muted-foreground)] max-md:hidden [@media(pointer:coarse)]:hidden"
-                    >
-                      {folderItems.length}
-                    </span>
-                  )}
-                  <div
-                    data-folder-actions
-                    className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-lg bg-[var(--sidebar)] px-1 py-0.5 opacity-0 shadow-sm ring-1 ring-[var(--border)] transition-opacity group-hover:opacity-100 [@media(pointer:fine)]:group-focus-within:opacity-100 max-md:opacity-100 [@media(pointer:coarse)]:opacity-100 group-hover:[&_button]:pointer-events-auto [@media(pointer:fine)]:group-focus-within:[&_button]:pointer-events-auto max-md:[&_button]:pointer-events-auto [@media(pointer:coarse)]:[&_button]:pointer-events-auto"
-                  >
-                    {folderItems.length > 0 && (
-                      <span
-                        data-folder-item-count="actions"
-                        className="hidden px-1 text-[0.5625rem] text-[var(--muted-foreground)] max-md:inline [@media(pointer:coarse)]:inline"
-                      >
-                        {folderItems.length}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void confirmNonEmptyFolderDelete(folder.itemIds.length, {
-                          title: "Delete Folder",
-                          message: `Delete "${folder.name}"? Its ${folder.itemIds.length} preset${
-                            folder.itemIds.length === 1 ? "" : "s"
-                          } will move out of the folder.`,
-                          confirmLabel: "Delete",
-                          tone: "destructive",
-                        }).then((ok) => {
-                          if (!ok) return;
-                          deletePresetFolder.mutate(folder.id);
-                          if (expandedFolderId === folder.id) setExpandedFolderId(null);
-                        });
-                      }}
-                      className="mari-chrome-control mari-chrome-control--small p-1"
-                      title={localizeUi("ui.panels.backgroundpicker.deleteFolder")}
-                      aria-label={localizeUi("ui.panels.backgroundpicker.deleteFolder")}
-                    >
-                      <Trash2 size="0.6875rem" />
-                    </button>
-                  </div>
-                </div>
-                <SmoothFolderContent
-                  open={isExpanded}
-                  className="ml-4 border-l border-[var(--border)]/20 pb-1 pl-1"
-                  innerClassName="flex flex-col gap-0.5"
-                >
-                  {folderItems.length === 0 ? (
-                    <p className="mari-chrome-text-muted py-2 text-[0.625rem] italic">
-                      {localizeUi("ui.panels.presetspanel.dropPresetsHere")}
-                    </p>
-                  ) : (
-                    folderItems.map((preset) => renderPresetRow(preset))
-                  )}
-                </SmoothFolderContent>
-              </div>
-            );
-          })}
-        </div>
+        <div className="flex flex-col gap-0.5">{presetFolderTree.roots.map(renderPresetFolder)}</div>
 
         {/* Loading */}
         {isLoading && (
@@ -1471,16 +1484,15 @@ export function PresetsPanel() {
 
         {/* Empty state */}
         {!isLoading && filteredPresets.length === 0 && (
-          <div className="flex flex-col items-center gap-2 py-8 text-center">
-            <div className="mari-panel-gradient-surface mari-panel-gradient--presets animate-float flex h-12 w-12 items-center justify-center rounded-2xl">
-              <FileText size="1.25rem" />
-            </div>
-            <p className="mari-chrome-text-muted text-xs">
-              {search
+          <EmptyState
+            icon={<FileText size="1.25rem" />}
+            tileClassName="mari-panel-gradient-surface mari-panel-gradient--presets"
+            message={
+              search
                 ? localizeUi("ui.panels.presetspanel.noMatchingPresets")
-                : localizeUi("ui.panels.presetspanel.noPresetsYet")}
-            </p>
-          </div>
+                : localizeUi("ui.panels.presetspanel.noPresetsYet")
+            }
+          />
         )}
 
         {/* Preset list */}
@@ -1503,7 +1515,14 @@ export function PresetsPanel() {
         )}
 
         <div className="stagger-children flex min-h-8 flex-col gap-1 rounded-xl transition-colors">
-          {rootPresets.map((preset) => renderPresetRow(preset))}
+          <VirtualRows
+            listKey="presets:list"
+            items={otherRootPresets}
+            dragId={draggedPresetId}
+            gap={4}
+            estimate={64}
+            render={renderPresetRow}
+          />
         </div>
 
         {activeChat && !selectionMode && (
@@ -1513,65 +1532,155 @@ export function PresetsPanel() {
               : localizeUi("ui.panels.presetspanel.clickAPresetToEdit")}
           </p>
         )}
-      </PanelSection>
-
-      <RegexSection
-        selectionMode={selectionTarget === "regex"}
-        setSelectionMode={(enabled) => {
-          if (enabled) {
-            setSelectedPresetIds(new Set());
-            setSelectionTarget("regex");
-          } else {
-            setSelectionTarget((target) => (target === "regex" ? null : target));
-          }
-        }}
-        handleCreateRegex={handleCreateRegex}
-        handleImportRegex={handleImportRegex}
-        handleExportRegex={handleExportRegex}
-        regexImportError={regexImportError}
-        regexImportWarning={regexImportWarning}
-        regexImportSuccess={regexImportSuccess}
-        sortedRegexScripts={sortedRegexScripts}
-        draggedRegexId={draggedRegexId}
-        regexDragReadyId={regexDragReadyId}
-        setDraggedRegexId={setDraggedRegexId}
-        setRegexDragReadyId={setRegexDragReadyId}
-        handleRegexDrop={handleRegexDrop}
-        handleRegexReorderToIndex={handleRegexReorderToIndex}
-        openRegexDetail={openRegexDetail}
-        updateRegex={updateRegex}
-        deleteRegex={deleteRegex}
-      />
-
-      <FunctionsSection
-        customToolRows={customToolRows}
-        customToolCapabilities={customToolCapabilities}
-        handleCreateFunction={handleCreateFunction}
-        handleImportFunctions={handleImportFunctions}
-        handleExportFunctions={handleExportFunctions}
-        functionImportError={functionImportError}
-        functionImportSuccess={functionImportSuccess}
-        functionImportReviews={functionImportReviews}
-        draggedFunctionId={draggedFunctionId}
-        functionDragReadyId={functionDragReadyId}
-        setDraggedFunctionId={setDraggedFunctionId}
-        setFunctionDragReadyId={setFunctionDragReadyId}
-        handleFunctionDrop={handleFunctionDrop}
-        handleFunctionReorderToIndex={handleFunctionReorderToIndex}
-        openToolDetail={openToolDetail}
-        updateCustomTool={updateCustomTool}
-        deleteCustomTool={deleteCustomTool}
-      />
+      </div>
 
       {selectionMode && (
         <SelectionActionBar
           placement="panel"
           selectedCount={selectedPresetIds.size}
+          allSelected={sortedPresets.length > 0 && sortedPresets.every((preset) => selectedPresetIds.has(preset.id))}
+          onToggleSelectAll={() => {
+            if (sortedPresets.length > 0 && sortedPresets.every((preset) => selectedPresetIds.has(preset.id))) {
+              setSelectedPresetIds(new Set());
+            } else {
+              setSelectedPresetIds(new Set(sortedPresets.map((preset) => preset.id)));
+            }
+          }}
+          extraAction={
+            <Button
+              onClick={() => void handleMoveSelected()}
+              disabled={selectedPresetIds.size === 0 || presetFolders.length === 0 || movingSelected}
+              className="flex-1 px-3 py-2 text-xs"
+              title={localizeUi("lorebook.editor.batch.move")}
+            >
+              <FolderInput size="0.75rem" />
+              {localizeUi("lorebook.editor.batch.move")}
+            </Button>
+          }
           onExport={() => void handleExportSelected()}
           onDelete={handleDeleteSelected}
+          onDone={exitSelectionMode}
           exporting={exportingSelected}
         />
       )}
+      <ImportExportModal
+        open={presetImportExportOpen}
+        onClose={() => setPresetImportExportOpen(false)}
+        title={localizeUi("ui.modals.importExport.presetsTitle")}
+        importDescription={localizeUi("ui.modals.importExport.presetsImportDescription")}
+        exportDescription={localizeUi("ui.modals.importExport.presetsExportDescription")}
+        items={(presets ?? []).map((preset) => ({
+          id: preset.id,
+          name: preset.name,
+          icon: <LibraryArt src={resolvePresetArtwork(preset)} kind="preset" className={LIBRARY_ROW_ART} />,
+        }))}
+        folders={presetFolders}
+        onImport={() => openModal("import-preset")}
+        onExport={(ids) => void exportPresetIds(ids)}
+        exporting={exportingSelected}
+      />
+    </>
+  );
+
+  return (
+    <div className="flex min-h-full flex-col gap-2 p-3">
+      {/* One long button split by "|", the same height as the other panels' Download | Open Library. */}
+      <SegmentedButtons
+        groupLabel={localizeUi("navigation.topbar.presets")}
+        buttons={(
+          [
+            ["presets", FileText, "ui.panels.presetspanel.prompts"],
+            ["regex", Regex, "ui.panels.regexsection.regexes"],
+            ["functions", Wrench, "ui.panels.functionssection.functions"],
+            ["profiles", SlidersHorizontal, "ui.panels.profilessection.profiles"],
+          ] as const
+        ).map(([value, icon, labelKey]) => ({
+          icon,
+          label: localizeUi(labelKey),
+          pressed: tab === value,
+          onClick: () => setTab(value),
+        }))}
+      />
+      <div className={tab === "presets" ? "contents" : "hidden"}>{presetLibrary}</div>
+
+      <div className={tab === "functions" ? "contents" : "hidden"}>
+        <FunctionsSection
+          tabActive={tab === "functions"}
+          selectionMode={selectionTarget === "functions"}
+          setSelectionMode={(enabled) => {
+            if (enabled) {
+              setSelectedPresetIds(new Set());
+              setSelectionTarget("functions");
+            } else {
+              setSelectionTarget((target) => (target === "functions" ? null : target));
+            }
+          }}
+          customToolRows={customToolRows}
+          customToolCapabilities={customToolCapabilities}
+          handleCreateFunction={handleCreateFunction}
+          handleImportFunctions={handleImportFunctions}
+          handleExportFunctions={handleExportFunctions}
+          functionImportError={functionImportError}
+          functionImportSuccess={functionImportSuccess}
+          functionImportReviews={functionImportReviews}
+          draggedFunctionId={draggedFunctionId}
+          functionDragReadyId={functionDragReadyId}
+          setDraggedFunctionId={setDraggedFunctionId}
+          setFunctionDragReadyId={setFunctionDragReadyId}
+          handleFunctionDrop={handleFunctionDrop}
+          handleFunctionReorderToIndex={handleFunctionReorderToIndex}
+          openToolDetail={openToolDetail}
+          updateCustomTool={updateCustomTool}
+          deleteCustomTool={deleteCustomTool}
+        />
+      </div>
+
+      <div className={tab === "regex" ? "contents" : "hidden"}>
+        <RegexSection
+          tabActive={tab === "regex"}
+          selectionMode={selectionTarget === "regex"}
+          setSelectionMode={(enabled) => {
+            if (enabled) {
+              setSelectedPresetIds(new Set());
+              setSelectionTarget("regex");
+            } else {
+              setSelectionTarget((target) => (target === "regex" ? null : target));
+            }
+          }}
+          handleCreateRegex={handleCreateRegex}
+          handleImportRegex={handleImportRegex}
+          handleExportRegex={handleExportRegex}
+          regexImportError={regexImportError}
+          regexImportWarning={regexImportWarning}
+          regexImportSuccess={regexImportSuccess}
+          sortedRegexScripts={sortedRegexScripts}
+          draggedRegexId={draggedRegexId}
+          regexDragReadyId={regexDragReadyId}
+          setDraggedRegexId={setDraggedRegexId}
+          setRegexDragReadyId={setRegexDragReadyId}
+          handleRegexDrop={handleRegexDrop}
+          handleRegexReorderToIndex={handleRegexReorderToIndex}
+          openRegexDetail={openRegexDetail}
+          updateRegex={updateRegex}
+          deleteRegex={deleteRegex}
+        />
+      </div>
+
+      <div className={tab === "profiles" ? "contents" : "hidden"}>
+        <ProfilesSection
+          tabActive={tab === "profiles"}
+          selectionMode={selectionTarget === "profiles"}
+          setSelectionMode={(enabled) => {
+            if (enabled) {
+              setSelectedPresetIds(new Set());
+              setSelectionTarget("profiles");
+            } else {
+              setSelectionTarget((target) => (target === "profiles" ? null : target));
+            }
+          }}
+          activeChatMode={activeChat?.mode ?? null}
+        />
+      </div>
 
       {/* Choice selection modal */}
       {activeChat && (
@@ -1587,11 +1696,87 @@ export function PresetsPanel() {
           }
         />
       )}
+      {presetContextMenu.menu && (
+        <ContextMenu
+          x={presetContextMenu.menu.x}
+          y={presetContextMenu.menu.y}
+          targetDocument={presetContextMenu.menu.targetDocument}
+          onClose={presetContextMenu.close}
+          items={((): ContextMenuItem[] => {
+            const target = presetContextMenu.menu.data;
+            return [
+              ...(!target.isDefault
+                ? [
+                    {
+                      label: localizeUi("ui.panels.presetspanel.setAsDefault"),
+                      icon: <Star size="0.75rem" />,
+                      onSelect: () => setDefaultPreset.mutate(target.id),
+                    },
+                  ]
+                : []),
+              {
+                label: localizeUi("ui.contextMenu.moveToFolder"),
+                icon: <FolderInput size="0.75rem" />,
+                onSelect: () => {
+                  void (async () => {
+                    try {
+                      const targetFolderId = await promptMoveToFolder({
+                        folders: presetFolders,
+                        message: localizeUi("ui.folders.chooseFolderForItems", { count: 1 }),
+                        onCreateFolder: async () => {
+                          const folderName = await promptNewFolderName(localizeUi);
+                          if (!folderName) return null;
+                          const created = await createPresetFolder.mutateAsync({ name: folderName });
+                          presetFolderExpansion.expand(created.id);
+                          return created.id;
+                        },
+                      });
+                      if (targetFolderId === undefined) return;
+                      await movePresetItem.mutateAsync({ itemIds: [target.id], folderId: targetFolderId });
+                    } catch (error) {
+                      toastError(error, localizeUi("ui.folders.moveFailed"));
+                    }
+                  })();
+                },
+              },
+              {
+                label: localizeUi("ui.presets.sectionstab.duplicate"),
+                icon: <Copy size="0.75rem" />,
+                onSelect: () => duplicatePreset.mutate(target.id),
+              },
+              {
+                label: localizeUi("lorebook.editor.batch.delete"),
+                icon: <Trash2 size="0.75rem" />,
+                destructive: true,
+                dividerBefore: true,
+                onSelect: () => {
+                  void (async () => {
+                    const message = localizeUi("ui.panels.agentspanel.deleteValue1", { value1: target.name });
+                    if (
+                      await showConfirmDialog({
+                        title: localizeUi("ui.panels.presetspanel.deletePreset_a513ba6"),
+                        message: target.isStock
+                          ? `${message}\n\n${localizeUi("presets.builtIn.deleteRestores", { name: target.name })}`
+                          : message,
+                        confirmLabel: localizeUi("lorebook.editor.batch.delete"),
+                        tone: "destructive",
+                      })
+                    ) {
+                      deletePreset.mutate(target.id);
+                    }
+                  })();
+                },
+              },
+            ];
+          })()}
+        />
+      )}
     </div>
   );
 }
 
 function RegexSection({
+  tabActive,
   selectionMode,
   setSelectionMode,
   handleCreateRegex,
@@ -1611,10 +1796,11 @@ function RegexSection({
   updateRegex,
   deleteRegex,
 }: {
+  tabActive: boolean;
   selectionMode: boolean;
   setSelectionMode: (enabled: boolean) => void;
   handleCreateRegex: () => void;
-  handleImportRegex: (event: ChangeEvent<HTMLInputElement>) => void;
+  handleImportRegex: (files: File[]) => Promise<ImportFileResult[]>;
   handleExportRegex: (scripts?: RegexScriptRow[]) => void;
   regexImportError: string | null;
   regexImportWarning: string | null;
@@ -1632,8 +1818,131 @@ function RegexSection({
 }) {
   const { t: localizeUi } = useUiTranslation();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Another tab can end selection mode through the parent, so drop the checks when it does.
+  const [selectionModeSeen, setSelectionModeSeen] = useState(selectionMode);
+  if (selectionModeSeen !== selectionMode) {
+    setSelectionModeSeen(selectionMode);
+    if (!selectionMode) setSelectedIds(new Set());
+  }
   const [deleting, setDeleting] = useState(false);
-  const selectedScripts = sortedRegexScripts.filter((script) => selectedIds.has(script.id));
+  const [showExecutionOrder, setShowExecutionOrder] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<EditingLibraryFolder>(null);
+  const { data: folders = [], isError: foldersError } = useLibraryFolders("regex");
+  const createFolder = useCreateLibraryFolder("regex");
+  const updateFolder = useUpdateLibraryFolder("regex");
+  const deleteFolder = useDeleteLibraryFolder("regex");
+  const moveScripts = useMoveLibraryItem("regex");
+  const setScriptsEnabled = useSetRegexScriptsEnabled();
+  const [search, setSearch] = useState("");
+  const [movingSelected, setMovingSelected] = useState(false);
+  const [regexImportOpen, setRegexImportOpen] = useState(false);
+  const [regexImportExportOpen, setRegexImportExportOpen] = useState(false);
+  const busy = deleting || setScriptsEnabled.isPending || moveScripts.isPending || movingSelected;
+  const flat = showExecutionOrder || folders.length === 0;
+  const query = search.trim().toLowerCase();
+  const searching = query.length > 0;
+  // Reorder is index-based on the full list, so drag is off while a search hides rows.
+  const reorderable = flat && !searching;
+  const visibleScripts = searching
+    ? sortedRegexScripts.filter(
+        (script) => script.name.toLowerCase().includes(query) || script.findRegex.toLowerCase().includes(query),
+      )
+    : sortedRegexScripts;
+  const folderByScriptId = new Map(folders.flatMap((folder) => folder.itemIds.map((id) => [id, folder.id] as const)));
+  const rowsByFolder = new Map<string | null, RegexScriptRow[]>();
+  for (const script of visibleScripts) {
+    const folderId = folderByScriptId.get(script.id) ?? null;
+    const rows = rowsByFolder.get(folderId);
+    if (rows) rows.push(script);
+    else rowsByFolder.set(folderId, [script]);
+  }
+  const reportError = () => toast.error(localizeUi("regex.library.saveFailed"));
+  const { openMoveMenu, moveMenu } = useLibraryMoveMenu(folders, moveScripts, reportError);
+  // Nested folders (#10402): a folder counts and shows the scripts of its subfolders too.
+  const tree = folderTree(folders);
+  const renderFolder = (folder: LibraryFolder, parentPaused: boolean): ReactNode => {
+    const scripts = rowsByFolder.get(folder.id) ?? [];
+    const count = [...tree.subtreeOf(folder.id)].reduce((total, id) => total + (rowsByFolder.get(id)?.length ?? 0), 0);
+    if (searching && count === 0) return null;
+    const subfolders = tree
+      .childrenOf(folder.id)
+      .map((child) => renderFolder(child, parentPaused || Boolean(folder.paused)))
+      .filter(Boolean);
+    return (
+      <PausableLibraryFolder
+        key={folder.id}
+        folder={folder}
+        folders={folders}
+        tree={tree}
+        subfolders={subfolders}
+        parentPaused={parentPaused}
+        dataAttribute="data-regex-folder"
+        itemCount={scripts.length}
+        itemCountLabel={localizeUi("regex.library.scriptCount", { count })}
+        switchLabel={localizeUi("regex.library.folderSwitch", { name: folder.name })}
+        switchHint={localizeUi(parentPaused ? "regex.library.pausedByFolder" : "regex.library.folderSwitchHint")}
+        deleteConfirmMessage={localizeUi("regex.library.deleteFolderConfirm", { name: folder.name })}
+        editingFolder={editingFolder}
+        setEditingFolder={setEditingFolder}
+        createFolder={createFolder}
+        updateFolder={updateFolder}
+        deleteFolder={deleteFolder}
+        onError={reportError}
+        busy={busy}
+        selectionMode={selectionMode}
+        searching={searching}
+      >
+        {scripts.length > 0 ? (
+          <VirtualRows
+            listKey={`presets:regex:${folder.id}`}
+            items={scripts}
+            dragId={draggedRegexId}
+            gap={2}
+            estimate={72}
+            render={renderScript}
+          />
+        ) : subfolders.length === 0 ? (
+          <p className="mari-chrome-text-muted px-2 py-1 text-[0.625rem]">{localizeUi("regex.library.emptyFolder")}</p>
+        ) : null}
+      </PausableLibraryFolder>
+    );
+  };
+  const handleCreateFolder = async () => {
+    const name = await promptNewFolderName(localizeUi);
+    if (!name) return;
+    createFolder.mutate(
+      { name },
+      {
+        onSuccess: () => {
+          setShowExecutionOrder(false);
+        },
+        onError: reportError,
+      },
+    );
+  };
+  const handleMoveSelected = async () => {
+    const ids = selectedScripts.map((script) => script.id);
+    if (busy || ids.length === 0) return;
+
+    setMovingSelected(true);
+    try {
+      const targetFolderId = await promptMoveToFolder({
+        folders,
+        message: localizeUi("ui.folders.chooseFolderForItems", { count: ids.length }),
+      });
+      if (targetFolderId === undefined) return;
+
+      try {
+        await moveScripts.mutateAsync({ itemIds: ids, folderId: targetFolderId });
+      } catch {
+        reportError();
+      }
+    } finally {
+      setMovingSelected(false);
+    }
+  };
+  // Bulk actions act only on rows the search shows; hidden checks come back when it clears.
+  const selectedScripts = visibleScripts.filter((script) => selectedIds.has(script.id));
   const toggleSelection = (id: string) => {
     setSelectedIds((previous) => {
       const next = new Set(previous);
@@ -1643,7 +1952,7 @@ function RegexSection({
     });
   };
   const deleteSelected = async () => {
-    if (deleting || selectedScripts.length === 0) return;
+    if (busy || selectedScripts.length === 0) return;
     setDeleting(true);
     try {
       if (
@@ -1675,6 +1984,7 @@ function RegexSection({
       setRegexDragReadyId(scriptId);
     },
     onDrop: (scriptId, x, y) => {
+      if (!reorderable) return;
       const targetIdx = getTouchReorderDropIndex({
         x,
         y,
@@ -1693,265 +2003,413 @@ function RegexSection({
     },
   });
 
-  return (
-    <PanelSection
-      title={localizeUi("ui.panels.regexsection.regexes")}
-      icon={<Regex size="0.8125rem" />}
-      action={
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectionMode(!selectionMode);
-              if (selectionMode) setSelectedIds(new Set());
-            }}
-            disabled={deleting || sortedRegexScripts.length === 0}
-            aria-label={localizeUi(selectionMode ? "regex.bulk.exitSelection" : "regex.bulk.select")}
-            title={localizeUi(selectionMode ? "regex.bulk.exitSelection" : "regex.bulk.select")}
-            aria-pressed={selectionMode}
-            className={cn(
-              "mari-chrome-control mari-chrome-control--small p-1.5",
-              selectionMode && "mari-chrome-control--selected",
-            )}
-          >
-            <Check size="0.8125rem" />
-          </button>
-          <button
-            type="button"
-            onClick={handleCreateRegex}
-            className="mari-chrome-control mari-chrome-control--small p-1.5"
-            title={localizeUi("ui.characters.characterregexsection.createRegex")}
-            aria-label={localizeUi("ui.characters.characterregexsection.createRegex")}
-          >
-            <Plus size="0.8125rem" />
-          </button>
-          <label
-            className="mari-chrome-control mari-chrome-control--small cursor-pointer p-1.5"
-            title={localizeUi("ui.characters.characterregexsection.importRegexesFromJson")}
-            aria-label={localizeUi("ui.characters.characterregexsection.importRegexesFromJson")}
-          >
-            <input type="file" accept="application/json" className="hidden" onChange={handleImportRegex} />
-            <Download size="0.8125rem" />
-          </label>
-          <button
-            type="button"
-            onClick={() => handleExportRegex()}
-            disabled={sortedRegexScripts.length === 0}
-            className="mari-chrome-control mari-chrome-control--small p-1.5"
-            title={localizeUi("ui.characters.characterregexsection.exportRegexesToJson")}
-            aria-label={localizeUi("ui.characters.characterregexsection.exportRegexesToJson")}
-          >
-            <Upload size="0.8125rem" />
-          </button>
-        </div>
+  const renderScript = (script: RegexScriptRow, index: number) => {
+    const placements = (() => {
+      try {
+        return JSON.parse(script.placement) as string[];
+      } catch {
+        return [];
       }
-    >
-      <div className="mb-1.5 px-1 text-[0.625rem] text-[var(--muted-foreground)]">
-        {localizeUi("ui.panels.regexsection.findReplacePatternsAppliedToAiOutputOrUser")}
-      </div>
-      {regexImportError && (
-        <div className="mb-1 rounded-md border border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--marinara-chat-chrome-highlight-bg)] px-2 py-1.5 text-xs text-[var(--marinara-chat-chrome-panel-text)]">
-          {regexImportError}
-        </div>
-      )}
-      {regexImportWarning && <div className="mb-1 px-1 text-xs text-amber-500">{regexImportWarning}</div>}
-      {regexImportSuccess && <div className="mb-1 px-1 text-xs text-green-500">{regexImportSuccess}</div>}
-      {selectionMode && (
-        <label className="mb-2 flex min-h-11 cursor-pointer items-center gap-2 px-2 text-xs">
-          <input
-            type="checkbox"
-            checked={selectedScripts.length === sortedRegexScripts.length && sortedRegexScripts.length > 0}
-            disabled={deleting}
-            onChange={(event) =>
-              setSelectedIds(new Set(event.target.checked ? sortedRegexScripts.map((script) => script.id) : []))
-            }
-            className="h-4 w-4 accent-[var(--primary)]"
-          />
-          {localizeUi("regex.bulk.selectAll")}
-        </label>
-      )}
-      {sortedRegexScripts.length === 0 ? (
-        <p className="mari-chrome-text-muted px-1 py-2 text-[0.625rem]">
-          {localizeUi("ui.panels.regexsection.noRegexesYet")}
-        </p>
-      ) : (
-        <div data-preset-regex-root className="flex flex-col gap-0.5">
-          {sortedRegexScripts.map((script, index) => {
-            const placements = (() => {
-              try {
-                return JSON.parse(script.placement) as string[];
-              } catch {
-                return [];
-              }
-            })();
-            const enabled = script.enabled === "true";
-            return (
-              <div
-                key={script.id}
-                data-touch-reorder-item="preset-regex"
-                data-touch-reorder-index={index}
-                className={cn(
-                  "group flex flex-wrap items-start gap-2 rounded-xl p-2 transition-colors hover:bg-[var(--sidebar-accent)]",
-                  draggedRegexId === script.id && "opacity-40",
-                )}
-                draggable={!selectionMode && regexDragReadyId === script.id}
-                onDragStart={(event) => {
-                  setDraggedRegexId(script.id);
-                  event.dataTransfer.effectAllowed = "move";
-                  event.dataTransfer.setData("text/plain", script.id);
-                }}
-                onDragOver={(event) => {
-                  if (draggedRegexId && draggedRegexId !== script.id) {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                  }
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  handleRegexDrop(script.id);
-                }}
-                onDragEnd={() => {
-                  setDraggedRegexId(null);
-                  setRegexDragReadyId(null);
-                }}
+    })();
+    const enabled = script.enabled === "true";
+    const paused = script.pausedByFolder === true;
+    return (
+      <div
+        key={script.id}
+        data-touch-reorder-item="preset-regex"
+        data-touch-reorder-index={index}
+        className={cn(
+          "group flex flex-wrap items-start gap-2 rounded-xl p-2 transition-colors hover:bg-[var(--sidebar-accent)]",
+          draggedRegexId === script.id && "opacity-40",
+        )}
+        draggable={reorderable && !selectionMode && regexDragReadyId === script.id}
+        onDragStart={(event) => {
+          setDraggedRegexId(script.id);
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", script.id);
+        }}
+        onDragOver={(event) => {
+          if (draggedRegexId && draggedRegexId !== script.id) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+          }
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          handleRegexDrop(script.id);
+        }}
+        onDragEnd={() => {
+          setDraggedRegexId(null);
+          setRegexDragReadyId(null);
+        }}
+      >
+        {selectionMode ? (
+          <label className="flex min-h-11 w-6 shrink-0 cursor-pointer items-center justify-center">
+            <Checkbox
+              checked={selectedIds.has(script.id)}
+              disabled={busy}
+              onChange={() => toggleSelection(script.id)}
+              aria-label={localizeUi("regex.bulk.selectEntry", { name: script.name })}
+              className="h-4 w-4 accent-[var(--primary)]"
+            />
+          </label>
+        ) : reorderable ? (
+          <button
+            type="button"
+            className="mari-chrome-accent-text-muted mari-accent-animated mt-0.5 shrink-0 cursor-grab rounded p-0.5 opacity-100 transition-all hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)] active:cursor-grabbing [@media(pointer:fine)]:opacity-0 [@media(pointer:fine)]:group-focus-within:opacity-100 [@media(pointer:fine)]:group-hover:opacity-100"
+            title={localizeUi("ui.lorebooks.lorebookentryrow.dragToReorder")}
+            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => {
+              event.stopPropagation();
+              setRegexDragReadyId(script.id);
+            }}
+            onMouseUp={(event) => {
+              event.stopPropagation();
+              setRegexDragReadyId(null);
+            }}
+            onTouchStart={(event) => {
+              event.stopPropagation();
+              startRegexTouchDrag(event, script.id, {
+                allowInteractiveTarget: true,
+                sourceElement: event.currentTarget.closest<HTMLElement>('[data-touch-reorder-item="preset-regex"]'),
+              });
+            }}
+          >
+            <GripVertical size="0.8125rem" />
+          </button>
+        ) : null}
+        <Regex size="0.875rem" className="mt-0.5 shrink-0 text-[var(--marinara-chat-chrome-button-text)]" />
+        <button
+          className={cn("min-w-0 flex-1 basis-[min(100%,10rem)] text-left", !enabled && "opacity-50")}
+          disabled={busy}
+          onClick={() => (selectionMode ? toggleSelection(script.id) : openRegexDetail(script.id))}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="min-w-0 break-words text-xs font-medium">{script.name}</span>
+            {isBuiltInRegexScript(script.id) && <BuiltInPresetBadge />}
+            {paused && enabled && (
+              <span
+                title={localizeUi("regex.library.pausedByFolder")}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]"
               >
-                {selectionMode ? (
-                  <label className="flex min-h-11 w-6 shrink-0 cursor-pointer items-center justify-center">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(script.id)}
-                      disabled={deleting}
-                      onChange={() => toggleSelection(script.id)}
-                      aria-label={localizeUi("regex.bulk.selectEntry", { name: script.name })}
-                      className="h-4 w-4 accent-[var(--primary)]"
-                    />
-                  </label>
-                ) : (
-                  <button
-                    type="button"
-                    className="mari-chrome-accent-text-muted mari-accent-animated mt-0.5 shrink-0 cursor-grab rounded p-0.5 opacity-100 transition-all hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)] active:cursor-grabbing [@media(pointer:fine)]:opacity-0 [@media(pointer:fine)]:group-focus-within:opacity-100 [@media(pointer:fine)]:group-hover:opacity-100"
-                    title={localizeUi("ui.lorebooks.lorebookentryrow.dragToReorder")}
-                    onClick={(event) => event.stopPropagation()}
-                    onMouseDown={(event) => {
-                      event.stopPropagation();
-                      setRegexDragReadyId(script.id);
-                    }}
-                    onMouseUp={(event) => {
-                      event.stopPropagation();
-                      setRegexDragReadyId(null);
-                    }}
-                    onTouchStart={(event) => {
-                      event.stopPropagation();
-                      startRegexTouchDrag(event, script.id, {
-                        allowInteractiveTarget: true,
-                        sourceElement: event.currentTarget.closest<HTMLElement>(
-                          '[data-touch-reorder-item="preset-regex"]',
-                        ),
-                      });
-                    }}
-                  >
-                    <GripVertical size="0.8125rem" />
-                  </button>
+                <Pause size="0.5rem" aria-hidden="true" />
+                <span>{localizeUi("regex.library.pausedByFolder")}</span>
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1">
+            <span
+              className="min-w-0 flex-1 truncate font-mono text-[0.5625rem] text-[var(--muted-foreground)]"
+              title={localizeUi("ui.panels.regexsection.value1Value2", {
+                value1: script.findRegex,
+                value2: script.flags,
+              })}
+            >
+              /{script.findRegex}/{script.flags}
+            </span>
+            {placements.map((placement) => (
+              <span
+                key={placement}
+                className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]"
+              >
+                {placement === "ai_output"
+                  ? localizeUi("ui.characters.characterregexsection.ai")
+                  : localizeUi("ui.characters.advancedtab.user")}
+              </span>
+            ))}
+          </div>
+        </button>
+        {!selectionMode && (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div
+              className="shrink-0"
+              title={
+                enabled
+                  ? localizeUi("ui.characters.characterregexsection.disableRegex")
+                  : localizeUi("ui.characters.characterregexsection.enableRegex")
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+              }}
+            >
+              <SettingsSwitch
+                ariaLabel={localizeUi(
+                  paused && enabled ? "regex.library.pausedScriptSwitch" : "regex.library.scriptSwitch",
+                  { name: script.name },
                 )}
-                <Regex size="0.875rem" className="mt-0.5 shrink-0 text-[var(--marinara-chat-chrome-button-text)]" />
-                <button
-                  className={cn("min-w-0 flex-1 basis-[min(100%,10rem)] text-left", !enabled && "opacity-50")}
-                  disabled={deleting}
-                  onClick={() => (selectionMode ? toggleSelection(script.id) : openRegexDetail(script.id))}
-                >
-                  <div className="text-xs font-medium">{script.name}</div>
-                  <div className="mt-0.5 flex min-w-0 items-center gap-1">
-                    <span
-                      className="min-w-0 flex-1 truncate font-mono text-[0.5625rem] text-[var(--muted-foreground)]"
-                      title={localizeUi("ui.panels.regexsection.value1Value2", {
-                        value1: script.findRegex,
-                        value2: script.flags,
-                      })}
-                    >
-                      /{script.findRegex}/{script.flags}
-                    </span>
-                    {placements.map((placement) => (
-                      <span
-                        key={placement}
-                        className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]"
-                      >
-                        {placement === "ai_output"
-                          ? localizeUi("ui.characters.characterregexsection.ai")
-                          : localizeUi("ui.characters.advancedtab.user")}
-                      </span>
-                    ))}
-                  </div>
-                </button>
-                {!selectionMode && (
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
-                    <div
-                      className="shrink-0"
-                      title={
-                        enabled
-                          ? localizeUi("ui.characters.characterregexsection.disableRegex")
-                          : localizeUi("ui.characters.characterregexsection.enableRegex")
-                      }
-                      onClick={(event) => {
-                        event.stopPropagation();
-                      }}
-                    >
-                      <SettingsSwitch
-                        ariaLabel={enabled ? "Disable regex" : "Enable regex"}
-                        checked={enabled}
-                        onChange={(checked) => updateRegex.mutate({ id: script.id, enabled: checked })}
-                        className="p-0 hover:bg-transparent"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      className="mari-chrome-control mari-chrome-control--small shrink-0 p-1"
-                      title={localizeUi("ui.characters.characterregexsection.editRegex")}
-                      aria-label={localizeUi("ui.characters.characterregexsection.editRegex")}
-                      onClick={() => openRegexDetail(script.id)}
-                    >
-                      <Pencil size="0.8125rem" />
-                    </button>
-                    <button
-                      type="button"
-                      className="mari-chrome-control mari-chrome-control--small shrink-0 p-1"
-                      title={localizeUi("ui.characters.characterregexsection.deleteRegex")}
-                      aria-label={localizeUi("ui.characters.characterregexsection.deleteRegex")}
-                      onClick={async () => {
-                        if (
-                          await showConfirmDialog({
-                            title: localizeUi("ui.panels.regexsection.deleteRegex"),
-                            message: localizeUi("ui.panels.agentspanel.deleteValue1", { value1: script.name }),
-                            confirmLabel: localizeUi("lorebook.editor.batch.delete"),
-                            tone: "destructive",
-                          })
-                        ) {
-                          deleteRegex.mutate(script.id);
-                        }
-                      }}
-                    >
-                      <Trash2 size="0.8125rem" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                switchClassName={paused && enabled ? "saturate-0 opacity-70" : undefined}
+                checked={enabled}
+                disabled={updateRegex.isPending}
+                onChange={(checked) =>
+                  updateRegex.mutate({ id: script.id, enabled: checked }, { onError: reportError })
+                }
+                className="p-0 hover:bg-transparent"
+              />
+            </div>
+            {folders.length > 0 && (
+              <Button
+                aria-label={localizeUi("regex.library.moveScript", { name: script.name })}
+                title={localizeUi("ui.panels.backgroundpicker.moveToFolder")}
+                aria-haspopup="menu"
+                disabled={busy}
+                onClick={(event) => openMoveMenu(event.currentTarget, [script.id])}
+                size="small"
+                className="shrink-0 p-1"
+              >
+                <FolderInput size="0.8125rem" />
+              </Button>
+            )}
+            <IconButton
+              size="small"
+              className="shrink-0 p-1"
+              label={localizeUi("ui.characters.characterregexsection.editRegex")}
+              onClick={() => openRegexDetail(script.id)}
+            >
+              <Pencil size="0.8125rem" />
+            </IconButton>
+            <IconButton
+              size="small"
+              className="shrink-0 p-1"
+              label={localizeUi("ui.characters.characterregexsection.deleteRegex")}
+              onClick={async () => {
+                if (
+                  await showConfirmDialog({
+                    title: localizeUi("ui.panels.regexsection.deleteRegex"),
+                    message: localizeUi("ui.panels.agentspanel.deleteValue1", { value1: script.name }),
+                    confirmLabel: localizeUi("lorebook.editor.batch.delete"),
+                    tone: "destructive",
+                  })
+                ) {
+                  deleteRegex.mutate(script.id);
+                }
+              }}
+            >
+              <Trash2 size="0.8125rem" />
+            </IconButton>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <LibraryToolbar
+        tabActive={tabActive}
+        tone="presets"
+        create={{
+          label: localizeUi("ui.characters.characterregexsection.createRegex"),
+          title: localizeUi("ui.characters.characterregexsection.createRegex"),
+          onClick: handleCreateRegex,
+        }}
+        importAction={{
+          label: localizeUi("ui.modals.importExport.regexesTitle"),
+          title: localizeUi("ui.modals.importExport.regexesTitle"),
+          unified: true,
+          onClick: () => setRegexImportExportOpen(true),
+        }}
+        select={{
+          active: selectionMode,
+          label: localizeUi(selectionMode ? "regex.bulk.exitSelection" : "regex.bulk.select"),
+          title: localizeUi(selectionMode ? "regex.bulk.exitSelection" : "regex.bulk.select"),
+          disabled: busy || sortedRegexScripts.length === 0,
+          onToggle: () => {
+            setSelectionMode(!selectionMode);
+            if (selectionMode) setSelectedIds(new Set());
+          },
+        }}
+        search={{ value: search, placeholder: localizeUi("search.panels.regexes"), onChange: setSearch }}
+        moreActions={{
+          items: [
+            {
+              label: localizeUi("ui.characters.characterregexsection.exportRegexesToJson"),
+              icon: <Upload size="0.75rem" />,
+              disabled: sortedRegexScripts.length === 0,
+              onSelect: () => handleExportRegex(),
+            },
+            ...buildFolderCollapseActions(localizeUi, {
+              hasFolders: !flat && folders.length > 0,
+              allCollapsed: folders.every((folder) => folder.collapsed),
+              allExpanded: folders.every((folder) => !folder.collapsed),
+              forcedOpen: searching,
+              onFoldAll: () => {
+                for (const folder of folders) {
+                  if (!folder.collapsed)
+                    updateFolder.mutate({ id: folder.id, collapsed: true }, { onError: reportError });
+                }
+              },
+              onOpenAll: () => {
+                for (const folder of folders) {
+                  if (folder.collapsed)
+                    updateFolder.mutate({ id: folder.id, collapsed: false }, { onError: reportError });
+                }
+              },
+            }),
+          ],
+        }}
+        folder={{
+          label: localizeUi("ui.panels.backgroundpicker.newFolder"),
+          disabled: createFolder.isPending || foldersError,
+          onCreate: () => void handleCreateFolder(),
+          toggle:
+            folders.length > 0
+              ? {
+                  label: localizeUi("regex.library.executionOrder"),
+                  active: showExecutionOrder,
+                  onToggle: () => setShowExecutionOrder((current) => !current),
+                }
+              : undefined,
+        }}
+      />
+      <div className="flex flex-col gap-1">
+        <div className="mb-1.5 px-1 text-[0.625rem] text-[var(--muted-foreground)]">
+          {localizeUi("ui.panels.regexsection.findReplacePatternsAppliedToAiOutputOrUser")}
         </div>
-      )}
-      {selectionMode && (
-        <SelectionActionBar
-          selectedCount={selectedScripts.length}
-          onExport={() => handleExportRegex(selectedScripts)}
-          onDelete={() => void deleteSelected()}
-          exportDisabled={deleting}
-          deleteDisabled={deleting}
+        {foldersError && (
+          <p role="alert" className="text-xs text-[var(--destructive)]">
+            {localizeUi("regex.library.loadFailed")}
+          </p>
+        )}
+        {regexImportError && (
+          <div className="mb-1 rounded-md border border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--marinara-chat-chrome-highlight-bg)] px-2 py-1.5 text-xs text-[var(--marinara-chat-chrome-panel-text)]">
+            {regexImportError}
+          </div>
+        )}
+        {regexImportWarning && <div className="mb-1 px-1 text-xs text-amber-500">{regexImportWarning}</div>}
+        {regexImportSuccess && <div className="mb-1 px-1 text-xs text-green-500">{regexImportSuccess}</div>}
+        {sortedRegexScripts.length === 0 && folders.length === 0 ? (
+          <p className="mari-chrome-text-muted px-1 py-2 text-[0.625rem]">
+            {localizeUi("ui.panels.regexsection.noRegexesYet")}
+          </p>
+        ) : searching && visibleScripts.length === 0 ? (
+          <p className="mari-chrome-text-muted px-1 py-2 text-[0.625rem]">{localizeUi("search.panels.noMatches")}</p>
+        ) : (
+          <div data-preset-regex-root className="flex flex-col gap-0.5">
+            {flat ? (
+              <VirtualRows
+                listKey="presets:regex:flat"
+                items={visibleScripts}
+                dragId={draggedRegexId}
+                gap={2}
+                estimate={72}
+                render={renderScript}
+              />
+            ) : (
+              <>
+                {tree.roots.map((folder) => renderFolder(folder, false))}
+                <VirtualRows
+                  listKey="presets:regex:root"
+                  items={rowsByFolder.get(null) ?? []}
+                  dragId={draggedRegexId}
+                  gap={2}
+                  estimate={72}
+                  render={renderScript}
+                />
+              </>
+            )}
+          </div>
+        )}
+        {selectionMode && (
+          <SelectionActionBar
+            placement="panel"
+            selectedCount={selectedScripts.length}
+            allSelected={visibleScripts.length > 0 && visibleScripts.every((script) => selectedIds.has(script.id))}
+            onToggleSelectAll={() => {
+              if (visibleScripts.length > 0 && visibleScripts.every((script) => selectedIds.has(script.id))) {
+                setSelectedIds(new Set());
+              } else {
+                setSelectedIds(new Set(visibleScripts.map((script) => script.id)));
+              }
+            }}
+            onExport={() => handleExportRegex(selectedScripts)}
+            onDelete={() => void deleteSelected()}
+            onDone={() => {
+              setSelectedIds(new Set());
+              setSelectionMode(false);
+            }}
+            exportDisabled={busy}
+            deleteDisabled={busy}
+            busy={busy}
+            secondaryActions={
+              <>
+                {([true, false] as const).map((enabled) => {
+                  const fullLabel = localizeUi(
+                    enabled ? "regex.library.enableSelected" : "regex.library.disableSelected",
+                  );
+                  return (
+                    <Button
+                      key={String(enabled)}
+                      disabled={busy || selectedScripts.length === 0}
+                      onClick={() =>
+                        setScriptsEnabled.mutate(
+                          { scriptIds: selectedScripts.map((script) => script.id), enabled },
+                          { onError: reportError },
+                        )
+                      }
+                      className="min-w-0 flex-1 px-2 py-2 text-xs"
+                      title={fullLabel}
+                      aria-label={fullLabel}
+                    >
+                      {enabled ? (
+                        <Power size="0.75rem" className="shrink-0" />
+                      ) : (
+                        <PowerOff size="0.75rem" className="shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {localizeUi(enabled ? "ui.panels.lorebookspanel.enable" : "ui.panels.lorebookspanel.disable")}
+                      </span>
+                    </Button>
+                  );
+                })}
+                <Button
+                  disabled={busy || selectedScripts.length === 0 || folders.length === 0}
+                  onClick={() => void handleMoveSelected()}
+                  className="min-w-0 flex-1 px-2 py-2 text-xs"
+                  title={localizeUi("lorebook.editor.batch.move")}
+                >
+                  <FolderInput size="0.75rem" className="shrink-0" />
+                  <span className="truncate">{localizeUi("lorebook.editor.batch.move")}</span>
+                </Button>
+              </>
+            }
+          />
+        )}
+        {moveMenu}
+        <ImportExportModal
+          open={regexImportExportOpen}
+          onClose={() => setRegexImportExportOpen(false)}
+          title={localizeUi("ui.modals.importExport.regexesTitle")}
+          importDescription={localizeUi("ui.modals.importExport.regexesImportDescription")}
+          exportDescription={localizeUi("ui.modals.importExport.regexesExportDescription")}
+          items={sortedRegexScripts.map((script) => ({ id: script.id, name: script.name }))}
+          folders={folders}
+          onImport={() => setRegexImportOpen(true)}
+          onExport={(ids) => {
+            const idSet = new Set(ids);
+            handleExportRegex(sortedRegexScripts.filter((script) => idSet.has(script.id)));
+          }}
         />
-      )}
-    </PanelSection>
+        <ImportFileModal
+          open={regexImportOpen}
+          onClose={() => setRegexImportOpen(false)}
+          title={localizeUi("ui.characters.characterregexsection.importRegexesFromJson")}
+          prompt={localizeUi("ui.modals.import.dropRegexFiles")}
+          accept=".json,.zip,application/json,application/zip"
+          badges={[
+            { label: localizeUi("ui.modals.importcharactermodal.json") },
+            { label: localizeUi("ui.modals.import.zip") },
+          ]}
+          onImportFiles={handleImportRegex}
+        />
+      </div>
+    </>
   );
 }
 
 function FunctionsSection({
+  tabActive,
+  selectionMode,
+  setSelectionMode,
   customToolRows,
   customToolCapabilities,
   handleCreateFunction,
@@ -1970,11 +2428,14 @@ function FunctionsSection({
   updateCustomTool,
   deleteCustomTool,
 }: {
+  tabActive: boolean;
+  selectionMode: boolean;
+  setSelectionMode: (enabled: boolean) => void;
   customToolRows: CustomToolRow[];
   customToolCapabilities?: CustomToolCapabilities;
   handleCreateFunction: () => void;
-  handleImportFunctions: (event: ChangeEvent<HTMLInputElement>) => void;
-  handleExportFunctions: () => void;
+  handleImportFunctions: (files: File[]) => Promise<ImportFileResult[]>;
+  handleExportFunctions: (tools?: CustomToolRow[]) => void;
   functionImportError: string | null;
   functionImportSuccess: string | null;
   functionImportReviews: CustomToolImportReview[];
@@ -1989,12 +2450,178 @@ function FunctionsSection({
   deleteCustomTool: ReturnType<typeof useDeleteCustomTool>;
 }) {
   const { t: localizeUi } = useUiTranslation();
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Another tab can end selection mode through the parent, so drop the checks when it does.
+  const [selectionModeSeen, setSelectionModeSeen] = useState(selectionMode);
+  if (selectionModeSeen !== selectionMode) {
+    setSelectionModeSeen(selectionMode);
+    if (!selectionMode) setSelectedIds(new Set());
+  }
+  const [deleting, setDeleting] = useState(false);
+  const [showManualOrder, setShowManualOrder] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<EditingLibraryFolder>(null);
+  const { data: folders = [], isError: foldersError } = useLibraryFolders("functions");
+  const createFolder = useCreateLibraryFolder("functions");
+  const updateFolder = useUpdateLibraryFolder("functions");
+  const deleteFolder = useDeleteLibraryFolder("functions");
+  const moveTools = useMoveLibraryItem("functions");
+  const setToolsEnabled = useSetCustomToolsEnabled();
+  const [search, setSearch] = useState("");
+  const [movingSelected, setMovingSelected] = useState(false);
+  const [functionsImportOpen, setFunctionsImportOpen] = useState(false);
+  const [functionsImportExportOpen, setFunctionsImportExportOpen] = useState(false);
+  const busy = deleting || setToolsEnabled.isPending || moveTools.isPending || movingSelected;
+  const flat = showManualOrder || folders.length === 0;
+  const query = search.trim().toLowerCase();
+  const searching = query.length > 0;
+  // Reorder is index-based on the full list, so drag is off while a search hides rows.
+  const reorderable = flat && !searching;
+  const visibleTools = searching
+    ? customToolRows.filter(
+        (tool) => tool.name.toLowerCase().includes(query) || (tool.description ?? "").toLowerCase().includes(query),
+      )
+    : customToolRows;
+  const folderByToolId = new Map(folders.flatMap((folder) => folder.itemIds.map((id) => [id, folder.id] as const)));
+  const rowsByFolder = new Map<string | null, CustomToolRow[]>();
+  for (const tool of visibleTools) {
+    const folderId = folderByToolId.get(tool.id) ?? null;
+    const rows = rowsByFolder.get(folderId);
+    if (rows) rows.push(tool);
+    else rowsByFolder.set(folderId, [tool]);
+  }
+  const reportError = () => toast.error(localizeUi("functions.library.saveFailed"));
+  const { openMoveMenu, moveMenu } = useLibraryMoveMenu(folders, moveTools, reportError);
+  // Nested folders (#10402): a folder counts and shows the tools of its subfolders too.
+  const tree = folderTree(folders);
+  const renderFolder = (folder: LibraryFolder, parentPaused: boolean): ReactNode => {
+    const tools = rowsByFolder.get(folder.id) ?? [];
+    const count = [...tree.subtreeOf(folder.id)].reduce((total, id) => total + (rowsByFolder.get(id)?.length ?? 0), 0);
+    if (searching && count === 0) return null;
+    const subfolders = tree
+      .childrenOf(folder.id)
+      .map((child) => renderFolder(child, parentPaused || Boolean(folder.paused)))
+      .filter(Boolean);
+    return (
+      <PausableLibraryFolder
+        key={folder.id}
+        folder={folder}
+        folders={folders}
+        tree={tree}
+        subfolders={subfolders}
+        parentPaused={parentPaused}
+        dataAttribute="data-function-folder"
+        itemCount={tools.length}
+        itemCountLabel={localizeUi("functions.library.functionCount", { count })}
+        switchLabel={localizeUi("functions.library.folderSwitch", { name: folder.name })}
+        switchHint={localizeUi(
+          parentPaused ? "functions.library.pausedByFolder" : "functions.library.folderSwitchHint",
+        )}
+        deleteConfirmMessage={localizeUi("functions.library.deleteFolderConfirm", { name: folder.name })}
+        editingFolder={editingFolder}
+        setEditingFolder={setEditingFolder}
+        createFolder={createFolder}
+        updateFolder={updateFolder}
+        deleteFolder={deleteFolder}
+        onError={reportError}
+        busy={busy}
+        selectionMode={selectionMode}
+        searching={searching}
+      >
+        {tools.length > 0 ? (
+          <VirtualRows
+            listKey={`presets:tools:${folder.id}`}
+            items={tools}
+            dragId={draggedFunctionId}
+            gap={2}
+            estimate={72}
+            render={renderTool}
+          />
+        ) : subfolders.length === 0 ? (
+          <p className="mari-chrome-text-muted px-2 py-1 text-[0.625rem]">
+            {localizeUi("functions.library.emptyFolder")}
+          </p>
+        ) : null}
+      </PausableLibraryFolder>
+    );
+  };
+  const handleCreateFolder = async () => {
+    const name = await promptNewFolderName(localizeUi);
+    if (!name) return;
+    createFolder.mutate(
+      { name },
+      {
+        onSuccess: () => {
+          setShowManualOrder(false);
+        },
+        onError: reportError,
+      },
+    );
+  };
+  const handleMoveSelected = async () => {
+    const ids = selectedTools.map((tool) => tool.id);
+    if (busy || ids.length === 0) return;
+
+    setMovingSelected(true);
+    try {
+      const targetFolderId = await promptMoveToFolder({
+        folders,
+        message: localizeUi("ui.folders.chooseFolderForItems", { count: ids.length }),
+      });
+      if (targetFolderId === undefined) return;
+
+      try {
+        await moveTools.mutateAsync({ itemIds: ids, folderId: targetFolderId });
+      } catch {
+        reportError();
+      }
+    } finally {
+      setMovingSelected(false);
+    }
+  };
+  // Bulk actions act only on rows the search shows; hidden checks come back when it clears.
+  const selectedTools = visibleTools.filter((tool) => selectedIds.has(tool.id));
+  const toggleSelection = (id: string) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const deleteSelected = async () => {
+    if (busy || selectedTools.length === 0) return;
+    setDeleting(true);
+    try {
+      if (
+        !(await showConfirmDialog({
+          title: localizeUi("functions.bulk.deleteTitle"),
+          message: localizeUi("functions.bulk.deleteConfirm", { count: selectedTools.length }),
+          confirmLabel: localizeUi("lorebook.editor.batch.delete"),
+          tone: "destructive",
+        }))
+      )
+        return;
+      const results = await Promise.allSettled(selectedTools.map((tool) => deleteCustomTool.mutateAsync(tool.id)));
+      const failedIds = selectedTools
+        .filter((_, index) => results[index]?.status === "rejected")
+        .map((tool) => tool.id);
+      setSelectedIds(new Set(failedIds));
+      if (failedIds.length > 0) {
+        toast.error(localizeUi("functions.bulk.deleteFailed", { count: failedIds.length }));
+      } else {
+        setSelectionMode(false);
+      }
+    } finally {
+      setDeleting(false);
+    }
+  };
   const { startTouchDrag: startFunctionTouchDrag } = useTouchFolderDrag({
     onActivate: (toolId) => {
       setDraggedFunctionId(toolId);
       setFunctionDragReadyId(toolId);
     },
     onDrop: (toolId, x, y) => {
+      if (!reorderable) return;
       const targetIdx = getTouchReorderDropIndex({
         x,
         y,
@@ -2013,276 +2640,472 @@ function FunctionsSection({
     },
   });
 
-  return (
-    <PanelSection
-      title={localizeUi("ui.panels.functionssection.functions")}
-      icon={<Wrench size="0.8125rem" />}
-      action={
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={handleCreateFunction}
-            className="mari-chrome-control mari-chrome-control--small p-1.5"
-            title={localizeUi("ui.panels.functionssection.createFunction")}
-            aria-label={localizeUi("ui.panels.functionssection.createFunction")}
-          >
-            <Plus size="0.8125rem" />
-          </button>
-          <label
-            className="mari-chrome-control mari-chrome-control--small cursor-pointer p-1.5"
-            title={localizeUi("ui.panels.functionssection.importFunctionsFromZipOrJson")}
-            aria-label={localizeUi("ui.panels.functionssection.importFunctionsFromZipOrJson")}
-          >
-            <input
-              type="file"
-              accept="application/json,application/zip,.json,.zip"
-              className="hidden"
-              onChange={handleImportFunctions}
-            />
-            <Download size="0.8125rem" />
-          </label>
-          <button
-            type="button"
-            onClick={handleExportFunctions}
-            disabled={customToolRows.length === 0}
-            className="mari-chrome-control mari-chrome-control--small p-1.5"
-            title={localizeUi("ui.panels.functionssection.exportFunctionsToZip")}
-            aria-label={localizeUi("ui.panels.functionssection.exportFunctionsToZip")}
-          >
-            <Upload size="0.8125rem" />
-          </button>
-        </div>
-      }
-    >
-      <div className="mb-1.5 px-1 text-[0.625rem] text-[var(--muted-foreground)]">
-        {localizeUi("ui.panels.functionssection.customFunctionCallsAvailableFromChatSettings")}
-      </div>
-      {functionImportError && (
-        <div className="mb-1 rounded-md border border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--marinara-chat-chrome-highlight-bg)] px-2 py-1.5 text-xs text-[var(--marinara-chat-chrome-panel-text)]">
-          {functionImportError}
-        </div>
-      )}
-      {functionImportSuccess && <div className="mb-1 px-1 text-xs text-green-500">{functionImportSuccess}</div>}
-      {functionImportReviews.length > 0 && (
-        <section
-          aria-live="polite"
-          aria-label={localizeUi("ui.panels.functionssection.executableImportReviewTitle")}
-          className="mb-2 rounded-xl border border-[var(--border)] bg-[var(--secondary)]/45 p-2.5"
-        >
-          <div className="flex items-start gap-2">
-            <ShieldCheck aria-hidden="true" size="0.9375rem" className="mt-0.5 shrink-0 text-[var(--primary)]" />
-            <div className="min-w-0">
-              <h3 className="text-xs font-semibold text-[var(--foreground)]">
-                {localizeUi("ui.panels.functionssection.executableImportReviewTitle")}
-              </h3>
-              <p className="mt-0.5 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
-                {localizeUi("ui.panels.functionssection.executableImportReviewDescription")}
-              </p>
-            </div>
-          </div>
-          <dl className="mt-2 divide-y divide-[var(--border)]">
-            {functionImportReviews.map((review, index) => (
-              <div key={`${review.name}-${index}`} className="grid gap-1 py-2 first:pt-0 last:pb-0">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <dt className="sr-only">{localizeUi("ui.panels.functionssection.functionName")}</dt>
-                  <dd className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] font-semibold">{review.name}</dd>
-                  <span className="shrink-0 rounded bg-[var(--background)] px-1.5 py-0.5 text-[0.5625rem] text-[var(--muted-foreground)]">
-                    {localizeUi(
-                      review.executionType === "webhook"
-                        ? "ui.panels.functionssection.webhook"
-                        : "ui.panels.functionssection.script",
-                    )}
-                  </span>
-                </div>
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 text-[0.625rem]">
-                  {review.executionType === "webhook" && (
-                    <>
-                      <dt className="text-[var(--muted-foreground)]">
-                        {localizeUi("ui.panels.functionssection.destinationOrigin")}
-                      </dt>
-                      <dd className="max-w-40 break-all text-right font-mono text-[var(--foreground)]">
-                        {review.destinationOrigin ?? localizeUi("ui.panels.functionssection.invalidWebhookOrigin")}
-                      </dd>
-                    </>
-                  )}
-                  <dt className="text-[var(--muted-foreground)]">
-                    {localizeUi("ui.panels.functionssection.requestedEnabled")}
-                  </dt>
-                  <dd className="text-right font-medium">
-                    {localizeUi(
-                      review.requestedEnabled ? "ui.panels.functionssection.yes" : "ui.panels.functionssection.no",
-                    )}
-                  </dd>
-                  <dt className="text-[var(--muted-foreground)]">
-                    {localizeUi("ui.panels.functionssection.requestedHiddenContext")}
-                  </dt>
-                  <dd className="text-right font-medium">
-                    {localizeUi(
-                      review.requestedHiddenContext
-                        ? "ui.panels.functionssection.yes"
-                        : "ui.panels.functionssection.no",
-                    )}
-                  </dd>
-                </div>
-              </div>
-            ))}
-          </dl>
-          <p className="mt-2 text-[0.625rem] font-medium leading-relaxed text-[var(--foreground)]">
-            {localizeUi("ui.panels.functionssection.importedWebhookSafeState")}
-          </p>
-          <p className="mt-0.5 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
-            {localizeUi("ui.panels.functionssection.reviewBeforeEnabling")}
-          </p>
-        </section>
-      )}
-      {customToolRows.length === 0 ? (
-        <p className="mari-chrome-text-muted px-1 py-2 text-[0.625rem]">
-          {localizeUi("ui.panels.functionssection.noFunctionsYet")}
-        </p>
-      ) : (
-        <div data-preset-functions-root className="flex flex-col gap-0.5">
-          {customToolRows.map((tool, index) => {
-            const enabled = tool.enabled === "true" || tool.enabled === "1";
-            const scriptUnavailable =
-              tool.executionType === "script" && customToolCapabilities?.scriptExecutionEnabled === false;
-            const parameterCount = getFunctionParameterCount(tool.parametersSchema);
+  const renderTool = (tool: CustomToolRow, index: number) => {
+    const enabled = tool.enabled === "true" || tool.enabled === "1";
+    const paused = tool.pausedByFolder === true;
+    const scriptUnavailable =
+      tool.executionType === "script" && customToolCapabilities?.scriptExecutionEnabled === false;
+    const parameterCount = getFunctionParameterCount(tool.parametersSchema);
 
-            return (
-              <div
-                key={tool.id}
-                data-touch-reorder-item="preset-function"
-                data-touch-reorder-index={index}
-                className={cn(
-                  "group flex flex-wrap items-start gap-2 rounded-xl p-2 transition-colors hover:bg-[var(--sidebar-accent)]",
-                  draggedFunctionId === tool.id && "opacity-40",
-                )}
-                draggable={functionDragReadyId === tool.id}
-                onDragStart={(event) => {
-                  setDraggedFunctionId(tool.id);
-                  event.dataTransfer.effectAllowed = "move";
-                  event.dataTransfer.setData("text/plain", tool.id);
-                }}
-                onDragOver={(event) => {
-                  if (draggedFunctionId && draggedFunctionId !== tool.id) {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                  }
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  handleFunctionDrop(tool.id);
-                }}
-                onDragEnd={() => {
-                  setDraggedFunctionId(null);
-                  setFunctionDragReadyId(null);
-                }}
+    return (
+      <div
+        key={tool.id}
+        data-touch-reorder-item="preset-function"
+        data-touch-reorder-index={index}
+        className={cn(
+          "group flex flex-wrap items-start gap-2 rounded-xl p-2 transition-colors hover:bg-[var(--sidebar-accent)]",
+          draggedFunctionId === tool.id && "opacity-40",
+        )}
+        draggable={reorderable && !selectionMode && functionDragReadyId === tool.id}
+        onDragStart={(event) => {
+          setDraggedFunctionId(tool.id);
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", tool.id);
+        }}
+        onDragOver={(event) => {
+          if (draggedFunctionId && draggedFunctionId !== tool.id) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+          }
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          handleFunctionDrop(tool.id);
+        }}
+        onDragEnd={() => {
+          setDraggedFunctionId(null);
+          setFunctionDragReadyId(null);
+        }}
+      >
+        {selectionMode ? (
+          <label className="flex min-h-11 w-6 shrink-0 cursor-pointer items-center justify-center">
+            <Checkbox
+              checked={selectedIds.has(tool.id)}
+              disabled={busy}
+              onChange={() => toggleSelection(tool.id)}
+              aria-label={localizeUi("functions.bulk.selectEntry", { name: tool.name })}
+              className="h-4 w-4 accent-[var(--primary)]"
+            />
+          </label>
+        ) : reorderable ? (
+          <button
+            type="button"
+            className="mari-chrome-accent-text-muted mari-accent-animated mt-0.5 shrink-0 cursor-grab rounded p-0.5 opacity-100 transition-all hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)] active:cursor-grabbing [@media(pointer:fine)]:opacity-0 [@media(pointer:fine)]:group-focus-within:opacity-100 [@media(pointer:fine)]:group-hover:opacity-100"
+            title={localizeUi("ui.lorebooks.lorebookentryrow.dragToReorder")}
+            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => {
+              event.stopPropagation();
+              setFunctionDragReadyId(tool.id);
+            }}
+            onMouseUp={(event) => {
+              event.stopPropagation();
+              setFunctionDragReadyId(null);
+            }}
+            onTouchStart={(event) => {
+              event.stopPropagation();
+              startFunctionTouchDrag(event, tool.id, {
+                allowInteractiveTarget: true,
+                sourceElement: event.currentTarget.closest<HTMLElement>('[data-touch-reorder-item="preset-function"]'),
+              });
+            }}
+          >
+            <GripVertical size="0.8125rem" />
+          </button>
+        ) : null}
+        <Wrench size="0.875rem" className="mt-0.5 shrink-0 text-[var(--marinara-chat-chrome-button-text)]" />
+        <button
+          className={cn("min-w-0 flex-1 basis-[min(100%,10rem)] text-left", !enabled && "opacity-50")}
+          disabled={busy}
+          onClick={() => (selectionMode ? toggleSelection(tool.id) : openToolDetail(tool.id))}
+        >
+          <div className="flex min-w-0 items-center gap-1">
+            <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium" title={tool.name}>
+              {tool.name}
+            </span>
+            {paused && enabled && (
+              <span
+                title={localizeUi("functions.library.pausedByFolder")}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]"
               >
-                <button
-                  type="button"
-                  className="mari-chrome-accent-text-muted mari-accent-animated mt-0.5 shrink-0 cursor-grab rounded p-0.5 opacity-100 transition-all hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)] active:cursor-grabbing [@media(pointer:fine)]:opacity-0 [@media(pointer:fine)]:group-focus-within:opacity-100 [@media(pointer:fine)]:group-hover:opacity-100"
-                  title={localizeUi("ui.lorebooks.lorebookentryrow.dragToReorder")}
-                  onClick={(event) => event.stopPropagation()}
-                  onMouseDown={(event) => {
-                    event.stopPropagation();
-                    setFunctionDragReadyId(tool.id);
-                  }}
-                  onMouseUp={(event) => {
-                    event.stopPropagation();
-                    setFunctionDragReadyId(null);
-                  }}
-                  onTouchStart={(event) => {
-                    event.stopPropagation();
-                    startFunctionTouchDrag(event, tool.id, {
-                      allowInteractiveTarget: true,
-                      sourceElement: event.currentTarget.closest<HTMLElement>(
-                        '[data-touch-reorder-item="preset-function"]',
-                      ),
-                    });
-                  }}
-                >
-                  <GripVertical size="0.8125rem" />
-                </button>
-                <Wrench size="0.875rem" className="mt-0.5 shrink-0 text-[var(--marinara-chat-chrome-button-text)]" />
-                <button
-                  className={cn("min-w-0 flex-1 basis-[min(100%,10rem)] text-left", !enabled && "opacity-50")}
-                  onClick={() => openToolDetail(tool.id)}
-                >
-                  <div className="flex min-w-0 items-center gap-1">
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium" title={tool.name}>
-                      {tool.name}
-                    </span>
-                    <span className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]">
-                      {formatFunctionExecutionType(tool.executionType)}
-                    </span>
-                    <span className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]">
-                      {parameterCount} {localizeUi("ui.panels.functionssection.param")}
-                      {parameterCount === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s")}
-                    </span>
-                    {scriptUnavailable && (
-                      <span className="shrink-0 rounded bg-amber-500/10 px-1 py-0.5 text-[0.5rem] text-amber-400">
-                        {localizeUi("ui.panels.functionssection.scriptDisabled")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 truncate text-[0.5625rem] text-[var(--muted-foreground)]">
-                    {tool.description || "No description"}
-                  </div>
-                </button>
-                <div className="ml-auto flex shrink-0 items-center gap-1">
-                  <div
-                    className="shrink-0"
-                    title={
-                      enabled
-                        ? localizeUi("ui.panels.functionssection.disableFunction")
-                        : localizeUi("ui.panels.functionssection.enableFunction")
-                    }
-                    onClick={(event) => {
-                      event.stopPropagation();
-                    }}
-                  >
-                    <SettingsSwitch
-                      ariaLabel={enabled ? "Disable function" : "Enable function"}
-                      checked={enabled}
-                      onChange={(checked) => updateCustomTool.mutate({ id: tool.id, enabled: checked })}
-                      className="p-0 hover:bg-transparent"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="mari-chrome-control mari-chrome-control--small shrink-0 p-1"
-                    title={localizeUi("ui.panels.functionssection.editFunction")}
-                    aria-label={localizeUi("ui.panels.functionssection.editFunction")}
-                    onClick={() => openToolDetail(tool.id)}
-                  >
-                    <Pencil size="0.8125rem" />
-                  </button>
-                  <button
-                    type="button"
-                    className="mari-chrome-control mari-chrome-control--small shrink-0 p-1"
-                    title={localizeUi("ui.agents.tooleditor.deleteFunction")}
-                    aria-label={localizeUi("ui.agents.tooleditor.deleteFunction")}
-                    onClick={async () => {
-                      if (
-                        await showConfirmDialog({
-                          title: localizeUi("ui.panels.functionssection.deleteFunction"),
-                          message: localizeUi("ui.panels.agentspanel.deleteValue1", { value1: tool.name }),
-                          confirmLabel: localizeUi("lorebook.editor.batch.delete"),
-                          tone: "destructive",
-                        })
-                      ) {
-                        deleteCustomTool.mutate(tool.id);
-                      }
-                    }}
-                  >
-                    <Trash2 size="0.8125rem" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+                <Pause size="0.5rem" aria-hidden="true" />
+                <span>{localizeUi("functions.library.pausedByFolder")}</span>
+              </span>
+            )}
+            <span className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]">
+              {formatFunctionExecutionType(tool.executionType)}
+            </span>
+            <span className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]">
+              {parameterCount} {localizeUi("ui.panels.functionssection.param")}
+              {parameterCount === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s")}
+            </span>
+            {scriptUnavailable && (
+              <span className="shrink-0 rounded bg-amber-500/10 px-1 py-0.5 text-[0.5rem] text-amber-400">
+                {localizeUi("ui.panels.functionssection.scriptDisabled")}
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 truncate text-[0.5625rem] text-[var(--muted-foreground)]">
+            {tool.description || localizeUi("ui.panels.agentcard.noDescription")}
+          </div>
+        </button>
+        {!selectionMode && (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div
+              className="shrink-0"
+              title={
+                enabled
+                  ? localizeUi("ui.panels.functionssection.disableFunction")
+                  : localizeUi("ui.panels.functionssection.enableFunction")
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+              }}
+            >
+              <SettingsSwitch
+                ariaLabel={
+                  paused && enabled
+                    ? localizeUi("functions.library.pausedFunctionSwitch", { name: tool.name })
+                    : enabled
+                      ? localizeUi("ui.panels.functionssection.disableFunction")
+                      : localizeUi("ui.panels.functionssection.enableFunction")
+                }
+                switchClassName={paused && enabled ? "saturate-0 opacity-70" : undefined}
+                checked={enabled}
+                disabled={updateCustomTool.isPending}
+                onChange={(checked) =>
+                  updateCustomTool.mutate({ id: tool.id, enabled: checked }, { onError: reportError })
+                }
+                className="p-0 hover:bg-transparent"
+              />
+            </div>
+            {folders.length > 0 && (
+              <Button
+                aria-label={localizeUi("functions.library.moveFunction", { name: tool.name })}
+                title={localizeUi("ui.panels.backgroundpicker.moveToFolder")}
+                aria-haspopup="menu"
+                disabled={busy}
+                onClick={(event) => openMoveMenu(event.currentTarget, [tool.id])}
+                size="small"
+                className="shrink-0 p-1"
+              >
+                <FolderInput size="0.8125rem" />
+              </Button>
+            )}
+            <IconButton
+              size="small"
+              className="shrink-0 p-1"
+              label={localizeUi("ui.panels.functionssection.editFunction")}
+              onClick={() => openToolDetail(tool.id)}
+            >
+              <Pencil size="0.8125rem" />
+            </IconButton>
+            <IconButton
+              size="small"
+              className="shrink-0 p-1"
+              label={localizeUi("ui.agents.tooleditor.deleteFunction")}
+              onClick={async () => {
+                if (
+                  await showConfirmDialog({
+                    title: localizeUi("ui.panels.functionssection.deleteFunction"),
+                    message: localizeUi("ui.panels.agentspanel.deleteValue1", { value1: tool.name }),
+                    confirmLabel: localizeUi("lorebook.editor.batch.delete"),
+                    tone: "destructive",
+                  })
+                ) {
+                  deleteCustomTool.mutate(tool.id);
+                }
+              }}
+            >
+              <Trash2 size="0.8125rem" />
+            </IconButton>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <LibraryToolbar
+        tabActive={tabActive}
+        tone="presets"
+        create={{
+          label: localizeUi("ui.panels.functionssection.createFunction"),
+          title: localizeUi("ui.panels.functionssection.createFunction"),
+          onClick: handleCreateFunction,
+        }}
+        importAction={{
+          label: localizeUi("ui.modals.importExport.toolsTitle"),
+          title: localizeUi("ui.modals.importExport.toolsTitle"),
+          unified: true,
+          onClick: () => setFunctionsImportExportOpen(true),
+        }}
+        select={{
+          active: selectionMode,
+          label: localizeUi(selectionMode ? "functions.bulk.exitSelection" : "functions.bulk.select"),
+          title: localizeUi(selectionMode ? "functions.bulk.exitSelection" : "functions.bulk.select"),
+          disabled: busy || customToolRows.length === 0,
+          onToggle: () => {
+            setSelectionMode(!selectionMode);
+            if (selectionMode) setSelectedIds(new Set());
+          },
+        }}
+        search={{ value: search, placeholder: localizeUi("search.panels.functions"), onChange: setSearch }}
+        moreActions={{
+          items: [
+            {
+              label: localizeUi("ui.panels.functionssection.exportFunctionsToZip"),
+              icon: <Upload size="0.75rem" />,
+              disabled: customToolRows.length === 0,
+              onSelect: () => void handleExportFunctions(),
+            },
+            ...buildFolderCollapseActions(localizeUi, {
+              hasFolders: !flat && folders.length > 0,
+              allCollapsed: folders.every((folder) => folder.collapsed),
+              allExpanded: folders.every((folder) => !folder.collapsed),
+              forcedOpen: searching,
+              onFoldAll: () => {
+                for (const folder of folders) {
+                  if (!folder.collapsed)
+                    updateFolder.mutate({ id: folder.id, collapsed: true }, { onError: reportError });
+                }
+              },
+              onOpenAll: () => {
+                for (const folder of folders) {
+                  if (folder.collapsed)
+                    updateFolder.mutate({ id: folder.id, collapsed: false }, { onError: reportError });
+                }
+              },
+            }),
+          ],
+        }}
+        folder={{
+          label: localizeUi("ui.panels.backgroundpicker.newFolder"),
+          disabled: createFolder.isPending || foldersError,
+          onCreate: () => void handleCreateFolder(),
+          toggle:
+            folders.length > 0
+              ? {
+                  label: localizeUi("dragDrop.manualOrder"),
+                  active: showManualOrder,
+                  onToggle: () => setShowManualOrder((current) => !current),
+                }
+              : undefined,
+        }}
+      />
+      <div className="flex flex-col gap-1">
+        <div className="mb-1.5 px-1 text-[0.625rem] text-[var(--muted-foreground)]">
+          {localizeUi("ui.panels.functionssection.customFunctionCallsAvailableFromChatSettings")}
         </div>
-      )}
-    </PanelSection>
+        {functionImportError && (
+          <div className="mb-1 rounded-md border border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--marinara-chat-chrome-highlight-bg)] px-2 py-1.5 text-xs text-[var(--marinara-chat-chrome-panel-text)]">
+            {functionImportError}
+          </div>
+        )}
+        {functionImportSuccess && <div className="mb-1 px-1 text-xs text-green-500">{functionImportSuccess}</div>}
+        {functionImportReviews.length > 0 && (
+          <section
+            aria-live="polite"
+            aria-label={localizeUi("ui.panels.functionssection.executableImportReviewTitle")}
+            className="mb-2 rounded-xl border border-[var(--border)] bg-[var(--secondary)]/45 p-2.5"
+          >
+            <div className="flex items-start gap-2">
+              <ShieldCheck aria-hidden="true" size="0.9375rem" className="mt-0.5 shrink-0 text-[var(--primary)]" />
+              <div className="min-w-0">
+                <h3 className="text-xs font-semibold text-[var(--foreground)]">
+                  {localizeUi("ui.panels.functionssection.executableImportReviewTitle")}
+                </h3>
+                <p className="mt-0.5 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
+                  {localizeUi("ui.panels.functionssection.executableImportReviewDescription")}
+                </p>
+              </div>
+            </div>
+            <dl className="mt-2 divide-y divide-[var(--border)]">
+              {functionImportReviews.map((review, index) => (
+                <div key={`${review.name}-${index}`} className="grid gap-1 py-2 first:pt-0 last:pb-0">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <dt className="sr-only">{localizeUi("ui.panels.functionssection.functionName")}</dt>
+                    <dd className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] font-semibold">{review.name}</dd>
+                    <span className="shrink-0 rounded bg-[var(--background)] px-1.5 py-0.5 text-[0.5625rem] text-[var(--muted-foreground)]">
+                      {localizeUi(
+                        review.executionType === "webhook"
+                          ? "ui.panels.functionssection.webhook"
+                          : "ui.panels.functionssection.script",
+                      )}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 text-[0.625rem]">
+                    {review.executionType === "webhook" && (
+                      <>
+                        <dt className="text-[var(--muted-foreground)]">
+                          {localizeUi("ui.panels.functionssection.destinationOrigin")}
+                        </dt>
+                        <dd className="max-w-40 break-all text-right font-mono text-[var(--foreground)]">
+                          {review.destinationOrigin ?? localizeUi("ui.panels.functionssection.invalidWebhookOrigin")}
+                        </dd>
+                      </>
+                    )}
+                    <dt className="text-[var(--muted-foreground)]">
+                      {localizeUi("ui.panels.functionssection.requestedEnabled")}
+                    </dt>
+                    <dd className="text-right font-medium">
+                      {localizeUi(
+                        review.requestedEnabled ? "ui.panels.functionssection.yes" : "ui.panels.functionssection.no",
+                      )}
+                    </dd>
+                    <dt className="text-[var(--muted-foreground)]">
+                      {localizeUi("ui.panels.functionssection.requestedHiddenContext")}
+                    </dt>
+                    <dd className="text-right font-medium">
+                      {localizeUi(
+                        review.requestedHiddenContext
+                          ? "ui.panels.functionssection.yes"
+                          : "ui.panels.functionssection.no",
+                      )}
+                    </dd>
+                  </div>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-2 text-[0.625rem] font-medium leading-relaxed text-[var(--foreground)]">
+              {localizeUi("ui.panels.functionssection.importedWebhookSafeState")}
+            </p>
+            <p className="mt-0.5 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
+              {localizeUi("ui.panels.functionssection.reviewBeforeEnabling")}
+            </p>
+          </section>
+        )}
+        {foldersError && (
+          <p role="alert" className="text-xs text-[var(--destructive)]">
+            {localizeUi("functions.library.loadFailed")}
+          </p>
+        )}
+        {customToolRows.length === 0 && folders.length === 0 ? (
+          <p className="mari-chrome-text-muted px-1 py-2 text-[0.625rem]">
+            {localizeUi("ui.panels.functionssection.noFunctionsYet")}
+          </p>
+        ) : searching && visibleTools.length === 0 ? (
+          <p className="mari-chrome-text-muted px-1 py-2 text-[0.625rem]">{localizeUi("search.panels.noMatches")}</p>
+        ) : (
+          <div data-preset-functions-root className="flex flex-col gap-0.5">
+            {flat ? (
+              <VirtualRows
+                listKey="presets:tools:flat"
+                items={visibleTools}
+                dragId={draggedFunctionId}
+                gap={2}
+                estimate={72}
+                render={renderTool}
+              />
+            ) : (
+              <>
+                {tree.roots.map((folder) => renderFolder(folder, false))}
+                <VirtualRows
+                  listKey="presets:tools:root"
+                  items={rowsByFolder.get(null) ?? []}
+                  dragId={draggedFunctionId}
+                  gap={2}
+                  estimate={72}
+                  render={renderTool}
+                />
+              </>
+            )}
+          </div>
+        )}
+        {selectionMode && (
+          <SelectionActionBar
+            placement="panel"
+            selectedCount={selectedTools.length}
+            allSelected={visibleTools.length > 0 && visibleTools.every((tool) => selectedIds.has(tool.id))}
+            onToggleSelectAll={() => {
+              if (visibleTools.length > 0 && visibleTools.every((tool) => selectedIds.has(tool.id))) {
+                setSelectedIds(new Set());
+              } else {
+                setSelectedIds(new Set(visibleTools.map((tool) => tool.id)));
+              }
+            }}
+            onExport={() => void handleExportFunctions(selectedTools)}
+            onDelete={() => void deleteSelected()}
+            onDone={() => {
+              setSelectedIds(new Set());
+              setSelectionMode(false);
+            }}
+            exportDisabled={busy}
+            deleteDisabled={busy}
+            busy={busy}
+            secondaryActions={
+              <>
+                {([true, false] as const).map((enabled) => {
+                  const fullLabel = localizeUi(
+                    enabled ? "regex.library.enableSelected" : "regex.library.disableSelected",
+                  );
+                  return (
+                    <Button
+                      key={String(enabled)}
+                      disabled={busy || selectedTools.length === 0}
+                      onClick={() =>
+                        setToolsEnabled.mutate(
+                          { toolIds: selectedTools.map((tool) => tool.id), enabled },
+                          { onError: reportError },
+                        )
+                      }
+                      className="min-w-0 flex-1 px-2 py-2 text-xs"
+                      title={fullLabel}
+                      aria-label={fullLabel}
+                    >
+                      {enabled ? (
+                        <Power size="0.75rem" className="shrink-0" />
+                      ) : (
+                        <PowerOff size="0.75rem" className="shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {localizeUi(enabled ? "ui.panels.lorebookspanel.enable" : "ui.panels.lorebookspanel.disable")}
+                      </span>
+                    </Button>
+                  );
+                })}
+                <Button
+                  disabled={busy || selectedTools.length === 0 || folders.length === 0}
+                  onClick={() => void handleMoveSelected()}
+                  className="min-w-0 flex-1 px-2 py-2 text-xs"
+                  title={localizeUi("lorebook.editor.batch.move")}
+                >
+                  <FolderInput size="0.75rem" className="shrink-0" />
+                  <span className="truncate">{localizeUi("lorebook.editor.batch.move")}</span>
+                </Button>
+              </>
+            }
+          />
+        )}
+        {moveMenu}
+        <ImportExportModal
+          open={functionsImportExportOpen}
+          onClose={() => setFunctionsImportExportOpen(false)}
+          title={localizeUi("ui.modals.importExport.toolsTitle")}
+          importDescription={localizeUi("ui.modals.importExport.toolsImportDescription")}
+          exportDescription={localizeUi("ui.modals.importExport.toolsExportDescription")}
+          items={customToolRows.map((tool) => ({ id: tool.id, name: tool.name }))}
+          folders={folders}
+          onImport={() => setFunctionsImportOpen(true)}
+          onExport={(ids) => {
+            const idSet = new Set(ids);
+            void handleExportFunctions(customToolRows.filter((tool) => idSet.has(tool.id)));
+          }}
+        />
+        <ImportFileModal
+          open={functionsImportOpen}
+          onClose={() => setFunctionsImportOpen(false)}
+          title={localizeUi("ui.panels.functionssection.importFunctionsFromZipOrJson")}
+          prompt={localizeUi("ui.modals.import.dropToolFiles")}
+          accept=".json,.zip,application/json,application/zip"
+          badges={[
+            { label: localizeUi("ui.modals.importcharactermodal.json") },
+            { label: localizeUi("ui.modals.import.zip") },
+          ]}
+          onImportFiles={handleImportFunctions}
+        />
+      </div>
+    </>
   );
 }
 
@@ -2300,40 +3123,4 @@ function getFunctionParameterCount(parametersSchema: string) {
   } catch {
     return 0;
   }
-}
-
-function PanelSection({
-  title,
-  icon,
-  action,
-  defaultOpen = true,
-  children,
-}: {
-  title: string;
-  icon: ReactNode;
-  action?: ReactNode;
-  defaultOpen?: boolean;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-
-  return (
-    <div className="mt-1">
-      <div className="flex items-center justify-between">
-        <button
-          onClick={() => setOpen((current) => !current)}
-          className="flex items-center gap-1.5 px-1 py-1 text-left text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]"
-        >
-          <ChevronDown
-            size="0.75rem"
-            className={cn("mari-chrome-accent-icon mari-accent-animated transition-transform", open && "rotate-180")}
-          />
-          <span className="text-[var(--marinara-chat-chrome-button-text)]">{icon}</span>
-          {title}
-        </button>
-        {action}
-      </div>
-      {open && <div className="mt-1 flex flex-col gap-1">{children}</div>}
-    </div>
-  );
 }

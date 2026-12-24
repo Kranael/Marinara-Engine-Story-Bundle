@@ -20,9 +20,9 @@ process.env.LOG_LEVEL = "silent";
 process.env.DISABLE_REQUEST_LOGGING = "true";
 process.env.AUTO_CREATE_DEFAULT_CONNECTION = "false";
 
-const signals = await import("../../packages/server/src/lib/shutdown-signals.js");
+const signals = await import("../../packages/server/src/platform/shutdown-signals.js");
 const steps = await import("../../packages/server/src/lib/shutdown-steps.js");
-const deadline = await import("../../packages/server/src/lib/shutdown-deadline.js");
+const deadline = await import("../../packages/server/src/platform/shutdown-deadline.js");
 
 for (const name of [
   "SHUTDOWN_WINDOWS_CONSOLE_SIGNALS",
@@ -102,7 +102,7 @@ assert.equal(signals.runtimeStopBudgetFor("SIGINT", "win32", 2_000), 2_000);
 // index.ts applies the per-signal budget before closing.
 assert.match(
   readFileSync(join(root, "packages/server/src/index.ts"), "utf8"),
-  /setRuntimeStopBudgetMs\(runtimeStopBudgetFor\(signal\)\);[^]*?await app\.close\(\);/u,
+  /setRuntimeStopBudgetMs\(runtimeStopBudgetFor\(stopSignal\)\);[^]*?await app\.close\(\);/u,
 );
 // The early flush is opt-in, and a failure is not logged a second time (the
 // store already logged it at error level and the store close retries it).
@@ -180,7 +180,7 @@ assert.match(
   // shutdown() itself refuses to run while any close is in progress ...
   assert.match(
     source,
-    /const shutdown = async \(signal: NodeJS\.Signals\) => \{(?:\s*\/\/[^\n]*\n)*\s*if \(isShuttingDown\) \{[^}]*return;\s*\}\s*isShuttingDown = true;/u,
+    /const shutdown = async \(signal: NodeJS\.Signals \| "restart", exitCode = 0\) => \{(?:\s*\/\/[^\n]*\n)*\s*if \(isShuttingDown\) \{[^}]*return;\s*\}\s*isShuttingDown = true;/u,
     "shutdown() must keep its isShuttingDown guard",
   );
   // ... so the controller needs no alreadyStopping hook in index.ts: only the
@@ -287,15 +287,11 @@ assert.match(
 // sidecar: the decision and utility sidecars are separate processes with their own stops.
 {
   const appSource = readFileSync(new URL("../../packages/server/src/app.ts", import.meta.url), "utf8");
-  for (const [name, stop] of [
-    ["sidecar", "sidecarProcessService.stop()"],
-    ["decisionSidecar", "decisionProcessService.stop()"],
-    ["utilitySidecar", "utilitySidecarService.stop()"],
-  ]) {
-    assert.ok(
-      appSource.includes(`{ name: "${name}", run: () => ${stop} }`),
-      `app.ts stops ${name} as a named shutdown step`,
-    );
+  assert.ok(appSource.includes("...localModels.shutdownSteps(),"), "app.ts runs the local models' shutdown steps");
+  const { localModels } = await import("../../packages/server/src/services/sidecar/local-models.js");
+  const names = localModels.shutdownSteps().map((step) => step.name);
+  for (const name of ["sidecar", "decisionSidecar", "utilitySidecar"]) {
+    assert.ok(names.includes(name), `the local models stop ${name} as a named shutdown step`);
   }
 }
 

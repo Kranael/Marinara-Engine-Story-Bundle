@@ -1,9 +1,8 @@
-// ──────────────────────────────────────────────
-// Lorebook Zod Schemas
-// ──────────────────────────────────────────────
 import { z } from "zod";
 import { partialInput } from "../utils/zod-input.js";
 import { LIMITS } from "../constants/defaults.js";
+import { avatarCropSchema } from "./avatar-crop.schema.js";
+import { MAX_DECISION_MEDIA_WITHIN, MAX_DECISION_PICTURES } from "../constants/agent-activation.js";
 
 export const LOREBOOK_CATEGORY_VALUES = ["world", "character", "npc", "spellbook", "uncategorized"] as const;
 export type LorebookCategoryValue = (typeof LOREBOOK_CATEGORY_VALUES)[number];
@@ -31,14 +30,35 @@ export const lorebookDecisionModeSchema = z.enum(["off", "require", "trigger"]);
  * An entry's decision activation (#6570) from any source: a stored row, an import or a
  * copy. An unknown mode is `off`, and the statement keeps the 500-character limit.
  */
-export function parseLorebookDecisionActivation(value: { decisionStatement?: unknown; decisionMode?: unknown }): {
+export function parseLorebookDecisionActivation(value: {
+  decisionStatement?: unknown;
+  decisionMode?: unknown;
+  decisionPictures?: unknown;
+  decisionMediaWithin?: unknown;
+}): {
   decisionStatement: string;
   decisionMode: z.infer<typeof lorebookDecisionModeSchema>;
+  decisionPictures: number;
+  decisionMediaWithin: number | null;
 } {
   const mode = lorebookDecisionModeSchema.safeParse(value.decisionMode);
+  const pictures = Number(value.decisionPictures);
+  const within = Number(value.decisionMediaWithin);
   return {
     decisionStatement: typeof value.decisionStatement === "string" ? value.decisionStatement.slice(0, 500) : "",
     decisionMode: mode.success ? mode.data : "off",
+    /** Newest chat pictures the statement is read with, for a decision model that reads pictures. */
+    decisionPictures: Number.isFinite(pictures)
+      ? Math.max(0, Math.min(MAX_DECISION_PICTURES, Math.round(pictures)))
+      : 0,
+    /** Ask only when a picture is in the newest N messages; null asks every time. */
+    decisionMediaWithin:
+      value.decisionMediaWithin !== null &&
+      value.decisionMediaWithin !== undefined &&
+      Number.isFinite(within) &&
+      within >= 1
+        ? Math.min(MAX_DECISION_MEDIA_WITHIN, Math.round(within))
+        : null,
   };
 }
 
@@ -73,6 +93,20 @@ export const LOREBOOK_ENTRY_IMAGE_PATH_PATTERN =
 export const lorebookEntryImageSchema = z.object({
   path: z.string().regex(LOREBOOK_ENTRY_IMAGE_PATH_PATTERN),
   caption: z.string().max(500).default(""),
+  /** Wardrobe Outfit pictures (#10229): the clothes are worn by someone else, so NovelAI V5 gets only the outfit. */
+  outfitOnly: z.literal(true).optional().catch(undefined),
+  /**
+   * Wardrobe pictures (#10274): stands in for the wearer's avatar in a chat that wears this item. One per item;
+   * `normalizeWardrobeItems` keeps the first.
+   */
+  asAvatar: z.literal(true).optional().catch(undefined),
+  /** The avatar crop of an `asAvatar` picture (#10274). Lenient: a bad crop shows the whole picture. */
+  avatarCrop: avatarCropSchema.optional().catch(undefined),
+  /**
+   * Wardrobe pictures (#10274): kept out of image generation's references, e.g. a picture that is only the avatar.
+   * Absent means a reference, so pictures stored before it keep sending.
+   */
+  notReference: z.literal(true).optional().catch(undefined),
 });
 
 const lorebookGeneratedBySchema = z
@@ -119,13 +153,11 @@ function addLorebookScopeConflictIssues(value: LorebookScopeConflictInput, ctx: 
   }
 }
 
-// ──────────────────────────────────────────────
 // Folders — collapsible containers for entries.
 // Folders may nest via `parentFolderId` (`null` = a root-level folder). The
 // POST route verifies the parent exists in the same lorebook; PATCH validates
 // the full move (no self-parent, same lorebook, no descendant cycle) via
 // `canReparentFolder` before persisting.
-// ──────────────────────────────────────────────
 export const createLorebookFolderSchema = z.object({
   name: z.string().min(1).max(200),
   enabled: z.boolean().default(true),
@@ -140,6 +172,7 @@ const lorebookBaseSchema = z.object({
   description: z.string().default(""),
   category: lorebookCategorySchema.default("uncategorized"),
   imagePath: z.string().nullable().default(null),
+  imageCrop: avatarCropSchema.nullable().default(null),
   scanDepth: z.number().int().min(0).default(2),
   tokenBudget: z.number().int().min(0).default(2048),
   entryLimit: z
@@ -150,7 +183,8 @@ const lorebookBaseSchema = z.object({
     .default(LIMITS.LOREBOOK_ENTRY_LIMIT_DEFAULT),
   recursiveScanning: z.boolean().default(false),
   maxRecursionDepth: z.number().int().min(1).max(10).default(3),
-  excludeFromVectorization: z.boolean().default(true),
+  // Left unset, a new lorebook follows Settings > Advanced > Features > "Vectors on for new lorebooks" (off: excluded).
+  excludeFromVectorization: z.boolean().optional(),
   vectorIncludeAssistant: z.boolean().default(false),
   vectorQueryDepth: z
     .number()
@@ -240,6 +274,8 @@ export const createLorebookEntrySchema = z.object({
   /** Decision activation (#6570): the statement, as long as an agent activation question. */
   decisionStatement: z.string().max(500).default(""),
   decisionMode: lorebookDecisionModeSchema.default("off"),
+  decisionPictures: z.number().int().min(0).max(MAX_DECISION_PICTURES).default(0),
+  decisionMediaWithin: z.number().int().min(1).max(MAX_DECISION_MEDIA_WITHIN).nullable().default(null),
 });
 
 export const updateLorebookEntrySchema = partialInput(createLorebookEntrySchema.omit({ lorebookId: true }));

@@ -5,7 +5,6 @@
 // Nothing here is shaped to one system: every label comes from the ruleset (its item categories,
 // rarities, tags, stats and currencies), from the catalog's own filters, or from a localization key.
 import { useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
@@ -27,9 +26,13 @@ import {
   CATALOG_VISIBLE_LIMIT,
   catalogFilterViews,
   filterCatalogEntries,
+  rulesetPutsText,
 } from "../../lib/ruleset-catalog";
 import { Modal } from "../ui/Modal";
 import { GAME_DIALOG_CLASS } from "../../lib/chat-widget-colors";
+import { Spinner } from "../ui/Spinner";
+import { Checkbox } from "../ui/Checkbox";
+import { Select } from "../ui/Select";
 
 const inputClass =
   "w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--input)] px-2 py-1 text-xs text-[var(--foreground)]";
@@ -152,7 +155,9 @@ function rulesetItemAttackLines(facts: RulesetItemFacts, t: TFunction, rt: Rules
           ? t(
               clause.save.onSuccess === "half"
                 ? "ui.game.gameinventory.attackPlusSaveHalf"
-                : "ui.game.gameinventory.attackPlusSaveNone",
+                : clause.save.onSuccess === "basic"
+                  ? "ui.game.gameinventory.attackPlusSaveBasic"
+                  : "ui.game.gameinventory.attackPlusSaveNone",
               { save: clause.save.save, difficulty: clause.save.difficulty },
             )
           : "",
@@ -197,19 +202,31 @@ function rulesetItemAttackLines(facts: RulesetItemFacts, t: TFunction, rt: Rules
 }
 
 /** A use's save: "Steel save of 7 for half", or without its number where the item does not give it. */
-function rulesetItemUseSaveText(save: NonNullable<NonNullable<RulesetItemFacts["use"]>["save"]>, t: TFunction): string {
+function rulesetItemUseSaveText(
+  save: NonNullable<NonNullable<RulesetItemFacts["use"]>["save"]>,
+  damage: boolean,
+  t: TFunction,
+): string {
   const saved =
     save.difficulty !== undefined
       ? t("ui.game.gameinventory.useSaveOf", { save: save.save, difficulty: save.difficulty })
       : t("ui.game.gameinventory.useSave", { save: save.save });
   if (save.onSuccess === "half") return t("ui.game.gameinventory.useSaveHalf", { save: saved });
+  // One that still puts something on (1.860) keeps off the damage alone.
+  if (save.onSuccess === "negates" && save.puts)
+    return damage ? t("ui.game.gameinventory.useSaveAvoids", { save: saved }) : saved;
   if (save.onSuccess === "negates") return t("ui.game.gameinventory.useSaveNegates", { save: saved });
+  if (save.onSuccess === "basic") return t("ui.game.gameinventory.useSaveBasic", { save: saved });
   return saved;
 }
 
 /** What using an item does, in one line: "Use (Action): heals 1d4+1, used up". Empty for an item
- *  nobody uses. */
-function rulesetItemUseLine(facts: RulesetItemFacts, t: TFunction): string {
+ *  nobody uses. `rt` puts the names of what it puts on in the ruleset's own translation. */
+export function rulesetItemUseLine(
+  facts: RulesetItemFacts,
+  t: TFunction,
+  rt: RulesetText = RULESET_TEXT_AS_IS,
+): string {
   const use = facts.use;
   if (!use) return "";
   const distance = (value: number) =>
@@ -226,8 +243,14 @@ function rulesetItemUseLine(facts: RulesetItemFacts, t: TFunction): string {
         ? t("ui.game.gameinventory.useToHitAt", { toHit: use.toHit, target: use.target })
         : t("ui.game.gameinventory.useToHit", { toHit: use.toHit })
       : "",
-    use.save ? rulesetItemUseSaveText(use.save, t) : "",
-    use.applies?.length ? t("ui.game.gameinventory.useApplies", { conditions: use.applies.join(", ") }) : "",
+    use.save ? rulesetItemUseSaveText(use.save, !!use.amount, t) : "",
+    use.applies?.length
+      ? t("ui.game.gameinventory.useApplies", {
+          conditions: use.puts
+            ? rulesetPutsText(use.puts, t, (english) => rulesetWords(english, rt))
+            : use.applies.join(", "),
+        })
+      : "",
     use.temporary ? t("ui.game.gameinventory.useTemporary", { amount: use.temporary }) : "",
     use.restore ? t("ui.game.gameinventory.useRestore", { amount: use.restore.amount, pool: use.restore.pool }) : "",
     use.range !== undefined ? t("game.ruleset.catalog.mechanics.range", { distance: distance(use.range) }) : "",
@@ -249,6 +272,7 @@ function rulesetItemUseLine(facts: RulesetItemFacts, t: TFunction): string {
         : t("game.ruleset.catalog.mechanics.ends", { conditions: use.ends.conditions.join(", ") })
       : "",
     use.stabilizes ? t("game.ruleset.catalog.mechanics.stabilizes") : "",
+    use.sparesWounded ? t("game.ruleset.catalog.mechanics.sparesWounded", { wounded: use.sparesWounded }) : "",
     use.revives
       ? t("game.ruleset.catalog.mechanics.revives", {
           count: use.revives.withinRounds,
@@ -289,9 +313,11 @@ function rulesetItemUseLine(facts: RulesetItemFacts, t: TFunction): string {
         : t("ui.game.gameinventory.useGate", { check: use.gate.check, difficulty: use.gate.difficulty ?? "?" })
       : "",
   ].filter(Boolean);
-  return use.budget
-    ? t("ui.game.gameinventory.use", { budget: use.budget, does: parts.join(", ") })
-    : t("ui.game.gameinventory.useFree", { does: parts.join(", ") });
+  return use.budget && use.actions
+    ? t("ui.game.gameinventory.usePriced", { count: use.actions, budget: use.budget, does: parts.join(", ") })
+    : use.budget
+      ? t("ui.game.gameinventory.use", { budget: use.budget, does: parts.join(", ") })
+      : t("ui.game.gameinventory.useFree", { does: parts.join(", ") });
 }
 
 /** A value off the sheet an item reads, in words: "Wits modifier", "Charm items", or its label. */
@@ -418,7 +444,7 @@ export function rulesetItemEffectLines(
 ): string[] {
   const t = withRulesetWords(localize, rt);
   const phrase = (fact: RulesetItemEffectFact) => rulesetEffectPhrase(fact, t);
-  const useLine = rulesetItemUseLine(facts, t);
+  const useLine = rulesetItemUseLine(facts, t, rt);
   return [
     ...rulesetItemAttackLines(facts, t, rt),
     ...(useLine ? [useLine] : []),
@@ -541,46 +567,40 @@ export function RulesetItemPicker({
             />
           </label>
           {lists.length > 1 && (
-            <label className="flex min-w-0 basis-36 flex-col gap-1">
+            <div className="flex min-w-0 basis-36 flex-col gap-1">
               <span className={labelClass}>{t("game.ruleset.items.catalog")}</span>
-              <select
+              <Select
+                label={t("game.ruleset.items.catalog")}
                 value={coinsChosen ? COINS_LIST : (catalog?.id ?? "")}
-                onChange={(event) => {
-                  setCatalogId(event.target.value);
+                onChange={(next) => {
+                  setCatalogId(next);
                   setChosen(null);
                 }}
                 className={inputClass}
-              >
-                {lists.map((each) => (
-                  <option key={each.id} value={each.id}>
-                    {each.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={lists.map((each) => ({ value: each.id, label: each.label }))}
+              />
+            </div>
           )}
           {views.map((view) => (
-            <label key={view.filter.id} className="flex min-w-0 basis-36 flex-col gap-1">
+            <div key={view.filter.id} className="flex min-w-0 basis-36 flex-col gap-1">
               <span className={labelClass}>{rt(view.filter.label)}</span>
-              <select
+              <Select
+                label={rt(view.filter.label)}
                 value={active[view.filter.id] ?? CATALOG_FILTER_ANY}
-                onChange={(event) => setChosen({ ...active, [view.filter.id]: event.target.value })}
+                onChange={(next) => setChosen({ ...active, [view.filter.id]: next })}
                 className={inputClass}
-              >
-                <option value={CATALOG_FILTER_ANY}>{t("game.ruleset.catalog.filterAny")}</option>
-                {view.options.map((option) => (
-                  <option key={option} value={option}>
-                    {rt(option)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={[
+                  { value: CATALOG_FILTER_ANY, label: t("game.ruleset.catalog.filterAny") },
+                  ...view.options.map((option) => ({ value: option, label: rt(option) })),
+                ]}
+              />
+            </div>
           ))}
         </div>
 
         {query.isPending && items.length === 0 ? (
           <p className="flex items-center gap-2 py-6 text-xs text-[var(--muted-foreground)]">
-            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+            <Spinner size="sm" aria-hidden="true" />
             {t("game.ruleset.catalog.loading")}
           </p>
         ) : query.isError && items.length === 0 ? (
@@ -608,8 +628,7 @@ export function RulesetItemPicker({
                   key={each.item}
                   className="flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] p-2"
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={selected.has(each.item)}
                     onChange={() => toggle(each.item)}
                     aria-label={rt(each.name)}

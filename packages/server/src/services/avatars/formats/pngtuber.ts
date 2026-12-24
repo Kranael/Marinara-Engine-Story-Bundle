@@ -10,7 +10,7 @@
 // signature and header before sharp decodes them, and the flattened canvas is scaled to fit a fixed side.
 // Each distinct costume becomes one layer set (`costume_<n>`) flattened at rest (no wobble, drag or
 // stretch) into a base picture plus mouth-open, eyes-closed and both variants when the save has them.
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../../../utils/sha256.js";
 import {
   AVATAR_EMOTIONS,
   AVATAR_IMPORT_EXTENSIONS,
@@ -29,6 +29,7 @@ import {
 } from "@marinara-engine/shared";
 import { readImageDimensionsFromBuffer } from "../../../utils/image-metadata.js";
 import { getSharp } from "../../../utils/sharp.js";
+import { isRecord } from "../../../utils/large-json.js";
 
 /** PNGTuber Plus avatars have tens of sprites; this only stops a hostile file from asking for thousands. */
 const MAX_SPRITES = 512;
@@ -84,10 +85,6 @@ const DAMAGED = "This PNGTuber Plus save is damaged, so it can't be imported.";
 
 function refuse(message: string): never {
   throw new AvatarImportError("invalid-file", message);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function own(record: Record<string, unknown>, key: string): unknown {
@@ -234,10 +231,10 @@ export function parsePngtuberPlusSave(bytes: Uint8Array): ValidatedPngtuberSave 
         : NOT_A_SAVE,
     );
   }
-  return { sprites, skippedWithoutImage, hash: createHash("sha256").update(bytes).digest("hex").slice(0, 10) };
+  return { sprites, skippedWithoutImage, hash: sha256Hex(bytes).slice(0, 10) };
 }
 
-// ── Flattening ──
+// Flattening
 
 interface PlacedSprite {
   sprite: PlusSprite;

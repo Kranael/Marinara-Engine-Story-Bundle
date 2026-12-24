@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Avatar import: VRM 0.x / 1.0 models and `.vrma` animations (lane: 3D)
-// ──────────────────────────────────────────────
 // A `.vrm` is a binary glTF (GLB). Validate the GLB header and chunk lengths against the real byte
 // length, parse only the JSON chunk, read the VRM or VRMC_vrm extension for the spec version and the
 // expression names, and bind them to the AVATAR_EXPRESSION_SLOTS. A `.vrma` attaches to an imported VRM.
@@ -23,6 +21,7 @@ import {
   type VrmModelMeta,
 } from "@marinara-engine/shared";
 import { readAvatarConfig } from "../storage.js";
+import { isRecord } from "../../../utils/large-json.js";
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_HEADER_BYTES = 12;
@@ -176,10 +175,6 @@ export type ValidatedVrmFile =
   | { type: "animation" };
 
 type JsonRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];

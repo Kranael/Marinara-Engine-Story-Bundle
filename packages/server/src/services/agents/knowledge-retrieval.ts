@@ -1,11 +1,8 @@
-// ──────────────────────────────────────────────
 // Knowledge Retrieval Agent — Chunked RAG Pipeline
-// ──────────────────────────────────────────────
 // Scans lorebook entries (or other reference material) for information
 // relevant to the current conversation. If the material doesn't fit in
 // a single LLM context window, it splits it into chunks and runs
 // multiple extraction passes, then consolidates the results.
-// ──────────────────────────────────────────────
 import {
   estimateTextTokens,
   sliceTextToTokenBudget,
@@ -14,14 +11,6 @@ import {
 } from "@marinara-engine/shared";
 import type { BaseLLMProvider } from "../llm/base-provider.js";
 import { executeAgent, type AgentExecConfig } from "./agent-executor.js";
-
-/**
- * Rough token estimate: ~4 characters per token for English text.
- * We leave headroom for the system prompt + context block.
- */
-function estimateTokens(text: string): number {
-  return estimateTextTokens(text);
-}
 
 function normalizeSourceContextBudget(value: unknown, fallback = 6000): number {
   const parsed = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
@@ -58,7 +47,7 @@ function chunkText(text: string, maxTokens: number): string[] {
   let current = "";
 
   for (const entry of entries) {
-    if (estimateTokens(entry) > maxTokens) {
+    if (estimateTextTokens(entry) > maxTokens) {
       if (current.trim()) {
         chunks.push(current.trim());
         current = "";
@@ -68,7 +57,7 @@ function chunkText(text: string, maxTokens: number): string[] {
     }
 
     const combined = current ? current + "\n\n" + entry : entry;
-    if (estimateTokens(combined) > maxTokens && current) {
+    if (estimateTextTokens(combined) > maxTokens && current) {
       chunks.push(current.trim());
       current = entry;
     } else {
@@ -106,9 +95,9 @@ export async function executeKnowledgeRetrieval(
     : requestedContextBudget;
   const contextBudget = Math.min(requestedContextBudget, providerContextBudget);
 
-  const materialTokens = estimateTokens(sourceMaterial);
+  const materialTokens = estimateTextTokens(sourceMaterial);
 
-  // ── Single-pass: material fits in one call ──
+  // Single-pass: material fits in one call
   if (materialTokens <= contextBudget) {
     const context: AgentContext = {
       ...baseContext,
@@ -120,7 +109,7 @@ export async function executeKnowledgeRetrieval(
     return executeAgent(config, context, provider, model);
   }
 
-  // ── Multi-pass: split into chunks ──
+  // Multi-pass: split into chunks
   const chunks = chunkText(sourceMaterial, contextBudget);
   const extractions: string[] = [];
   let consolidatedText: string | null = null;

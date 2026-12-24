@@ -1,24 +1,12 @@
 import { clickTopbarPanel } from "./topbar-navigation.js";
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
-import { seedUIState } from "./ui-state-fixture.js";
+import { chooseOption } from "./select-field.js";
+import { ONE_THEME, prepareApp, type UIStateSeed } from "./ui-state-fixture.js";
 
-const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
-async function prepare(page: Page, state = {}) {
-  await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
-  await seedUIState(page, {
-    hasCompletedOnboarding: true,
-    sidebarOpen: false,
-    rightPanelOpen: false,
-    chatHelpSeenModes: ["conversation", "roleplay", "game"],
-    appAccentPulseMode: false,
-    ...state,
-  });
-  await page.addInitScript((v) => localStorage.setItem("marinara:whats-new:seen-version", v), version);
-}
+const prepare = (page: Page, ui: UIStateSeed = {}) => prepareApp(page, { ui: { appAccentPulseMode: false, ...ui } });
 
 for (const kind of ["character", "persona", "lorebook"] as const) {
-  test(`${kind} folder follows the sidebar sort and search`, async ({ page, request }, testInfo) => {
+  test(`${kind} folder follows the sidebar sort and search @desktop-only`, async ({ page, request }, testInfo) => {
     const resource = kind === "persona" ? "characters/personas" : `${kind}s`;
     const folders =
       kind === "character"
@@ -57,20 +45,20 @@ for (const kind of ["character", "persona", "lorebook"] as const) {
       const header = folder.locator(':scope > [role="button"]');
       if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
       const rows = folder.locator(`[data-touch-drag-card="${kind}"]`);
-      const sort = page.locator('select.mari-chrome-sort-field[title="Sort order"]:visible');
-      await sort.selectOption("name-asc");
+      const sort = page.locator('[title="Sort order"] > [role="combobox"]:visible');
+      await chooseOption(page, sort, "A-Z");
       await expect(rows).toHaveCount(2);
       await expect(rows.nth(0)).toContainText(`${prefix} Alpha`);
       await expect(rows.nth(1)).toContainText(`${prefix} Zebra`);
       await page.screenshot({ path: testInfo.outputPath(`${kind}-folder-sort.png`) });
-      await sort.selectOption("name-desc");
+      await chooseOption(page, sort, "Z-A");
       await expect(rows.nth(0)).toContainText(`${prefix} Zebra`);
-      await sort.selectOption("newest");
+      await chooseOption(page, sort, "Newest");
       await expect(rows.nth(0)).toContainText(`${prefix} Alpha`);
-      await sort.selectOption("oldest");
+      await chooseOption(page, sort, "Oldest");
       await expect(rows.nth(0)).toContainText(`${prefix} Zebra`);
       // Character and persona search also match tags (#8427).
-      const search = page.getByRole("textbox", {
+      const search = page.getByRole("searchbox", {
         name: kind === "lorebook" ? "Search lorebooks" : `Search ${kind}s/tags`,
         exact: true,
       });
@@ -93,7 +81,7 @@ for (const kind of ["character", "persona", "lorebook"] as const) {
   });
 }
 
-for (const theme of ["light", "dark"] as const) {
+for (const theme of ONE_THEME) {
   for (const kind of ["character", "persona", "lorebook", "preset", "agent", "connection", "chat"] as const) {
     test(`${kind} folder rows follow sidebar sorting (${theme})`, async ({ page, request }, testInfo) => {
       const folderPath = {
@@ -165,6 +153,13 @@ for (const theme of ["light", "dark"] as const) {
           });
           expect(response.ok()).toBeTruthy();
           itemId = (await response.json()).id;
+          if (kind === "lorebook") {
+            // A book with no entries has no tokens, so the folder size sort would tie on name.
+            const entry = await request.post(`/api/lorebooks/${itemId}/entries`, {
+              data: { name: "Sized entry", content: "A long entry. ".repeat(80), enabled: true },
+            });
+            expect(entry.ok(), await entry.text()).toBeTruthy();
+          }
           const move =
             kind === "character" || kind === "persona"
               ? await request.patch(`/api/${folderPath}/${ids[2]}`, {
@@ -201,32 +196,22 @@ for (const theme of ["light", "dark"] as const) {
             `data-${kind}-folder-id`,
           );
         const sortSelect = page.locator(
-          `select.mari-chrome-sort-field[title="${kind === "chat" ? "Sort chats" : "Sort order"}"]:visible`,
+          `[title="${kind === "chat" ? "Sort chats" : "Sort order"}"] > [role="combobox"]:visible`,
         );
-        // The Connections panel sorts from its More actions menu unless it is two columns wide (#8456).
-        const connectionSortLabels: Record<string, RegExp> = {
-          "name-asc": /^A.Z$/u,
-          "name-desc": /^Z.A$/u,
-          newest: /^Newest$/u,
-          oldest: /^Oldest$/u,
-          custom: /^Custom$/u,
+        // The sort field shows labels, the test names the value each one saves.
+        const sortLabels: Record<string, string> = {
+          "name-asc": "A-Z",
+          "name-desc": "Z-A",
+          newest: "Newest",
+          oldest: "Oldest",
+          favorites: "Favorites",
+          tokens: "Most tokens",
+          recent: "Recent",
+          custom: kind === "chat" ? "Custom" : "Manual order",
         };
-        const connectionSortItem = (value: string) =>
-          page.getByRole("menuitemradio", { name: connectionSortLabels[value] });
-        const sort = {
-          selectOption: async (value: string) => {
-            if (kind !== "connection") return sortSelect.selectOption(value);
-            await page.getByRole("button", { name: "More actions", exact: true }).click();
-            await connectionSortItem(value).click();
-            return [value];
-          },
-        };
-        const expectSort = async (value: string) => {
-          if (kind !== "connection") return expect(sortSelect).toHaveValue(value);
-          await page.getByRole("button", { name: "More actions", exact: true }).click();
-          await expect(connectionSortItem(value)).toHaveAttribute("aria-checked", "true");
-          await page.keyboard.press("Escape");
-        };
+        // The Connections panel sorts from the same toolbar Sort field as the other panels (#10353).
+        const sort = { selectOption: (value: string) => chooseOption(page, sortSelect, sortLabels[value]!) };
+        const expectSort = (value: string) => expect(sortSelect).toHaveAttribute("data-value", value);
         await expect(rows).toHaveCount(3);
         await sort.selectOption("name-asc");
         await expect.poll(order).toEqual([ids[1], ids[2], ids[0]]);
@@ -297,7 +282,7 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 for (const style of ["classic", "bubble"] as const) {
-  test(`scene invitations wait for a click and survive cancellation and reload (${style})`, async ({
+  test(`scene invitations wait for a click and survive cancellation and reload (${style}) @desktop-only`, async ({
     page,
     request,
   }, testInfo) => {
@@ -331,7 +316,7 @@ for (const style of ["classic", "bubble"] as const) {
         return route.fulfill({ status: 500, json: { error: "Fixture planning failure" } });
       });
       await page.goto("/");
-      const setup = page.getByRole("dialog", { name: "Scene Prompt Setup", exact: true });
+      const setup = page.getByRole("dialog", { name: "Scene prompt setup", exact: true });
       const invitation = page.getByRole("button", { name: "Set up scene", exact: true });
       await expect(invitation).toBeVisible();
       await expect(setup).toBeHidden();
@@ -349,7 +334,7 @@ for (const style of ["classic", "bubble"] as const) {
       await expect(invitation).toBeVisible();
       await expect(setup).toBeHidden();
       await invitation.click();
-      await setup.getByRole("button", { name: "Plan Scene", exact: true }).click();
+      await setup.getByRole("button", { name: "Plan scene", exact: true }).click();
       await expect.poll(() => planningCalls).toBe(1);
       await expect(invitation).toBeEnabled();
     } finally {

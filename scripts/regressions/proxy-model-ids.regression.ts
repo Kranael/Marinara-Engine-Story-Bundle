@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { test } from "node:test";
 import {
   capabilityModelId,
   findKnownModel,
   impliesProxyThinking,
   isClaudeOpus55Model,
-  isGeminiArgonModel,
+  isGeminiArgonOrCarbonModel,
   isXaiConfigurableReasoningModel,
   isZaiMaxReasoningEffortModel,
   resolveProviderReasoningEffort,
@@ -19,16 +18,15 @@ import {
   supportsAnthropicThinkingDisable,
 } from "../../packages/server/src/services/llm/providers/anthropic.provider.js";
 import type { APIProvider } from "../../packages/shared/src/types/connection.js";
+import { startFakeProvider } from "./fixtures/fake-provider.js";
 
 // Proxy and gateway ids on their native provider must get the catalog model's capabilities, while the request keeps
 // the configured id. Ids come from the proxies' public model lists and docs (October 2026): LinkAPI and new-api,
 // AiHubMix, Chutes, Poe, CLIProxyAPI, OpenRouter/NanoGPT, Bifrost/LiteLLM and Bedrock/Vertex naming.
 // Wire-level fixture; no provider calls or credentials.
 const requests: Array<Record<string, any>> = [];
-const server = createServer(async (request, response) => {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.from(chunk));
-  requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+const server = await startFakeProvider((_request, response, raw) => {
+  requests.push(JSON.parse(raw));
   response.writeHead(200, { "content-type": "application/json" });
   response.end(
     JSON.stringify({
@@ -38,10 +36,7 @@ const server = createServer(async (request, response) => {
     }),
   );
 });
-await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-const address = server.address();
-assert.ok(address && typeof address === "object");
-const anthropic = new AnthropicProvider(`http://127.0.0.1:${address.port}`, "fixture");
+const anthropic = new AnthropicProvider(server.origin, "fixture");
 
 try {
   await test("proxy ids resolve to the catalog model they serve", () => {
@@ -176,7 +171,9 @@ try {
     assert.equal(isClaudeOpus55Model("[SP]claude-opus-5-5-r"), true);
     assert.equal(isClaudeOpus55Model("claude-opus-5-5[1m]"), true);
     assert.equal(isClaudeOpus55Model("claude-opus-5-5@thinking:on"), true);
-    assert.equal(isGeminiArgonModel("[次]gemini-4-argon"), true);
+    assert.equal(isGeminiArgonOrCarbonModel("[次]gemini-4-argon"), true);
+    assert.equal(isGeminiArgonOrCarbonModel("[次]gemini-4-carbon"), true);
+    assert.equal(isGeminiArgonOrCarbonModel("gemini-4-carbonate"), false);
     assert.equal(isXaiConfigurableReasoningModel("[次]grok-4.7"), true);
     assert.equal(isZaiMaxReasoningEffortModel("[次]glm-5.3"), true);
     assert.equal(
@@ -230,7 +227,9 @@ try {
     assert.equal(body.model, model);
     assert.deepEqual(body.thinking, { type: "adaptive", display: "summarized" });
     assert.equal(body.output_config.effort, "high");
-    assert.equal(body.max_tokens, 32_000, "Opus 4.6 output limit applies");
+    // Opus 4.6 writes up to 128K tokens, so the 100K reply plus thinking headroom fits under its limit.
+    // https://platform.claude.com/docs/en/about-claude/models/overview
+    assert.ok(body.max_tokens > 100_000 && body.max_tokens <= 128_000, "Opus 4.6 output limit applies");
     for (const sampler of ["temperature", "top_k", "top_p"]) assert.equal(sampler in body, false, sampler);
 
     // Effort off: the proxy still thinks, so sampling and forced tool choice stay out.
@@ -262,6 +261,5 @@ try {
     assert.equal(body.temperature, 0.7);
   });
 } finally {
-  server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  await server.close();
 }

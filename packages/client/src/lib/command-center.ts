@@ -7,6 +7,7 @@ import {
 } from "@marinara-engine/shared";
 import type { ProfessorMariNavigationTarget } from "./professor-mari-navigation";
 import { isQuestionShaped } from "./omnibar-scope";
+import { getBrowserStorage } from "./omnibar-frecency";
 
 export type CommandKind = "navigation" | "chat" | "resource" | "settings" | "action";
 
@@ -93,7 +94,7 @@ export interface CommandCenterPresentableResult {
   metadata?: readonly CommandCenterResultMetadata[];
   media?: CommandCenterResultMedia;
   group?: CommandCenterResultGroupId;
-  /** Set on the empty list's one "Now" row (slice 78), which leads every other group. */
+  /** Set on the empty list's one "Now" row, which leads every other group. */
   now?: string;
   /** Match strength; a Top hit needs a prefix match or better (see TOP_HIT_MIN_SCORE). */
   score?: number;
@@ -104,6 +105,8 @@ export interface CommandCenterPresentableResult {
 export interface CommandCenterResultGroup<T extends CommandCenterPresentableResult> {
   id: CommandCenterResultGroupId;
   results: T[];
+  /** Rows in the whole group when `results` is capped behind a "Show more" row. */
+  total?: number;
 }
 
 export interface CommandCenterPresentation<T extends CommandCenterPresentableResult> {
@@ -119,7 +122,7 @@ export interface CommandDefinition {
   kind: CommandKind;
   icon: CommandIcon;
   aliases?: readonly string[];
-  /** Looser synonyms (O3): matched, but scored below a label/alias match. */
+  /** Looser synonyms: matched, but scored below a label/alias match. */
   keywords?: readonly string[];
   target?: ProfessorMariNavigationTarget;
   description?: string;
@@ -158,6 +161,20 @@ interface CommandStorage {
 export const COMMAND_RANKING_STORAGE_KEY = "marinara:command-center:ranking:v1";
 export const COMMAND_CENTER_SESSION_STORAGE_KEY = "marinara:command-center:session:v1";
 export const COMMAND_CENTER_MAX_RESULTS = 75;
+/** Rows a search group shows before its "Show more" row. */
+export const COMMAND_CENTER_GROUP_LIMIT = 8;
+/** Groups whose length is set by code, not by the query. */
+const UNCAPPED_GROUPS: ReadonlySet<string> = new Set(["top-hit", "professor-suggested", "current-work"]);
+/** Id prefix of a group's "Show more" row; the rest is the group id. */
+export const SHOW_MORE_ID_PREFIX = "show-more::";
+/** The id also names the first hidden row, which takes the highlight once the group opens. */
+export const showMoreId = (groupId: string, firstHiddenId: string) =>
+  `${SHOW_MORE_ID_PREFIX}${groupId}::${firstHiddenId}`;
+export function readShowMoreId(id: string): { groupId: string; firstHiddenId: string } {
+  const rest = id.slice(SHOW_MORE_ID_PREFIX.length);
+  const at = rest.indexOf("::");
+  return { groupId: rest.slice(0, at), firstHiddenId: rest.slice(at + 2) };
+}
 export const COMMAND_CENTER_CATEGORY_FILTERS: readonly CommandCenterCategoryFilter[] = [
   "all",
   "chats",
@@ -194,23 +211,23 @@ export const COMMAND_CENTER_SEARCH_GROUP_ORDER: readonly CommandCenterResultGrou
   "docs",
   "professor-fallback",
 ];
-// UX-07: for a question, Ask Mari comes before the message and docs groups, which a question matches loosely.
+// For a question, Ask Mari comes before the message and docs groups, which a question matches loosely.
 const COMMAND_CENTER_QUESTION_GROUP_ORDER = COMMAND_CENTER_SEARCH_GROUP_ORDER.flatMap((id) =>
   id === "messages" ? ["professor-fallback", id] : id === "professor-fallback" ? [] : [id],
 ) as readonly CommandCenterResultGroupId[];
-// Slice 78: what needs you, then the first-use examples, then where you left off, then this screen.
+// What needs you, then the first-use examples, then where you left off, then this screen.
 const COMMAND_CENTER_EMPTY_GROUP_ORDER = [
   "now",
   "try",
   "continue",
   "current-work",
-  // O2: the surface's most frecent rows lead the fallback, above plain "last used anywhere" recents.
+  // The surface's most frecent rows lead the fallback, above plain "last used anywhere" recents.
   "frecent",
   "recent",
   "quick-controls",
   "create-navigation",
 ] as const satisfies readonly CommandCenterResultGroupId[];
-// UX-14: a returning user (with a Continue row) resumes first; Try examples sit below the work. A row
+// A returning user (with a Continue row) resumes first; Try examples sit below the work. A row
 // that needs you (`now`) still leads.
 const COMMAND_CENTER_RETURNING_GROUP_ORDER = [
   "now",
@@ -469,18 +486,9 @@ function normalizeTimestamp(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
 }
 
-function getBrowserStorage(): CommandStorage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
 export function normalizeCommandRankingState(value: unknown): CommandRankingState {
   const source = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  // R9: a stale `pinnedIds` field from a state saved before pinning was removed is simply
+  // A stale `pinnedIds` field from a state saved before pinning was removed is simply
   // dropped here, never read — so a "Pinned" group cannot silently reappear from old data.
   const recentById = new Map<string, CommandRecentEntry>();
   for (const value of Array.isArray(source.recent) ? source.recent : []) {
@@ -648,6 +656,10 @@ export function presentCommandCenterResults<T extends CommandCenterPresentableRe
     query: string;
     filter?: CommandCenterCategoryFilter;
     rankingState?: CommandRankingState;
+    /** Groups the user opened with "Show more"; they list every row. */
+    expandedGroups?: ReadonlySet<string>;
+    /** Builds a group's "Show more" row from its hidden rows. Without it, groups are not capped. */
+    makeShowMoreRow?: (groupId: CommandCenterResultGroupId, hidden: T[]) => T;
   },
 ): CommandCenterPresentation<T> {
   const filter = options.filter ?? "all";
@@ -692,7 +704,8 @@ export function presentCommandCenterResults<T extends CommandCenterPresentableRe
     const groupOrder = groups.has("continue") ? COMMAND_CENTER_RETURNING_GROUP_ORDER : COMMAND_CENTER_EMPTY_GROUP_ORDER;
     const presentedGroups = groupOrder.flatMap((id) => {
       const groupResults = groups.get(id);
-      return groupResults ? [{ id, results: groupResults }] : [];
+      if (!groupResults) return [];
+      return [{ id, results: groupResults }];
     });
     return {
       filter,
@@ -719,7 +732,24 @@ export function presentCommandCenterResults<T extends CommandCenterPresentableRe
     : COMMAND_CENTER_SEARCH_GROUP_ORDER;
   const presentedGroups = groupOrder.flatMap((id) => {
     const groupResults = groups.get(id);
-    return groupResults ? [{ id, results: groupResults }] : [];
+    if (!groupResults) return [];
+    const { makeShowMoreRow } = options;
+    if (
+      !makeShowMoreRow ||
+      groupResults.length <= COMMAND_CENTER_GROUP_LIMIT ||
+      UNCAPPED_GROUPS.has(id) ||
+      options.expandedGroups?.has(id)
+    ) {
+      return [{ id, results: groupResults }];
+    }
+    const shown = groupResults.slice(0, COMMAND_CENTER_GROUP_LIMIT);
+    return [
+      {
+        id,
+        results: [...shown, makeShowMoreRow(id, groupResults.slice(COMMAND_CENTER_GROUP_LIMIT))],
+        total: groupResults.length,
+      },
+    ];
   });
   return {
     filter,
@@ -756,7 +786,7 @@ export function isOmnibarShortcut(event: OmnibarShortcutEvent, apple = isApplePl
   return isModLetterShortcut(event, "k", apple);
 }
 
-/** M18: Cmd+J / Ctrl+J, "Ask Prof. Mari about this". Same rules as {@link isOmnibarShortcut}. */
+/** Cmd+J / Ctrl+J, "Ask Prof. Mari about this". Same rules as {@link isOmnibarShortcut}. */
 export function isAskMariShortcut(event: OmnibarShortcutEvent, apple = isApplePlatform()): boolean {
   return isModLetterShortcut(event, "j", apple);
 }

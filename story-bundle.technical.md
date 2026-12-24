@@ -81,7 +81,7 @@ Derived types: `CreateStoryBundleInput`, `UpdateStoryBundleInput`.
 |---|---|
 | `src/db/schema/story-bundles.ts` | `fileTable("story_bundles", …)` — table definition |
 | `src/db/schema/index.ts` | Barrel export added |
-| `src/db/file-backed-store.ts` | `"story_bundles"` registered in `FILE_BACKED_TABLES` |
+| `src/db/file-table-rows.ts` | `"story_bundles"` registered in `FILE_BACKED_TABLES` |
 | `src/db/story-bundle-scenario-migration.ts` | `migrateLegacyStoryBundleScenariosRow()` — converts legacy `intros` rows to `scenarios` on read |
 | `src/services/storage/story-bundles.storage.ts` | `createStoryBundlesStorage(db)` — CRUD access |
 | `src/routes/story-bundles.routes.ts` | REST endpoints under `/api/story-bundles` |
@@ -99,7 +99,7 @@ timestamps via `now()` (ISO) from `utils/id-generator.ts`.
 read/write via `JSON.stringify`/`JSON.parse` (same pattern as Character Groups).
 
 > **Important:** Every new `fileTable` must additionally be registered in
-> `FILE_BACKED_TABLES` (`src/db/file-backed-store.ts`), otherwise the store
+> `FILE_BACKED_TABLES` (`src/db/file-table-rows.ts`), otherwise the store
 > throws `Unsupported table: <name>` on every access.
 
 ### REST API

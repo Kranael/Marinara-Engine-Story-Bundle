@@ -16,8 +16,13 @@ export function generateClientId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`;
 }
 
-/** Copy text to clipboard with fallback for insecure contexts (HTTP / Tailscale). */
-export async function copyToClipboard(text: string): Promise<boolean> {
+/**
+ * Copy text to clipboard with fallback for insecure contexts (HTTP / Tailscale). `targetWindow`: the window
+ * the user is in, for a surface popped out into a separate browser window (DetachedWindow); the clipboard
+ * refuses a write from a window without focus.
+ */
+export async function copyToClipboard(text: string, targetWindow: Window = window): Promise<boolean> {
+  const { navigator, document } = targetWindow;
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
@@ -91,6 +96,50 @@ export function getAvatarCropStyle(crop?: AvatarCrop | null): CSSProperties {
     maxHeight: "none",
     objectFit: "fill",
   };
+}
+
+/** Fits a current-format crop to a frame that isn't square. The crop is a square of the source in
+ *  pixels, so getAvatarCropStyle stretches it in any other frame. This grows it to the frame's
+ *  `aspect` (width / height): a tall frame keeps the crop's width and top and shows more below it, so
+ *  a frame cut off at the bottom still starts with the crop; a wide one keeps its height and shows more
+ *  on both sides. The result stays inside the source; when the source is too small for that, it is
+ *  the largest region of that shape centered on the crop. Legacy crops and no crop are returned as
+ *  they are. */
+export function fitAvatarCropToAspect(crop: AvatarCrop | null | undefined, aspect: number): AvatarCrop | null {
+  if (!crop || isLegacyAvatarCrop(crop) || !(aspect > 0)) return crop ?? null;
+  const { srcX, srcY, srcWidth, srcHeight } = crop;
+  if (srcWidth <= 0 || srcHeight <= 0) return crop;
+  let width = srcWidth * Math.max(aspect, 1);
+  let height = srcHeight / Math.min(aspect, 1);
+  const shrink = Math.max(width, height, 1);
+  width /= shrink;
+  height /= shrink;
+  const clamp = (start: number, size: number) => Math.min(Math.max(start, 0), 1 - size);
+  return {
+    srcX: clamp(srcX + (srcWidth - width) / 2, width),
+    srcY: clamp(srcY + Math.max(0, (srcHeight - height) / 2), height),
+    srcWidth: width,
+    srcHeight: height,
+  };
+}
+
+/** Width / height of Roleplay's message avatar frames, matching their classes in ChatMessage: Small
+ *  Circles, Small Rectangles (2.75 × 3.5) and the Glued Side Panel (6 × 11, or 5.5 × 11 on a phone). */
+const ROLEPLAY_AVATAR_FRAME_ASPECTS = { circle: 1, rectangle: 2.75 / 3.5, panel: 6 / 11, phonePanel: 5.5 / 11 };
+export type RoleplayAvatarFrame = keyof typeof ROLEPLAY_AVATAR_FRAME_ASPECTS;
+
+/** The crop style of a Roleplay message avatar. A current-format crop is fitted to the frame's shape,
+ *  except on merged avatars shown side by side: those are flex slices whose shape depends on how many
+ *  there are, and the crop's absolute positioning would take them out of the row, so they show the
+ *  whole picture. Legacy crops are a transform and apply in every frame. */
+export function roleplayAvatarCropStyle(
+  crop: AvatarCrop | null | undefined,
+  frame: RoleplayAvatarFrame,
+  sideBySide = false,
+): CSSProperties {
+  if (sideBySide && crop && !isLegacyAvatarCrop(crop)) return {};
+  const aspect = ROLEPLAY_AVATAR_FRAME_ASPECTS[frame];
+  return getAvatarCropStyle(aspect === 1 ? crop : fitAvatarCropToAspect(crop, aspect));
 }
 
 /** Inline style for the name-color border over one merged Narrator avatar. The border is its own

@@ -1,8 +1,8 @@
 // PNGTuber setup on the 2D Avatars agent page (lane: 2D): reuse the owner's sprites, pick a face for each
 // feeling (the six, and under "More feelings" the 23 extra ones), tune the hop and blink, and import a
 // PNGTuber Plus `.save`.
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
-import { ChevronRight, Loader2, Trash2, Upload, Wand2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ChevronRight, Trash2, Upload, Wand2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -18,15 +18,14 @@ import {
 import { useAvatarModelActions } from "../../../../hooks/use-avatar-models";
 import { useCharacterSprites } from "../../../../hooks/use-characters";
 import { showConfirmDialog } from "../../../../lib/app-dialogs";
-import {
-  SETTINGS_BUTTON_CLASS,
-  SETTINGS_COMPACT_PRIMARY_BUTTON_CLASS,
-  SettingsSection,
-  ToggleSetting,
-} from "../../../../components/panels/settings/SettingControls";
+import { SettingsSection, ToggleSetting, SettingsButton } from "../../../../components/panels/settings/SettingControls";
 import type { AvatarKindSetupPanelProps } from "../../contract";
 import { resolveAvatarImage } from "../../stage/avatar-stage-logic";
 import { AVATAR_FEELING_LABEL_KEYS, buildPngtuberLayersFromSprites, pngtuberFaceChoices } from "./pngtuber-layers";
+import { Spinner } from "../../../../components/ui/Spinner";
+import { Select } from "../../../../components/ui/Select";
+import { Slider } from "../../../../components/ui/Slider";
+import { pickFiles } from "../../../../lib/pick-files";
 
 /** Labels of the six feelings, shared with the mesh avatar panel. */
 export const AVATAR_EMOTION_LABEL_KEYS: Readonly<Record<AvatarEmotion, string>> = {
@@ -36,6 +35,12 @@ export const AVATAR_EMOTION_LABEL_KEYS: Readonly<Record<AvatarEmotion, string>> 
   sad: "avatars.pngtuber.emotionSad",
   relaxed: "avatars.pngtuber.emotionRelaxed",
   surprised: "avatars.pngtuber.emotionSurprised",
+};
+
+/** Labels of the 29 talking head faces: the six feelings, then the extra ones. */
+export const TALKING_HEAD_FACE_LABEL_KEYS: Readonly<Record<AvatarEmotion | AvatarExtraFeeling, string>> = {
+  ...AVATAR_EMOTION_LABEL_KEYS,
+  ...AVATAR_FEELING_LABEL_KEYS,
 };
 
 const SOURCE_KEYS: Readonly<Record<PngtuberAvatarData["source"], string>> = {
@@ -71,7 +76,6 @@ export function PngtuberSetupPanel({ owner, config, onChanged }: AvatarKindSetup
   const { t } = useTranslation();
   const sprites = useCharacterSprites(owner.ownerId);
   const { save, importFile, remove } = useAvatarModelActions(owner, onChanged);
-  const fileInput = useRef<HTMLInputElement>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [motionDraft, setMotionDraft] = useState<PngtuberMotion | null>(null);
 
@@ -142,9 +146,8 @@ export function PngtuberSetupPanel({ owner, config, onChanged }: AvatarKindSetup
     setMotionDraft(null);
   };
 
-  const onFile = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
+  const onFile = (files: FileList) => {
+    const file = files[0];
     if (!file) return;
     setWarnings([]);
     importFile.mutate(
@@ -236,22 +239,21 @@ export function PngtuberSetupPanel({ owner, config, onChanged }: AvatarKindSetup
           <legend className="mb-1 text-[0.6875rem] font-semibold">{t("avatars.pngtuber.feelings")}</legend>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {AVATAR_EMOTIONS.map((emotion) => (
-              <label key={emotion} className="flex flex-col gap-1 text-[0.6875rem]">
+              <div key={emotion} className="flex flex-col gap-1 text-[0.6875rem]">
                 <span>{t(AVATAR_EMOTION_LABEL_KEYS[emotion])}</span>
-                <select
+                <Select
+                  disabled={busy}
+                  id={`avatar-feeling-${emotion}`}
+                  label={t(AVATAR_EMOTION_LABEL_KEYS[emotion])}
                   value={shown.expressionMap[emotion]?.target ?? ""}
-                  onChange={(event) => chooseFace(emotion, event.target.value)}
+                  onChange={(next) => chooseFace(emotion, next)}
                   className={AVATAR_SETUP_SELECT_CLASS}
-                  data-avatar-feeling={emotion}
-                >
-                  <option value="">{t("avatars.pngtuber.restingFace")}</option>
-                  {faceKeys.map((key) => (
-                    <option key={key} value={key}>
-                      {key}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={[
+                    { value: "", label: t("avatars.pngtuber.restingFace") },
+                    ...faceKeys.map((key) => ({ value: key, label: key })),
+                  ]}
+                />
+              </div>
             ))}
           </div>
           <details className="group pt-1" data-avatar-more-feelings>
@@ -273,24 +275,26 @@ export function PngtuberSetupPanel({ owner, config, onChanged }: AvatarKindSetup
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {feelings.map((feeling) => (
-                    <label key={feeling} className="flex flex-col gap-1 text-[0.6875rem]">
+                    <div key={feeling} className="flex flex-col gap-1 text-[0.6875rem]">
                       <span>{t(AVATAR_FEELING_LABEL_KEYS[feeling])}</span>
-                      <select
+                      <Select
+                        disabled={busy}
+                        id={`avatar-feeling-${feeling}`}
+                        label={t(AVATAR_FEELING_LABEL_KEYS[feeling])}
                         value={shown.feelingMap?.[feeling]?.target ?? ""}
-                        onChange={(event) => chooseFeelingFace(feeling, event.target.value)}
+                        onChange={(next) => chooseFeelingFace(feeling, next)}
                         className={AVATAR_SETUP_SELECT_CLASS}
-                        data-avatar-feeling={feeling}
-                      >
-                        <option value="">
-                          {t("avatars.pngtuber.usesFeelingFace", { feeling: t(AVATAR_EMOTION_LABEL_KEYS[emotion]) })}
-                        </option>
-                        {faceKeys.map((key) => (
-                          <option key={key} value={key}>
-                            {key}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        options={[
+                          {
+                            value: "",
+                            label: t("avatars.pngtuber.usesFeelingFace", {
+                              feeling: t(AVATAR_EMOTION_LABEL_KEYS[emotion]),
+                            }),
+                          },
+                          ...faceKeys.map((key) => ({ value: key, label: key })),
+                        ]}
+                      />
+                    </div>
                   ))}
                 </div>
               </div>
@@ -314,18 +318,17 @@ export function PngtuberSetupPanel({ owner, config, onChanged }: AvatarKindSetup
                 {Math.round(motion.bounceHeight * 100)}%
               </span>
             </span>
-            <input
-              type="range"
+            <Slider
               min={0}
               max={0.25}
               step={0.01}
               value={motion.bounceHeight}
               disabled={!motion.bounceOnTalk}
-              onChange={(event) => setMotionDraft({ ...motion, bounceHeight: Number(event.target.value) })}
+              onChange={(bounceHeight) => setMotionDraft({ ...motion, bounceHeight })}
               onPointerUp={commitMotion}
               onKeyUp={commitMotion}
               onBlur={commitMotion}
-              className="w-full accent-[var(--primary)]"
+              className="w-full"
             />
           </label>
           <label className="flex flex-col gap-1 p-1.5 text-xs">
@@ -335,17 +338,16 @@ export function PngtuberSetupPanel({ owner, config, onChanged }: AvatarKindSetup
                 {t("avatars.pngtuber.seconds", { count: motion.blinkIntervalSeconds })}
               </span>
             </span>
-            <input
-              type="range"
+            <Slider
               min={1}
               max={20}
               step={0.5}
               value={motion.blinkIntervalSeconds}
-              onChange={(event) => setMotionDraft({ ...motion, blinkIntervalSeconds: Number(event.target.value) })}
+              onChange={(blinkIntervalSeconds) => setMotionDraft({ ...motion, blinkIntervalSeconds })}
               onPointerUp={commitMotion}
               onKeyUp={commitMotion}
               onBlur={commitMotion}
-              className="w-full accent-[var(--primary)]"
+              className="w-full"
             />
           </label>
         </fieldset>
@@ -353,49 +355,29 @@ export function PngtuberSetupPanel({ owner, config, onChanged }: AvatarKindSetup
 
       <div className="flex flex-wrap gap-1.5">
         {spritesApply && (
-          <button
-            type="button"
-            className={SETTINGS_COMPACT_PRIMARY_BUTTON_CLASS}
+          <SettingsButton
+            variant="primary"
             disabled={busy}
             onClick={applySprites}
             title={t("avatars.pngtuber.useSpritesHelp")}
           >
             <Wand2 size="0.75rem" aria-hidden="true" />
             {stored ? t("avatars.pngtuber.updateFromSprites") : t("avatars.pngtuber.useSprites")}
-          </button>
+          </SettingsButton>
         )}
-        <button
-          type="button"
-          className={SETTINGS_BUTTON_CLASS}
-          disabled={busy}
-          onClick={() => fileInput.current?.click()}
-        >
+        <SettingsButton disabled={busy} onClick={() => pickFiles({ accept: ".save", onSelect: onFile })}>
           {importFile.isPending ? (
-            <Loader2 size="0.75rem" className="animate-spin" aria-hidden="true" />
+            <Spinner size="sm" aria-hidden="true" />
           ) : (
             <Upload size="0.75rem" aria-hidden="true" />
           )}
           {importFile.isPending ? t("avatars.pngtuber.importing") : t("avatars.pngtuber.importSave")}
-        </button>
-        <input
-          ref={fileInput}
-          type="file"
-          accept=".save"
-          className="hidden"
-          onChange={onFile}
-          data-avatar-import="pngtuber"
-          aria-label={t("avatars.pngtuber.importSave")}
-        />
+        </SettingsButton>
         {stored && (
-          <button
-            type="button"
-            className={`${SETTINGS_BUTTON_CLASS} mari-chrome-control--danger`}
-            disabled={busy}
-            onClick={() => void onRemove()}
-          >
+          <SettingsButton variant="danger" disabled={busy} onClick={() => void onRemove()}>
             <Trash2 size="0.75rem" aria-hidden="true" />
             {t("avatars.pngtuber.remove")}
-          </button>
+          </SettingsButton>
         )}
       </div>
 

@@ -1,6 +1,6 @@
 import { gamePartyRoster, rulesetAdvancementTurnStart } from "./ruleset-sheet-turn.service.js";
-import { currentRoomGeneration, roomHostIdentity } from "../multiplayer/generation-policy.js";
-// ──────────────────────────────────────────────
+import { currentRoomGeneration, type RoomGenerationPolicy } from "../multiplayer/generation-policy.js";
+import { marinaraCardClassicByName } from "./marinara-card-classic.service.js";
 // Service: Skill Check Resolution (chat-scoped)
 //
 // The modifier lookup a check needs — the skill bonus
@@ -12,10 +12,10 @@ import { currentRoomGeneration, roomHostIdentity } from "../multiplayer/generati
 // It lives here now: the endpoint is a thin caller, and
 // generation post-processing rolls the GM's sparse tags
 // through the same path.
-// ──────────────────────────────────────────────
 
 import {
   applyRulesetSheetOp,
+  recordOrEmpty,
   CHARACTER_NAME_PARTICLES,
   uniqueCharacterKeyFor,
   planRulesetUse,
@@ -79,6 +79,13 @@ import {
   type RulesetSheetItem,
   rulesetCheckStance,
   rulesetSheetDead,
+  readMarinaraCardProgression,
+  createMarinaraCardProgression,
+  gameCardTemperament,
+  partyTemperamentFallback,
+  type MarinaraCardClassic,
+  type MarinaraPartyTemperament,
+  type MarinaraStats,
 } from "@marinara-engine/shared";
 import { loadGameInventoryItemBook } from "./game-inventory.service.js";
 import type { DB } from "../../db/connection.js";
@@ -97,9 +104,17 @@ import {
   attributeModifier,
   getGoverningAttribute,
   mapSheetAttributesToRPG,
+  mrpgCheckModifier,
+  mrpgStatForSkill,
   readContextAttributeScore,
   resolveSkillCheck,
 } from "./skill-check.service.js";
+import { readPersonaFields } from "@marinara-engine/shared";
+import { trimmedStringOrEmpty } from "../../utils/large-json.js";
+
+/** A persona card row read as its fields (null when missing). */
+const personaFieldsOrNull = <T extends Parameters<typeof readPersonaFields>[0]>(row: T | null) =>
+  row ? readPersonaFields(row) : null;
 
 /** A check that names its difficulty only by a ladder step no ladder here has, so there is no number
  *  to roll it against. Its own class so the endpoint can answer it as the caller's mistake. */
@@ -152,8 +167,17 @@ export interface SkillCheckModifierContext {
    * Absent is `engine-legacy`: the arithmetic this service has always done.
    */
   ruleset?: SkillCheckRulesetContext;
+  /**
+   * In a game on MRPG classes, the character's MRPG stats (their active class's body), which a check
+   * then reads instead of any Legacy attributes. Absent for a card with no MRPG
+   * progression yet, which reads its sheet as before.
+   */
+  mrpgStats?: MarinaraStats;
   /** Shared Game legacy checks resolve the explicitly named room card, never another player. */
-  roomCharacters?: Map<string, Pick<SkillCheckModifierContext, "skills" | "attributes" | "sheetAttributes">>;
+  roomCharacters?: Map<
+    string,
+    Pick<SkillCheckModifierContext, "skills" | "attributes" | "sheetAttributes" | "mrpgStats">
+  >;
 }
 
 export interface SkillCheckRulesetContext {
@@ -189,7 +213,7 @@ export interface SkillCheckRulesetContext {
   /** Names two cards share, which a `who=` cannot pick between, so no shorter name reaches either. */
   ambiguous?: Set<string>;
   /** True when no card is the player's own and `playerKey` is only the first card. A check that
-   *  names nobody then picks its roller from the narration instead (laptop 2026-10-26). */
+   *  names nobody then picks its roller from the narration instead. */
   playerByPosition?: boolean;
   /** Normalized names of the cards whose member was taken out of the party: a card stays when its
    *  member leaves. Nobody is away in a game whose party list cannot be read in full. */
@@ -229,6 +253,24 @@ export interface SkillCheckRequest {
   /** Independent setback dice and optional own-pool upgrades (1.150). */
   setback?: number;
   upgradeOwn?: number;
+  /** `plot=` (1.822): throw the plot die with this check. */
+  plot?: boolean;
+  /** `shift=` (1.823): bands to move this check's outcome. */
+  shift?: number;
+  /** `hunger=` (1.824): special dice among this check's pool. */
+  hunger?: number;
+  /** `gear=` (1.826): gear dice added to a grouped pool. */
+  gear?: number;
+  /** `push="true"` (1.826), and the earlier roll it pushes once the resolver has found it. */
+  push?: boolean;
+  pushOf?: {
+    /** Where the earlier record sits in the previous reply, so one roll is pushed once per reply. */
+    at?: number;
+    rolls: readonly number[];
+    dc?: number;
+    threshold?: number;
+    groups?: readonly { label: string; dice: number }[];
+  };
   /** `spend=`: what the player said they were spending on this check, where the ruleset offers
    *  such a purchase. The Engine decides what it costs and what it buys. */
   spend?: { pool: string; amount: number };
@@ -263,10 +305,6 @@ function parseChatMetadata(raw: unknown, chatId: string): Record<string, unknown
     logger.warn(err, "[game/skill-check] Unparseable chat metadata for chat %s", chatId);
     return {};
   }
-}
-
-function readTrimmedString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 
 /**
@@ -329,7 +367,7 @@ function playerRosterCard(
   { card, byPosition }: { card: Record<string, unknown> | undefined; byPosition: boolean },
 ): string | null {
   if (byPosition && !setupPutsPlayerCardFirst(meta)) return null;
-  return readTrimmedString(card?.name) || null;
+  return trimmedStringOrEmpty(card?.name) || null;
 }
 
 /**
@@ -343,7 +381,7 @@ function setupPutsPlayerCardFirst(meta: Record<string, unknown>): boolean {
   type KeptSetup = { config?: { partyCharacterIds?: unknown; personaId?: unknown } } | null | undefined;
   const kept = (meta.gameInitialSetup as KeptSetup)?.config;
   const setupConfig = meta.gameSetupConfig as { personaId?: unknown } | null | undefined;
-  if (readTrimmedString(kept?.personaId ?? setupConfig?.personaId)) return true;
+  if (trimmedStringOrEmpty(kept?.personaId ?? setupConfig?.personaId)) return true;
   // ponytail: no card is marked as the player's, so this reads the setup, with three known misses. Where
   // the model put a companion's card first despite the persona, and the persona no longer names a card,
   // that companion is kept in the party after leaving it. The party list stands in for the setup only
@@ -366,10 +404,12 @@ async function findPlayerCharacterCardMatch(
   chatId: string,
 ): Promise<{ card: Record<string, unknown> | undefined; byPosition: boolean }> {
   if (cards.length === 0) return { card: undefined, byPosition: false };
-  const host = roomHostIdentity();
+  const host = currentRoomGeneration()?.participants.find((participant) => participant.isHost);
   if (host) {
     const matches = cards.filter(
-      (card) => normalizeCharacterLookupName(readTrimmedString(card.name)) === normalizeCharacterLookupName(host.name),
+      (card) =>
+        normalizeCharacterLookupName(trimmedStringOrEmpty(card.name)) ===
+        normalizeCharacterLookupName(host.character ?? host.persona.name),
     );
     return { card: matches.length === 1 ? matches[0] : undefined, byPosition: false };
   }
@@ -378,13 +418,13 @@ async function findPlayerCharacterCardMatch(
     meta.gameSetupConfig && typeof meta.gameSetupConfig === "object" && !Array.isArray(meta.gameSetupConfig)
       ? (meta.gameSetupConfig as Record<string, unknown>)
       : null;
-  const personaId = readTrimmedString(chatPersonaId) || readTrimmedString(setupConfig?.personaId);
+  const personaId = trimmedStringOrEmpty(chatPersonaId) || trimmedStringOrEmpty(setupConfig?.personaId);
   if (!personaId) return first;
 
   let personaName = "";
   try {
-    const persona = await createCharactersStorage(db).getPersona(personaId);
-    personaName = readTrimmedString(persona?.name);
+    const persona = await createCharactersStorage(db).getPersona(personaId, chatId).then(personaFieldsOrNull);
+    personaName = trimmedStringOrEmpty(persona?.name);
   } catch (err) {
     // An unreadable persona costs the check its identity lookup, never the turn.
     logger.warn(err, "[game/skill-check] Could not read the persona for chat %s; using the first card", chatId);
@@ -393,11 +433,11 @@ async function findPlayerCharacterCardMatch(
   if (!personaName) return first;
 
   const wanted = normalizeCharacterLookupName(personaName);
-  const playerCard = cards.find((card) => normalizeCharacterLookupName(readTrimmedString(card.name)) === wanted);
+  const playerCard = cards.find((card) => normalizeCharacterLookupName(trimmedStringOrEmpty(card.name)) === wanted);
   if (playerCard) return { card: playerCard, byPosition: false };
-  // laptop 2026-10-26: a persona called by a shorter name than its card ("Lethariel" for "Lethariel
+  // A persona called by a shorter name than its card ("Lethariel" for "Lethariel
   // Moonwhisper") is still that card, when no other card answers to the same words.
-  const keys = cards.map((card) => normalizeCharacterLookupName(readTrimmedString(card.name)));
+  const keys = cards.map((card) => normalizeCharacterLookupName(trimmedStringOrEmpty(card.name)));
   const shortKey = uniqueCardKeyFor(keys, personaName);
   if (shortKey) return { card: cards[keys.indexOf(shortKey)], byPosition: false };
 
@@ -485,8 +525,8 @@ export async function loadSkillCheckModifierContext(
         ? rulesetCardItems(
             book,
             normalizeGameInventoryStacks(meta.gameInventory),
-            cards.map((card) => readTrimmedString(card.name)),
-            playerCard ? readTrimmedString(playerCard.name) : null,
+            cards.map((card) => trimmedStringOrEmpty(card.name)),
+            playerCard ? trimmedStringOrEmpty(playerCard.name) : null,
           )
         : undefined;
       const ruleset = buildSkillCheckRulesetContext(
@@ -512,9 +552,9 @@ export async function loadSkillCheckModifierContext(
           ...ruleset,
           ...(away?.size ? { away } : {}),
           // Nothing said which card is the player's, so the first card is only a stand-in for a check
-          // that names nobody (laptop 2026-10-26: Dorra's Stealth was rolled for Pip's sneak).
+          // that names nobody (Dorra's Stealth was rolled for Pip's sneak).
           // Nor in a shared room, where the chat's persona is the host's and a check that names nobody
-          // may be any player's (laptop room playtest 2026-10-30: the guest's Deception rolled with
+          // may be any player's (the guest's Deception rolled with
           // the host's Charisma).
           ...(byPosition || currentRoomGeneration() ? { playerByPosition: true } : {}),
         },
@@ -527,36 +567,47 @@ export async function loadSkillCheckModifierContext(
     );
   }
 
+  const mrpgGame =
+    (meta.gameSetupConfig as { marinaraClasses?: unknown } | null | undefined)?.marinaraClasses === true &&
+    meta.gameRuleset == null;
+  const mrpgPreview = mrpgGame ? { gameId: chatId, classic: await marinaraCardClassicByName(db, chat) } : undefined;
   let roomCharacters: SkillCheckModifierContext["roomCharacters"];
   const room = currentRoomGeneration();
   if (room) {
     roomCharacters = new Map();
+    const host = room.participants.find((participant) => participant.isHost);
+    const hostName = normalizeCharacterLookupName(host?.character ?? host?.persona.name ?? "");
     const names = [
-      ...room.participants.map((participant) => participant.persona.name),
-      ...cards.map((card) => readTrimmedString(card.name)),
+      ...room.participants.map((participant) => participant.character ?? participant.persona.name),
+      ...cards.map((card) => trimmedStringOrEmpty(card.name)),
     ];
     for (const name of new Set(names)) {
       const key = normalizeCharacterLookupName(name);
       if (!key) continue;
-      const matches = cards.filter((card) => normalizeCharacterLookupName(readTrimmedString(card.name)) === key);
+      const matches = cards.filter((card) => normalizeCharacterLookupName(trimmedStringOrEmpty(card.name)) === key);
       if (matches.length > 1) continue;
       const stats = matches[0]?.rpgStats as { attributes?: Array<{ name: string; value: number }> } | undefined;
-      const isHost = key === normalizeCharacterLookupName(roomHostIdentity()?.name ?? "");
+      const isHost = key === hostName;
+      const mrpg = mrpgStatsOf(meta, matches[0], mrpgPreview);
       roomCharacters.set(key, {
         skills: isHost ? skills : null,
         attributes: isHost ? attributes : null,
         sheetAttributes: mapSheetAttributesToRPG(stats?.attributes),
+        ...(mrpg ? { mrpgStats: mrpg } : {}),
       });
     }
   }
-  if (attributes) return { skills, attributes, sheetAttributes: {}, ...(roomCharacters ? { roomCharacters } : {}) };
   const playerCard = await findPlayerCharacterCard(db, cards, chat?.personaId, meta, chatId);
+  const playerMrpg = mrpgStatsOf(meta, playerCard, mrpgPreview);
+  if (attributes && !playerMrpg)
+    return { skills, attributes, sheetAttributes: {}, ...(roomCharacters ? { roomCharacters } : {}) };
   const rpgStats = playerCard?.rpgStats as { attributes?: Array<{ name: string; value: number }> } | undefined;
 
   return {
     skills,
     attributes: null,
     sheetAttributes: mapSheetAttributesToRPG(rpgStats?.attributes),
+    ...(playerMrpg ? { mrpgStats: playerMrpg } : {}),
     ...(roomCharacters ? { roomCharacters } : {}),
   };
 }
@@ -580,13 +631,13 @@ export function buildSkillCheckRulesetContext(
   const penalties = new Map<string, number>();
   const items = new Map<string, RulesetSheetItem[]>();
   const penaltyTrack = definition.resolution.penaltyFrom;
-  const playerKeyForCards = playerCard ? normalizeCharacterLookupName(readTrimmedString(playerCard.name)) : "";
+  const playerKeyForCards = playerCard ? normalizeCharacterLookupName(trimmedStringOrEmpty(playerCard.name)) : "";
   // Two cards that normalize to one name: `who=` cannot say which, so neither sheet answers it and
   // the check rolls unmodified. The player's own card is the exception; a name they share stays theirs.
   const ambiguous = new Set<string>();
   const names = new Map<string, string>();
   for (const card of cards) {
-    const key = normalizeCharacterLookupName(readTrimmedString(card.name));
+    const key = normalizeCharacterLookupName(trimmedStringOrEmpty(card.name));
     if (!key || ambiguous.has(key)) continue;
     if (sheets.has(key)) {
       if (key === playerKeyForCards) {
@@ -612,10 +663,10 @@ export function buildSkillCheckRulesetContext(
     const cardBuild = envelope ? envelope.build : blankBuild;
     // Worked out against this character's live state as it stands, so a value that reads a track
     // or a pool rolls with the snapshot the turn began from.
-    const held = itemsOf?.(readTrimmedString(card.name));
+    const held = itemsOf?.(trimmedStringOrEmpty(card.name));
     sheets.set(key, evaluateRulesetSheetLive(definition, cardBuild, live?.[key], held));
     builds.set(key, cardBuild);
-    names.set(key, readTrimmedString(card.name));
+    names.set(key, trimmedStringOrEmpty(card.name));
     if (held?.length) items.set(key, held);
     if (penaltyTrack) {
       const penalty = readRulesetWoundPenalty(definition, cardBuild, live?.[key], penaltyTrack);
@@ -637,7 +688,7 @@ export function buildSkillCheckRulesetContext(
   };
 }
 
-// ── What a check may BUY ──
+// What a check may BUY
 //
 // Some systems let a player spend a resource to change a roll they are about to make: a point of
 // will for an automatic success. It cannot be two tags in one reply, because the dice are thrown
@@ -850,7 +901,7 @@ export function readRulesetDifficulty(request: SkillCheckRequest, definition?: R
 
 /**
  * The sheet key a `who=` names. The card's whole name first, then a shorter name only one card
- * answers to: laptop 2026-10-26, `who="Lethariel"` for the card "Lethariel Moonwhisper" rolled with
+ * answers to: `who="Lethariel"` for the card "Lethariel Moonwhisper" rolled with
  * no modifier at all. A name two cards share stays theirs and nobody's, and a name no card answers
  * to is kept as written, which is a stranger with no sheet.
  */
@@ -898,7 +949,7 @@ export function rulesetCheckTargetFor(
 }
 
 /** A tool, kit or set the sheet does not name, rolled with no `with=`: the roller's best ability
- *  (laptop room playtest 2026-10-30: three leatherworking checks named Dexterity in the action, never
+ *  (three leatherworking checks named Dexterity in the action, never
  *  in the tag, and rolled +0). The Game Master's `with=` still decides when it writes one. */
 function rulesetToolCheckTarget(
   ruleset: SkillCheckRulesetContext,
@@ -1077,6 +1128,75 @@ export function rulesetRefusesUntrained(ruleset: SkillCheckRulesetContext, reque
   return rulesetUntrainedFor(ruleset, request) === "refuse";
 }
 
+/** A record with no dice in it: a save something made fail without a roll, or a check with no dice
+ *  (1.825). Only the Engine says either, so one a model wrote is decided again from the sheet. */
+function claimsNoDice(tag: SkillCheckTag): boolean {
+  const result = tag.resolvedResult;
+  return !!result && (!!result.automatic || (result.resolution === "sum" && result.rolls.length === 0));
+}
+
+/** The dice asks a tag carried beyond its numbers (1.822), under the same names on a request and on a
+ *  sparse ask's extras, so every path that copies a tag's freedoms copies these in one place. */
+export function diceAsk(tag: SkillCheckTag | SkillCheckRequest) {
+  return {
+    ...(tag.plot ? { plot: true } : {}),
+    ...(tag.shift != null ? { shift: tag.shift } : {}),
+    ...(tag.hunger != null ? { hunger: tag.hunger } : {}),
+    ...(tag.gear != null ? { gear: tag.gear } : {}),
+    ...(tag.push ? { push: true } : {}),
+  };
+}
+
+/** The card a `who=` names in this game, the player's own where it names nobody (1.826's push). */
+export function rulesetRollerOf(ruleset: SkillCheckRulesetContext): (who: string | undefined) => string {
+  return (who) => (who?.trim() ? rulesetNamedKey(ruleset, who) : (ruleset.playerKey ?? ""));
+}
+
+/** Whether a ruleset lets any of its checks be pushed (1.826): its own pool, or a check's override. */
+export function rulesetDeclaresPush(definition: RulesetDefinition | undefined): boolean {
+  const resolution = definition?.resolution;
+  if (!resolution || resolution.kind !== "dice-pool") return false;
+  return !!resolution.push || !!resolution.overrides?.some((override) => !!override.set?.push);
+}
+
+/** The earlier roll a `push="true"` check throws again (1.826): the last record of the same check by
+ *  the same character in the Game Master's previous reply, unless that one was already pushed. The
+ *  dice and the per-die target are read from the saved record, never from the tag that asks for the
+ *  push. The roller must match exactly: a record that names nobody is the player's. */
+export function rulesetPushableRoll(
+  definition: RulesetDefinition,
+  tag: Pick<SkillCheckTag, "skill" | "who" | "push">,
+  lastReply: string | undefined,
+  /** Which card a `who=` names, absent naming the player's own; without it names are compared as written. */
+  rollerOf?: (who: string | undefined) => string,
+  /** Records (by `at`) this reply has already pushed: a roll is pushed once, however often it is asked. */
+  used?: ReadonlySet<number>,
+): SkillCheckRequest["pushOf"] {
+  const resolution = definition.resolution;
+  if (!rulesetDeclaresPush(definition) || resolution.kind !== "dice-pool" || !tag.push || !lastReply) return undefined;
+  const same = (one?: string, other?: string) =>
+    (one ?? "").trim().toLowerCase() === (other ?? "").trim().toLowerCase();
+  let found: SkillCheckRequest["pushOf"];
+  for (const match of lastReply.matchAll(createSkillCheckTagRegex())) {
+    const earlier = parseSkillCheckTagBody(match[1] ?? "");
+    const rolled = earlier?.resolvedResult;
+    if (!earlier || !rolled || rolled.resolution !== "successes" || rolled.rolls.length === 0) continue;
+    const sameRoller = rollerOf ? rollerOf(earlier.who) === rollerOf(tag.who) : same(earlier.who, tag.who);
+    if (!same(earlier.skill, tag.skill) || !sameRoller) continue;
+    found =
+      rolled.pushed !== undefined
+        ? undefined
+        : {
+            at: match.index,
+            rolls: rolled.rolls,
+            dc: rolled.dc,
+            ...(earlier.threshold !== undefined ? { threshold: earlier.threshold } : {}),
+            ...(rolled.groups ? { groups: rolled.groups.map(({ label, dice }) => ({ label, dice })) } : {}),
+          };
+  }
+  return found?.at !== undefined && used?.has(found.at) ? undefined : found;
+}
+
 /** One of the ruleset's standing re-throws, by the id the Game Master named with `reroll=`, matched
  *  without case. Null for a name nothing answers to, and on a summed ruleset, which has none. */
 export function rulesetStandingReroll(
@@ -1097,6 +1217,18 @@ function widerReroll<T extends { upTo: number; mode: "once" | "until" }>(first?:
   return second.mode === "until" && first.mode !== "until" ? second : first;
 }
 
+interface IssuedCheckDice {
+  issuedD20s: number[] | null;
+  roomD20s?: ReadonlyMap<string, number[]>;
+}
+
+// Charge a submitted die only when the check has passed the refusal gates and actually uses a d20.
+function submittedCheckFace(request: SkillCheckRequest, dice?: IssuedCheckDice) {
+  const face = request.preRolledD20;
+  if (face === undefined || !dice?.issuedD20s) return face;
+  return takeIssuedD20s(dice.issuedD20s, [face], dice.roomD20s, request.who) ? face : undefined;
+}
+
 function resolveRulesetSkillCheck(
   ruleset: SkillCheckRulesetContext,
   request: SkillCheckRequest,
@@ -1104,6 +1236,7 @@ function resolveRulesetSkillCheck(
   /** Called with the live state a purchase paid out of, so the caller can write it back. Absent on
    *  every path that does not persist, which then rolls exactly as it would have with no spend. */
   onSpend?: (key: string, live: RulesetLiveState) => void,
+  issued?: IssuedCheckDice,
 ): SkillCheckResult {
   const target = rulesetCheckTargetFor(ruleset, request.skill, request.who, request.withAbility, request.purpose);
   // A check the ruleset rolls its own way (1.140): its dice and rules come from the override, its
@@ -1148,7 +1281,7 @@ function resolveRulesetSkillCheck(
   let modifier = rulesetCheckModifierFor(ruleset, request.skill, request.who, request.withAbility);
   const rollerKey = rulesetRollerKey(ruleset, request.who);
   // A stranger rolls with no modifier, which is right for the guard and wrong for a party member the
-  // Game Master misnamed, so it is said rather than done silently (laptop 2026-10-26).
+  // Game Master misnamed, so it is said rather than done silently.
   if (request.who && rollerKey && !ruleset.sheets.has(rollerKey)) {
     logger.warn(
       '[game/skill-check] who="%s" names no party card%s; rolling %s with no sheet modifier',
@@ -1346,13 +1479,16 @@ function resolveRulesetSkillCheck(
     ...(target?.purpose ? { purpose: target.purpose } : {}),
     // Said even on a summed check, where it is also inside `modifier`: "-2 because you are Wounded"
     // is not something a player can read out of one number.
-    ...(penalty !== 0 ? { penalty } : {}),
-    ...(adjust !== 0 ? { adjust } : {}),
+    // A push (1.826) throws the earlier roll's own dice again, so nothing moved its count.
+    ...(penalty !== 0 && !request.pushOf ? { penalty } : {}),
+    ...(adjust !== 0 && !request.pushOf ? { adjust } : {}),
     ...(purchase?.spent ? { spent: purchase.spent } : {}),
     ...(purchase?.used ? { used: purchase.used } : {}),
   };
-  // The injected d20 (tests, the sighted pool) stands in only where a d20 is what is rolled.
-  const rollDie = (sides: number) => (sides === 20 && rollD20 ? rollD20() : rollDieSecurely(sides));
+  // The injected d20 (tests, the sighted pool) stands in only where a d20 is what is rolled, and never
+  // for the plot die (1.822): that one is thrown beside the check, so it is not one of the check's dice.
+  const rollDie = (sides: number, beside?: "plot") =>
+    sides === 20 && rollD20 && !beside ? rollD20() : rollDieSecurely(sides);
   // The effects' own dice are never the check's: the sighted pool spent its d20s for the check alone.
   const boost = rollRulesetCheckModifiers(effects.modifiers, rollDieSecurely, (ref) =>
     rulesetCheckValueFor(ruleset, ref, request.who),
@@ -1368,7 +1504,7 @@ function resolveRulesetSkillCheck(
     ]),
   ];
   const effected = {
-    ...(boost !== 0 ? { effects: boost } : {}),
+    ...(boost !== 0 && !request.pushOf ? { effects: boost } : {}),
     ...(from.length > 0 ? { from } : {}),
   };
 
@@ -1408,6 +1544,12 @@ function resolveRulesetSkillCheck(
         bonusDice: request.bonusDice,
         explode: request.explode,
         double: request.double,
+        hunger: request.hunger,
+        // Dice groups (1.826) need the ability's own dice apart from the rest of the pool.
+        ...(resolution.groups && rollerSheet
+          ? { ability: rulesetSymbolPoolRatings(definition, rollerSheet, target).ability, gear: request.gear }
+          : {}),
+        ...(request.pushOf ? { pushOf: request.pushOf } : {}),
         ...(sheetTarget !== undefined ? { sheetTarget } : {}),
         ...(stance ? { stance: stance.count } : {}),
         ...(bought ? { bought } : {}),
@@ -1432,6 +1574,7 @@ function resolveRulesetSkillCheck(
       complication: rolled.complication || undefined,
       exact: rolled.exact || undefined,
       exactLabel: rolled.exact && resolution.exact ? resolution.exact.label : undefined,
+      hungerLabel: rolled.hunger && resolution.hunger ? resolution.hunger.label : undefined,
       // Named only when it was the standing one that was thrown, and it actually threw something.
       reroll: standing && reroll === standing && rolled.rerolled > 0 ? standing.id : undefined,
       ...applied,
@@ -1550,20 +1693,33 @@ function resolveRulesetSkillCheck(
       disadvantage: mode === "disadvantage",
       preRolled:
         sides === 20 && count === 1 && !resolution.dice.faces && !resolution.openEnded
-          ? request.preRolledD20
+          ? submittedCheckFace(request, issued)
           : undefined,
       ...("faceFloor" in floors && floors.faceFloor !== undefined ? { faceFloor: floors.faceFloor } : {}),
       ...("totalFloor" in floors && floors.totalFloor !== undefined ? { totalFloor: floors.totalFloor } : {}),
+      plot: request.plot,
+      shift: request.shift,
     },
     rollDie,
   );
   const floored = floors.from.filter((name) => !effected.from?.includes(name));
+  const { plot, ...summedRoll } = rolled;
   return {
     skill: request.skill,
     dc: askedDc,
-    modifier: summed,
+    // The plot die's bonus (1.822) is added like any other number, so the record's dice and modifier
+    // still add up to its total; the die itself is said apart, not as one of the rolls.
+    modifier: summed + (plot?.bonus ?? 0),
     resolution: "sum",
-    ...rolled,
+    ...summedRoll,
+    ...(plot
+      ? {
+          plotFace: plot.face,
+          ...(plot.symbol ? { plotSymbol: plot.symbol } : {}),
+          ...(plot.bonus ? { plotBonus: plot.bonus } : {}),
+          plotLabel: plot.label,
+        }
+      : {}),
     ...applied,
     ...effected,
     ...(floored.length ? { from: [...(effected.from ?? []), ...floored] } : {}),
@@ -1582,11 +1738,10 @@ function lastCheckTagEnd(text: string): number {
 }
 
 /**
- * Who rolls a check that names nobody, in a game where no card is the player's own. laptop
- * 2026-10-26: with no persona the first card stood in for the player, and Dorra's +1 Stealth was
+ * Who rolls a check that names nobody, in a game where no card is the player's own. With no persona the first card stood in for the player, and Dorra's +1 Stealth was
  * rolled for the sneak the narration gave Pip (+8). So: the party member the narration names last
  * before the tag, since the check before it; else the one it names first after the tag, up to the
- * paragraph's end. Undefined when the narration names nobody (cheap-GM playtest 2026-10-26: picking
+ * paragraph's end. Undefined when the narration names nobody (picking
  * someone there rolled for a hero the story never sent; `rulesetCheckRollerRefused` refuses it), and
  * wherever the player has a card of their own or there is one card to roll for: there the check is
  * the player's, as it always was.
@@ -1648,8 +1803,7 @@ function whoReadsAsPartyMember(ruleset: SkillCheckRulesetContext, who: string): 
 }
 
 /**
- * Whether a ruleset check is refused for want of one party member to roll it (cheap-GM playtest
- * 2026-10-26): its `who=` reads as a party member but picks out no one card (a name or nickname
+ * Whether a ruleset check is refused for want of one party member to roll it: its `who=` reads as a party member but picks out no one card (a name or nickname
  * several share, a name half-right, the party), which used to roll a silent flat die for a hero; or
  * it names nobody where nobody is the player's own and the party has several members, which used to
  * pick one. A `who=` naming somebody outside the party (an NPC) is still rolled, on a plain die.
@@ -1678,7 +1832,7 @@ export function rulesetPartyMemberActive(ruleset: SkillCheckRulesetContext, key:
 }
 
 /**
- * The party members a group check rolls for (Alyssa 2026-10-30), in party order. A ruleset check
+ * The party members a group check rolls for, in party order. A ruleset check
  * whose `who=` names the whole party ("party", "everyone", "the whole party") is everyone's, each
  * on their own sheet, and the party succeeds when at least half of them do. Nobody who left the
  * party or is dead rolls or counts. Undefined for any other `who=`, and in a game with no party cards.
@@ -1792,6 +1946,41 @@ export function playerSubmittedD20Faces(content: string): number[] {
   return faces;
 }
 
+/** Only this claim's submitted actions count. Speaker labels, item results and older turns
+ * may contain dice too. An unnamed check uses the host's card. */
+export function submittedRoomTurn(policy: RoomGenerationPolicy, metadata: Record<string, unknown>) {
+  const round = recordOrEmpty(recordOrEmpty(metadata.multiplayer).round);
+  const byName = new Map<string, number[]>();
+  let submitted = false;
+  const moves: string[] = [];
+  if (
+    round.phase === "resolving" &&
+    round.resolutionId === policy.operationId &&
+    Array.isArray(round.requiredParticipantIds)
+  ) {
+    const actions = recordOrEmpty(round.submissions);
+    for (const id of new Set(round.requiredParticipantIds)) {
+      const player = policy.participants.find((p) => p.id === id);
+      if (!player) continue;
+      const action = recordOrEmpty(actions[player.id]);
+      const text = !action.pass && typeof action.text === "string" ? action.text : "";
+      if (text.trim()) moves.push(text.trimStart());
+      submitted ||= /\[dice\b/i.test(text);
+      const faces = playerSubmittedD20Faces(text);
+      byName.set(normalizeCharacterLookupName(player.character ?? player.persona.name), faces);
+      if (player.isHost) byName.set("", faces);
+    }
+  }
+  // An OOC-only format is safe only when all non-passing players addressed the GM.
+  const addressMode =
+    moves.length && moves.every((text) => text.startsWith("[To the GM]"))
+      ? ("gm" as const)
+      : moves.some((text) => text.startsWith("[To the party]"))
+        ? ("party" as const)
+        : undefined;
+  return { byName, submitted, addressMode };
+}
+
 /** The d20 faces the Engine itself threw this turn, from its own roll records (the dice tool, a
  *  roll placeholder). */
 export function engineIssuedD20Faces(rolls: ReadonlyArray<{ notation: string; rolls: number[] }>): number[] {
@@ -1800,13 +1989,27 @@ export function engineIssuedD20Faces(rolls: ReadonlyArray<{ notation: string; ro
 
 /** Take these faces out of the dice issued for this turn, all or none. False, and nothing taken,
  *  when any of them is not there: it is not a die anybody but the Game Master threw. */
-export function takeIssuedD20s(issued: number[], faces: readonly number[]): boolean {
+export function takeIssuedD20s(
+  issued: number[],
+  faces: readonly number[],
+  byName?: ReadonlyMap<string, number[]>,
+  who?: string,
+): boolean {
+  const key = byName && who?.trim() ? uniqueCardKeyFor(byName.keys(), who) : "";
+  const own = key !== null ? byName?.get(key) : undefined;
+  const remaining = own?.slice();
   const left = [...issued];
   for (const face of faces) {
+    const personal = remaining?.indexOf(face) ?? -1;
+    if (remaining && personal >= 0) {
+      remaining.splice(personal, 1);
+      continue;
+    }
     const at = left.indexOf(face);
     if (at < 0) return false;
     left.splice(at, 1);
   }
+  if (own && remaining) own.splice(0, own.length, ...remaining);
   issued.splice(0, issued.length, ...left);
   return true;
 }
@@ -1831,15 +2034,55 @@ function isRulesetRollableSkillCheckTag(tag: SkillCheckTag, definition: RulesetD
   return notation.sides === sides && notation.count === count * sets;
 }
 
+/** Whether a complete record says or asks for something only a ruleset's own roll can give: which
+ * of two named dice led (1.821); a plot die asked for or shown (1.822); a band moved (1.823);
+ * special dice in a pool (1.824); dice groups or a push (1.826). In a game with no ruleset such a
+ * record is the model's claim, never the Engine's roll. A bare ask is not a claim: it carries no
+ * numbers to keep. */
+function claimsRulesetDice(tag: SkillCheckTag): boolean {
+  const result = tag.resolvedResult;
+  if (!result) return false;
+  return (
+    result.duality !== undefined ||
+    !!tag.plot ||
+    result.plotFace !== undefined ||
+    tag.shift !== undefined ||
+    result.shift !== undefined ||
+    tag.hunger !== undefined ||
+    result.hunger !== undefined ||
+    tag.gear !== undefined ||
+    !!tag.push ||
+    result.groups !== undefined ||
+    result.pushed !== undefined
+  );
+}
+
+/** What a claim keeps, beside its dice, wherever it is written back as an ask: the system it named,
+ *  so nothing later rolls another system's check as a d20. Every write-back in the tag pass uses it. */
+function claimedSystem(tag: SkillCheckTag): { declaredResolution?: string } {
+  return claimsRulesetDice(tag) && tag.declaredResolution ? { declaredResolution: tag.declaredResolution } : {};
+}
+
 /** Whether a complete tag's numbers are the ones this ruleset and this sheet would have produced.
  *  A GM that writes its own modifier has not rolled the character's check, however tidy the sum. */
-function rulesetVouchesFor(ruleset: SkillCheckRulesetContext, tag: SkillCheckTag): boolean {
-  const resolution = ruleset.definition.resolution;
+function rulesetVouchesFor(ruleset: SkillCheckRulesetContext, tag: SkillCheckTag, requiresD20: boolean): boolean {
+  // A check the ruleset rolls its own way (1.140) is audited under the resolution it actually rolls with,
+  // not the ruleset's own: an override that adds two named dice (1.821) or a plot die (1.822) changes what
+  // the record must carry, and the clauses below have to see it.
+  const overridden = rulesetDefinitionForCheck(
+    ruleset.definition,
+    rulesetCheckOverride(
+      ruleset.definition,
+      rulesetCheckTargetFor(ruleset, tag.skill, tag.who, tag.withAbility, tag.purpose),
+      (ref) => (rulesetCheckValueFor(ruleset, ref, tag.who) ?? 0) !== 0,
+    ),
+  );
+  const resolution = overridden.resolution;
   // A pool is never vouched for. Its numbers are auditable, but a handful of dice has so many
   // consistent outcomes that an audit constrains nothing: the model could pick eight favourable
   // faces and count them correctly. So a pool check is always the Engine's own roll.
   // Nor keep-the-highest dice (1.138), for the same reason.
-  if (resolution.kind !== "dice-sum") return false;
+  if (resolution.kind !== "dice-sum" || (requiresD20 && resolution.dice.sides !== 20)) return false;
   // A ruleset with outcome bands is never vouched for either: the band a total lands in is the
   // Engine's to read, and a record that names none is not one it wrote.
   if (resolution.outcomes) return false;
@@ -1850,6 +2093,13 @@ function rulesetVouchesFor(ruleset: SkillCheckRulesetContext, tag: SkillCheckTag
   if (tag.apply?.length) return false;
   const result = tag.resolvedResult;
   if (!result || result.resolution !== "sum") return false;
+  // Nor a check with two named dice (1.821) or a plot die (1.822): only the Engine's own throw can
+  // say which die led or what the plot die showed, whatever the record claims.
+  if (resolution.duality || tag.plot || result.duality != null || result.plotFace != null) return false;
+  // Nor one whose critical is read off the dice's own total, or that asks to move a band (1.823).
+  if (resolution.naturalTotal || tag.shift) return false;
+  // Nor one that asks for special dice (1.824): those are a pool's, and a pool is the Engine's roll.
+  if (tag.hunger != null) return false;
   // A check the character's conditions or items change is always the Engine's own: the Game Master
   // cannot have counted what it is not shown, and a bonus in dice has no one right number.
   const changed = rulesetCheckEffectsFor(
@@ -1898,19 +2148,45 @@ function rulesetVouchesFor(ruleset: SkillCheckRulesetContext, tag: SkillCheckTag
   return result.success === (autoSuccess ? true : autoFailure ? false : result.total >= result.dc);
 }
 
+/** A card's MRPG stats, in a game on MRPG classes without a ruleset; undefined otherwise. A card with no
+ *  progression yet (no fight so far) gets the stats its first fight will give it: the same seed, tree
+ *  picks and temperament, so a check before any fight never falls back to a Legacy sheet's numbers. */
+function mrpgStatsOf(
+  meta: Record<string, unknown>,
+  card: Record<string, unknown> | null | undefined,
+  preview?: { gameId: string; classic: ReadonlyMap<string, MarinaraCardClassic> },
+) {
+  const setup = (meta.gameSetupConfig ?? null) as { marinaraClasses?: unknown } | null;
+  if (setup?.marinaraClasses !== true || meta.gameRuleset != null || !card) return undefined;
+  const progression = readMarinaraCardProgression(card.marinara);
+  if (progression) return progression.fallen ? undefined : progression.stats;
+  const name = typeof card.name === "string" ? card.name.trim() : "";
+  if (!preview || !name) return undefined;
+  return createMarinaraCardProgression({
+    gameId: preview.gameId,
+    card: card as unknown as Parameters<typeof createMarinaraCardProgression>[0]["card"],
+    temperament: (gameCardTemperament(card)?.initial ??
+      partyTemperamentFallback(preview.gameId, name)) as MarinaraPartyTemperament,
+    classic: preview.classic.get(normalizeCharacterLookupName(name)),
+  }).stats;
+}
+
 /** Roll one check against an already-loaded chat context. */
 export function resolveSkillCheckWithContext(
   context: SkillCheckModifierContext,
   request: SkillCheckRequest,
   rollD20?: () => number,
   onSpend?: (key: string, live: RulesetLiveState) => void,
+  issued?: IssuedCheckDice,
 ): SkillCheckResult {
-  if (context.ruleset) return resolveRulesetSkillCheck(context.ruleset, request, rollD20, onSpend);
+  if (context.ruleset) return resolveRulesetSkillCheck(context.ruleset, request, rollD20, onSpend, issued);
   const namedRoomCheck = !!context.roomCharacters && !!request.who;
   if (namedRoomCheck) {
-    const named = context.roomCharacters!.get(normalizeCharacterLookupName(request.who!));
+    const key = uniqueCardKeyFor(context.roomCharacters!.keys(), request.who!);
+    const named = key === null ? undefined : context.roomCharacters!.get(key);
     if (!named) throw new Error("The shared Game check has no unambiguous participant card.");
-    context = { ...context, ...named };
+    // The named card's own MRPG stats, never the host's.
+    context = { ...context, mrpgStats: undefined, ...named };
   }
   const skills = context.skills;
   const rawSkillMod = skills ? (skills[request.skill] ?? skills[request.skill.toLowerCase()]) : undefined;
@@ -1921,15 +2197,20 @@ export function resolveSkillCheckWithContext(
   if (request.dc === undefined) throw new SkillCheckDifficultyError(request.skill);
   const attr = getGoverningAttribute(request.skill);
   const attrScore = readContextAttributeScore(context, attr);
+  const attrMod = context.mrpgStats
+    ? mrpgCheckModifier(context.mrpgStats[mrpgStatForSkill(request.skill)])
+    : attrScore != null
+      ? attributeModifier(attrScore)
+      : 0;
 
   const result = resolveSkillCheck({
     skill: request.skill,
     dc: request.dc,
     skillModifier: skillMod,
-    attributeModifier: attrScore != null ? attributeModifier(attrScore) : 0,
+    attributeModifier: attrMod,
     advantage: request.advantage,
     disadvantage: request.disadvantage,
-    preRolledD20: request.preRolledD20,
+    preRolledD20: submittedCheckFace(request, issued),
     rollD20,
   });
   return namedRoomCheck ? { ...result, who: request.who } : result;
@@ -2020,13 +2301,27 @@ export interface SkillCheckTagResolutionOptions {
    * The d20 faces somebody other than the Game Master threw for this turn: the player's own
    * `[dice: ...]` and the Engine's own rolls. Supplied by generation only.
    *
-   * laptop 2026-10-26: a die the Game Master wrote was honoured whenever its sums held up, so it
+   * A die the Game Master wrote was honoured whenever its sums held up, so it
    * could pick its own face. With this given, a sparse `rolls="N"` is the player's die only when N
    * is one of these, and a ruleset game's complete record is vouched for only when its dice are;
    * each face answers one check. Anything else the Engine rolls. Absent, every written die is read
    * as it always was, which is what a re-read of a saved turn needs.
    */
   issuedD20s?: readonly number[];
+  roomD20s?: ReadonlyMap<string, number[]>;
+  /**
+   * The Game Master's previous reply as saved, supplied by generation only. A `push="true"` check
+   * (1.826) takes the dice it throws again from the record in it; with none, the check is rolled
+   * afresh and nothing is pushed.
+   */
+  lastReply?: () => string | undefined;
+  /**
+   * The records a branch arm wrote earlier in this same turn, as written, each with how many times it
+   * wrote it, supplied by generation only. Each is the Engine's own roll and is left exactly as it is.
+   */
+  engineRecords?: ReadonlyMap<string, number>;
+  /** The faces those records' dice showed, as the branch arm put them into `issuedD20s`. */
+  engineDice?: readonly number[];
 }
 
 export interface SkillCheckTagResolution {
@@ -2068,6 +2363,11 @@ export interface SkillCheckTagResolution {
    */
   unknownRoller?: { count: number; written: string[] };
   /**
+   * How many pushes (1.826) found no roll to push and were settled with `reason="not-pushable"`.
+   * Counted inside `left` and `sparse`, and settled: the earlier roll stands.
+   */
+  notPushable?: number;
+  /**
    * The live sheet state after every purchase this pass paid for, when any did.
    *
    * Absent when nothing was bought, which is every game that does not use `spend=`. The caller
@@ -2103,7 +2403,7 @@ export function skillCheckCorrectionLine(result: SkillCheckResult, claimed: bool
 
 /**
  * An earlier turn as the Game Master reads it back: each check the Engine settled is a plain line
- * saying what it came to, not the record it was saved as. Cheap-GM playtest 2026-10-26: models copied
+ * saying what it came to, not the record it was saved as. Models copied
  * the saved `rolls=`/`total=`/`result=` records into new turns, picking their own dice. A check still
  * owed is left as written, and so is anything that does not read as a check.
  */
@@ -2118,6 +2418,9 @@ export function checkRecordsAsHistoryNotes(content: string): string {
     }
     if (tag.reason === "untrained") {
       return `(Engine: ${who ? `${who}'s ` : ""}${tag.skill} check not rolled: untrained.)`;
+    }
+    if (tag.reason === "not-pushable") {
+      return `(Engine: ${who ? `${who}'s ` : ""}${tag.skill} check not pushed: the last reply has no roll of it that can still be pushed.)`;
     }
     if (tag.reason === "unknown-roller") {
       return `(Engine: ${tag.skill} check not rolled: ${who ? `"${who}" does not name` : "it named no"} one party member.)`;
@@ -2208,6 +2511,7 @@ export async function resolveSkillCheckTagsInContent(
       ...(tag.upgrades != null ? { upgrade: tag.upgrades } : {}),
       ...(tag.setback != null ? { setback: tag.setback } : {}),
       ...(tag.upgradeOwn != null ? { upgradeOwn: tag.upgradeOwn } : {}),
+      ...diceAsk(tag),
       ...(tag.difficulty ? { difficulty: tag.difficulty } : {}),
       ...(tag.explode != null ? { explode: tag.explode } : {}),
       ...(tag.double != null ? { double: tag.double } : {}),
@@ -2239,6 +2543,7 @@ export async function resolveSkillCheckTagsInContent(
         ...(tag.upgrades != null ? { upgrades: tag.upgrades } : {}),
         ...(tag.setback != null ? { setback: tag.setback } : {}),
         ...(tag.upgradeOwn != null ? { upgradeOwn: tag.upgradeOwn } : {}),
+        ...diceAsk(tag),
         ...(tag.spend ? { spend: tag.spend } : {}),
         ...(tag.useEntry ? { useEntry: tag.useEntry } : {}),
         ...(tag.apply?.length ? { apply: tag.apply } : {}),
@@ -2247,6 +2552,20 @@ export async function resolveSkillCheckTagsInContent(
     );
   /** Pool checks the resolver could not roll, written back without the numbers they claimed. */
   const stripped: Array<{ start: number; end: number; replacement: string }> = [];
+  // Pushes (1.826) that found no roll to push, settled with the reason on the ask.
+  let notPushable = 0;
+  const notPushableAsk = (tag: SkillCheckTag) =>
+    serializeSparseSkillCheckTag(
+      {
+        skill: tag.skill,
+        dc: tag.dc,
+        advantage: tag.advantage,
+        disadvantage: tag.disadvantage,
+        declaredDice: tag.declaredDice,
+        ...claimedSystem(tag),
+      },
+      { ...(askExtras(tag) ?? {}), reason: "not-pushable" },
+    );
   let trusted = 0;
   let left = 0;
 
@@ -2267,11 +2586,18 @@ export async function resolveSkillCheckTagsInContent(
 
   /** What is left of the dice issued for this turn, spent one check at a time. */
   const issued = options.issuedD20s ? [...options.issuedD20s] : null;
+  // What a branch arm rolled this turn answers its own check and no other, wherever in the reply
+  // another tag sits, so its dice are spent before any tag is read. The arm names the faces it put in
+  // the list, and each is taken on its own: one already gone does not keep the rest.
+  if (issued) for (const face of options.engineDice ?? []) takeIssuedD20s(issued, [face]);
+  // Each of its records is passed over as many times as the arm wrote it, and no more: a copy the
+  // model wrote of the same text is read like any other written record.
+  const engineRecords = new Map(options.engineRecords ?? []);
   /** The outcome each tag's own `result=` claimed, by where the tag starts, for the correction below. */
   const claims = new Map<number, boolean>();
   let corrected = 0;
   /** The record the Engine writes, and where its outcome is not the one the model wrote and narrated,
-   *  a line saying so right after it (cheap-GM playtest 2026-10-26: a check re-rolled for a wrong
+   *  a line saying so right after it (a check re-rolled for a wrong
    *  modifier came out 22, a success, and the reply still told it as the failure the model had
    *  written). The narration is the model's and is not rewritten; the record and this line are the
    *  Engine's, and the next turn reads both. */
@@ -2295,7 +2621,15 @@ export async function resolveSkillCheckTagsInContent(
         left += 1;
         continue;
       }
-      // ── The sighted pool's attachment point ──
+      // A record a branch arm wrote this turn is the Engine's own roll: never rolled a second time.
+      const written = engineRecords.get(match[0]) ?? 0;
+      if (written > 0) {
+        engineRecords.set(match[0], written - 1);
+        trusted += 1;
+        left += 1;
+        continue;
+      }
+      // The sighted pool's attachment point
       // Placed BEFORE the two short-circuits below on purpose. A pool tag arrives either
       // complete (its own numbers, which are never believed) or sparse with a `rolls=` the
       // sparse path would otherwise adopt as a player-submitted die. Both readers return
@@ -2328,24 +2662,40 @@ export async function resolveSkillCheckTagsInContent(
         left += 1;
         continue;
       }
-      // A `rolls="N"` on a sparse check is the player's die only when the player threw it this turn.
-      if (tag.preRolledD20 !== undefined && issued && !takeIssuedD20s(issued, [tag.preRolledD20])) {
-        logger.info(
-          "[game/skill-check] rolls=%d on %s is no die thrown this turn for chat %s; the Engine rolls it",
-          tag.preRolledD20,
-          tag.skill,
-          options.chatId ?? "unknown",
-        );
-        tag = { ...tag, preRolledD20: undefined };
-      }
       if (options.rulesetPinned) {
         deferred.push({ start: match.index, end: match.index + match[0].length, tag });
         continue;
       }
+      // This game pins no ruleset, so a record that says what only a ruleset's roll can is the model's
+      // claim: its numbers are dropped and the Engine rolls the check, or keeps only the ask where it
+      // cannot roll it either, so the text saved does not read back as a result.
+      if (claimsRulesetDice(tag)) {
+        tag = { ...tag, resolvedResult: undefined, shift: undefined };
+        if (!isEngineRollableSkillCheckTag(tag) || !isResolvableSkillCheckRequest(toRequest(tag))) {
+          stripped.push({
+            start: match.index,
+            end: match.index + match[0].length,
+            // The ask keeps the dice and the system it named, so nothing rolls it as a d20 later.
+            replacement: serializeSparseSkillCheckTag(
+              {
+                skill: tag.skill,
+                dc: tag.dc,
+                advantage: tag.advantage,
+                disadvantage: tag.disadvantage,
+                declaredDice: tag.declaredDice,
+                declaredResolution: tag.declaredResolution,
+              },
+              askExtras(tag),
+            ),
+          });
+          left += 1;
+          continue;
+        }
+      }
       // Only a ruleset's own condition or item fails a save without a roll, and this game pins none,
       // so a record that says so is the model's claim: the ask survives, the claimed outcome does not.
       // (A ruleset game decides it again from the sheet, which never vouches for a record with no dice.)
-      if (tag.resolvedResult?.automatic) {
+      if (claimsNoDice(tag)) {
         stripped.push({
           start: match.index,
           end: match.index + match[0].length,
@@ -2392,6 +2742,7 @@ export async function resolveSkillCheckTagsInContent(
         advantage: tag.advantage,
         disadvantage: tag.disadvantage,
         preRolledD20: tag.preRolledD20,
+        ...(options.roomD20s && tag.who ? { who: tag.who } : {}),
       };
       if (!isResolvableSkillCheckRequest(request)) {
         logger.debug(
@@ -2414,8 +2765,16 @@ export async function resolveSkillCheckTagsInContent(
         // ruleset might have rolled goes back sparse through the catch below; a tag that names
         // another system outright is left exactly as written.
         for (const entry of deferred) {
-          if (entry.tag.declaredResolution != null && entry.tag.declaredResolution !== "sum") left += 1;
-          else pending.push({ start: entry.start, end: entry.end, request: toRequest(entry.tag), tag: entry.tag });
+          // One that claims what only a ruleset's roll can give is not left: it goes back as an ask.
+          if (
+            entry.tag.declaredResolution != null &&
+            entry.tag.declaredResolution !== "sum" &&
+            !claimsRulesetDice(entry.tag)
+          ) {
+            left += 1;
+          } else {
+            pending.push({ start: entry.start, end: entry.end, request: toRequest(entry.tag), tag: entry.tag });
+          }
         }
         keepWho = true;
         throw err;
@@ -2441,10 +2800,35 @@ export async function resolveSkillCheckTagsInContent(
         // member the narration gives it to, and the record says so.
         const inferredWho = ruleset && !tag.who ? inferRulesetCheckWho(ruleset, content, entry) : undefined;
         if (inferredWho) tag = { ...tag, who: inferredWho };
+        // A push (1.826) written with no difficulty is rolled against the one of the roll it pushes.
+        if (ruleset && tag.push && tag.dc === undefined && !tag.difficulty) {
+          const earlier = rulesetPushableRoll(ruleset.definition, tag, options.lastReply?.(), rulesetRollerOf(ruleset));
+          if (earlier?.dc !== undefined) tag = { ...tag, dc: earlier.dc };
+        }
+        // A: a push (1.826) that finds no roll to push is settled here, before anything could roll it
+        // afresh or leave it as an ask the client cannot send: a whole-party push among them, since no
+        // one record is the party's.
+        if (
+          ruleset &&
+          tag.push &&
+          !tag.resolvedResult &&
+          rulesetDeclaresPush(ruleset.definition) &&
+          (tag.reason === "not-pushable" ||
+            !rulesetPushableRoll(ruleset.definition, tag, options.lastReply?.(), rulesetRollerOf(ruleset)))
+        ) {
+          stripped.push({
+            start: entry.start,
+            end: entry.end,
+            replacement: notPushableAsk(tag),
+          });
+          notPushable += 1;
+          left += 1;
+          continue;
+        }
         const request = toRequest(tag, ruleset?.definition);
         // A record claiming a save failed without a roll carries no dice to vouch for and a label no
         // ruleset throws, so it is always the Engine's to decide again from the sheet.
-        const claimsNoRoll = !!tag.resolvedResult?.automatic;
+        const claimsNoRoll = claimsNoDice(tag);
         // The numbers must be the sheet's, and the dice somebody else's: the player's, or the Engine's.
         // A check with no one party member to roll it is refused below, whatever it carries: a flat die
         // is not the roll the story asked of a hero.
@@ -2458,21 +2842,22 @@ export async function resolveSkillCheckTagsInContent(
           !group &&
           isRulesetRollableSkillCheckTag(tag, ruleset.definition) &&
           rulesetCheckRollerRefused(ruleset, tag.who);
+        const refused = !!ruleset && !group && rulesetRefusesUntrained(ruleset, request);
         const vouched =
           !!ruleset &&
           !noRoller &&
           !group &&
-          rulesetVouchesFor(ruleset, tag) &&
-          (!issued || takeIssuedD20s(issued, tag.resolvedResult!.rolls));
+          !refused &&
+          rulesetVouchesFor(ruleset, tag, issued !== null) &&
+          (!issued || takeIssuedD20s(issued, tag.resolvedResult!.rolls, options.roomD20s, tag.who));
         const owesRoll = ruleset
           ? claimsNoRoll || (!vouched && isRulesetRollableSkillCheckTag(tag, ruleset.definition))
-          : !tag.resolvedResult && isEngineRollableSkillCheckTag(tag);
+          : (!tag.resolvedResult || claimsRulesetDice(tag)) && isEngineRollableSkillCheckTag(tag);
         // A check the character cannot attempt untrained is refused below whatever it carries: no
         // numbers, dice or difficulty the Game Master wrote on it gets it past the sheet.
-        const refused = !!ruleset && !group && rulesetRefusesUntrained(ruleset, request);
         if (noRoller || refused || (owesRoll && isResolvableSkillCheckRequest(request, ruleset?.definition))) {
           pending.push({ start: entry.start, end: entry.end, request, tag });
-        } else if ((owesRoll || claimsNoRoll) && tag.resolvedResult) {
+        } else if ((owesRoll || claimsNoRoll || claimsRulesetDice(tag)) && tag.resolvedResult) {
           // This ruleset's own kind of check, carrying numbers the sheet does not vouch for, that
           // cannot be rolled either (an out-of-bounds DC, say). The ask survives; the claimed
           // outcome does not, exactly as a roll that could not happen is saved.
@@ -2487,6 +2872,7 @@ export async function resolveSkillCheckTagsInContent(
                 disadvantage: tag.disadvantage,
                 // The "0dN" of a record that claims no roll labels no dice anybody would throw.
                 declaredDice: claimsNoRoll ? undefined : tag.declaredDice,
+                ...claimedSystem(tag),
               },
               askExtras(tag),
             ),
@@ -2501,7 +2887,14 @@ export async function resolveSkillCheckTagsInContent(
 
     if (pending.length === 0) {
       if (stripped.length === 0) return { content, resolved: 0, trusted, left, sparse: 0 };
-      return { content: rewrite(() => ""), resolved: 0, trusted, left, sparse: stripped.length };
+      return {
+        content: rewrite(() => ""),
+        resolved: 0,
+        trusted,
+        left,
+        sparse: stripped.length,
+        ...(notPushable > 0 ? { notPushable } : {}),
+      };
     }
 
     const context = loadedContext ?? (await options.loadContext());
@@ -2531,6 +2924,10 @@ export async function resolveSkillCheckTagsInContent(
     let untrained = 0;
     // Checks that pick out no one party member to roll them, by the `who=` each wrote.
     const unknownRoller: string[] = [];
+    // Of the pending entries, pushes settled as not pushed while rolling (the rest were settled above).
+    let pushRefused = 0;
+    // The earlier records this reply's pushes have already thrown again (1.826).
+    const pushesUsed = new Set<number>();
     const rolled = rewrite((entry) => {
       // A pool check bound before the ruleset was loaded may have named its difficulty by a ladder
       // step; it is read now, with the ruleset in hand, so the pool serves it like any other check.
@@ -2544,6 +2941,27 @@ export async function resolveSkillCheckTagsInContent(
           entry.tag = { ...entry.tag, who: inferred };
         }
       }
+      // A push (1.826) is only ever the earlier roll thrown again. Where the ruleset lets a roll be
+      // pushed, or the push names no difficulty to roll a fresh check against, one that finds no roll
+      // to push is settled as not pushed: rolled afresh it would beat a push, and it would make a
+      // second push of the same roll a free new roll. A whole-party push finds none: no one record is
+      // the party's.
+      // A push a `[branch:]` arm already settled as not pushed stays settled (2).
+      const pushOf =
+        context.ruleset && entry.tag.push && entry.tag.reason !== "not-pushable"
+          ? rulesetPushableRoll(
+              context.ruleset.definition,
+              { ...entry.tag, who: request.who },
+              options.lastReply?.(),
+              rulesetRollerOf(context.ruleset),
+              pushesUsed,
+            )
+          : undefined;
+      if (entry.tag.push && !pushOf && (request.dc === undefined || rulesetDeclaresPush(context.ruleset?.definition))) {
+        notPushable += 1;
+        pushRefused += 1;
+        return notPushableAsk({ ...entry.tag, dc: entry.request.dc });
+      }
       const groupRollers = context.ruleset ? rulesetGroupCheckRollers(context.ruleset, request.who) : undefined;
       if (groupRollers && request.dc !== undefined) {
         const group = resolveRulesetGroupCheck(context, request, groupRollers, options.rollD20);
@@ -2551,7 +2969,13 @@ export async function resolveSkillCheckTagsInContent(
         const { who: _party, ...extras } = askExtras(entry.tag) ?? {};
         return serializeRulesetGroupCheck(request, group, extras);
       }
-      if (!groupRollers && context.ruleset && rulesetCheckRollerRefused(context.ruleset, request.who)) {
+      // Refuse only the ambiguous check before it takes a die. The other players still roll.
+      const refusedRoller = context.ruleset
+        ? !groupRollers && rulesetCheckRollerRefused(context.ruleset, request.who)
+        : context.roomCharacters &&
+          request.who &&
+          uniqueCardKeyFor(context.roomCharacters.keys(), request.who) === null;
+      if (refusedRoller) {
         unknownRoller.push(request.who?.trim() ?? "");
         return serializeSparseSkillCheckTag(
           {
@@ -2560,6 +2984,7 @@ export async function resolveSkillCheckTagsInContent(
             advantage: request.advantage,
             disadvantage: request.disadvantage,
             declaredDice: entry.tag.declaredDice,
+            ...claimedSystem(entry.tag),
           },
           { ...(askExtras(entry.tag) ?? {}), reason: "unknown-roller" },
         );
@@ -2573,6 +2998,7 @@ export async function resolveSkillCheckTagsInContent(
             advantage: request.advantage,
             disadvantage: request.disadvantage,
             declaredDice: entry.tag.declaredDice,
+            ...claimedSystem(entry.tag),
           },
           { ...(askExtras(entry.tag) ?? {}), reason: "untrained" },
         );
@@ -2585,6 +3011,7 @@ export async function resolveSkillCheckTagsInContent(
             advantage: request.advantage,
             disadvantage: request.disadvantage,
             declaredDice: entry.tag.declaredDice,
+            ...claimedSystem(entry.tag),
           },
           askExtras(entry.tag),
         );
@@ -2612,11 +3039,38 @@ export async function resolveSkillCheckTagsInContent(
             advantage: request.advantage,
             disadvantage: request.disadvantage,
             declaredDice: entry.tag.declaredDice,
+            ...claimedSystem(entry.tag),
           },
           askExtras(entry.tag),
         );
       }
-      const result = resolveSkillCheckWithContext(context, request, options.rollD20, onSpend);
+      // A push repeats the earlier roll: nothing is spent, used, applied or added to it.
+      const result = resolveSkillCheckWithContext(
+        context,
+        pushOf
+          ? {
+              ...request,
+              pushOf,
+              spend: undefined,
+              useEntry: undefined,
+              apply: undefined,
+              bonusDice: undefined,
+              reroll: undefined,
+              gear: undefined,
+            }
+          : request,
+        options.rollD20,
+        onSpend,
+        { issuedD20s: issued, roomD20s: options.roomD20s },
+      );
+      // C: the roller declines a push its own check cannot make (an override with no push, an earlier
+      // roll this pool could not have made). That roll was a fresh one, so it is not kept.
+      if (pushOf && result.pushed === undefined && !result.automatic) {
+        notPushable += 1;
+        pushRefused += 1;
+        return notPushableAsk({ ...entry.tag, dc: entry.request.dc });
+      }
+      if (pushOf?.at !== undefined && result.pushed !== undefined) pushesUsed.add(pushOf.at);
       results.push(result);
       // The result carries what the roll applied (who, the other ability, the dice added), so a
       // saved turn says exactly that. None of it is set outside a ruleset game, byte for byte.
@@ -2626,6 +3080,13 @@ export async function resolveSkillCheckTagsInContent(
       logger.info(
         "[game/skill-check] %d re-rolled check(s) came out unlike the outcome the model wrote for chat %s; a correction line follows each",
         corrected,
+        options.chatId ?? "unknown",
+      );
+    }
+    if (notPushable > 0) {
+      logger.debug(
+        "[game/skill-check] %d push(es) found no roll in the previous reply to push for chat %s",
+        notPushable,
         options.chatId ?? "unknown",
       );
     }
@@ -2641,11 +3102,12 @@ export async function resolveSkillCheckTagsInContent(
     return {
       content: rolled,
       results,
-      resolved: pending.length - overflowed - unread - untrained - refusedRoller,
+      resolved: pending.length - overflowed - unread - untrained - refusedRoller - pushRefused,
       trusted,
-      left: left + overflowed + unread + untrained + refusedRoller,
-      sparse: overflowed + unread + untrained + refusedRoller + stripped.length,
+      left: left + overflowed + unread + untrained + refusedRoller + pushRefused,
+      sparse: overflowed + unread + untrained + refusedRoller + pushRefused + stripped.length,
       ...(untrained > 0 ? { untrained } : {}),
+      ...(notPushable > 0 ? { notPushable } : {}),
       ...(refusedRoller > 0 ? { unknownRoller: { count: refusedRoller, written: unknownRoller } } : {}),
       ...(corrected > 0 ? { corrected } : {}),
       ...(spentLive ? { live: spentLive } : {}),
@@ -2672,7 +3134,14 @@ export async function resolveSkillCheckTagsInContent(
     // function never got far enough to know better.
     if (pending.length === 0) {
       if (stripped.length === 0) return { content, resolved: 0, trusted, left, sparse: 0 };
-      return { content: rewrite(() => ""), resolved: 0, trusted, left, sparse: stripped.length };
+      return {
+        content: rewrite(() => ""),
+        resolved: 0,
+        trusted,
+        left,
+        sparse: stripped.length,
+        ...(notPushable > 0 ? { notPushable } : {}),
+      };
     }
     // Otherwise: pure string work over tags already parsed above, so the honest
     // path cannot fail its way back into saving the model's numbers.
@@ -2685,6 +3154,7 @@ export async function resolveSkillCheckTagsInContent(
           disadvantage: entry.request.disadvantage,
           preRolledD20: entry.request.preRolledD20,
           declaredDice: entry.tag.declaredDice,
+          ...claimedSystem(entry.tag),
         },
         askExtras(entry.tag),
       ),
@@ -2695,6 +3165,7 @@ export async function resolveSkillCheckTagsInContent(
       trusted,
       left: left + pending.length,
       sparse: pending.length + stripped.length,
+      ...(notPushable > 0 ? { notPushable } : {}),
     };
   }
 }
@@ -2767,6 +3238,7 @@ export function boundPoolCheckRequest(tag: SkillCheckTag): SkillCheckRequest | n
     ...(tag.upgrades != null ? { upgrades: tag.upgrades } : {}),
     ...(tag.setback != null ? { setback: tag.setback } : {}),
     ...(tag.upgradeOwn != null ? { upgradeOwn: tag.upgradeOwn } : {}),
+    ...diceAsk(tag),
     // The step a difficulty was named by still sets a pool's target, and the faces a check moved
     // are the same ask, so whichever path rolls it rolls what the tag asked for.
     ...(tag.difficulty ? { difficulty: tag.difficulty } : {}),
@@ -2847,4 +3319,58 @@ function readClaimedRolls(body: string): number[] {
     .split(/[|,]/)
     .map((entry) => Number.parseInt(entry.trim(), 10))
     .filter((entry) => Number.isFinite(entry));
+}
+
+/**
+ * Rewrite the first check tag in a saved message that still owes a real roll.
+ *
+ * "Owes a roll" is the shared reader's verdict, not a `result=` grep. The grep
+ * was the bug: a GM that wrote a complete tag with broken arithmetic had its
+ * numbers thrown out by the client audit and re-rolled here, and then this
+ * function refused to touch the tag because it carried a `result=` — so the
+ * honest roll reached the dice card while the invention stayed in the
+ * transcript for the next turn to read back as fact. `parseSkillCheckTagBody`
+ * returns `resolvedResult` only for numbers that survive that same audit, so a
+ * tag it cannot vouch for is exactly the tag this may overwrite.
+ *
+ * A tag the shared reader cannot read at all is now left alone rather than
+ * overwritten. The caller always arrives holding a tag the client parsed, so
+ * the target is always readable; the old attribute-grep could reach past it and
+ * clobber an unrelated malformed tag standing earlier in the same message.
+ *
+ * A tag naming a system the engine does not implement is left alone too. Failing
+ * the audit is not permission to answer a dice pool with a d20 — this endpoint
+ * only ever rolls one, so overwriting the pool would be the engine substituting
+ * its own rules for the GM's in the saved message.
+ */
+export function replaceFirstUnresolvedSkillCheckTag(
+  content: string,
+  request: { skill: string; dc?: number; difficulty?: string },
+  result: SkillCheckResult,
+): string {
+  const sameDifficulty = (tag: { dc?: number; difficulty?: string }) =>
+    request.dc !== undefined
+      ? tag.dc === request.dc
+      : tag.dc === undefined &&
+        (tag.difficulty ?? "").trim().toLowerCase() === (request.difficulty ?? "").trim().toLowerCase();
+  let replaced = false;
+  return content.replace(createSkillCheckTagRegex(), (fullTag, body: string) => {
+    if (replaced) return fullTag;
+
+    const tag = parseSkillCheckTagBody(body);
+    if (!tag || tag.resolvedResult) return fullTag;
+    if (!isEngineRollableSkillCheckTag(tag)) return fullTag;
+    // Settled: the character could not attempt it, and a later roll of the same skill is a new check.
+    if (tag.reason) return fullTag;
+    if (tag.skill.trim().toLowerCase() !== request.skill.trim().toLowerCase()) return fullTag;
+    // The same ask: the same number, or, for a check that named only its ladder step, the same step.
+    if (!sameDifficulty(tag)) return fullTag;
+    // Set by a ruleset game only: the tag must then be that character's own.
+    if (result.who && (tag.who ?? "").trim().toLowerCase() !== result.who.trim().toLowerCase()) return fullTag;
+
+    replaced = true;
+    // The result holds what the roll applied of `with=` and `bonus=`, so the record needs nothing
+    // from the tag.
+    return serializeResolvedSkillCheckTag(result);
+  });
 }

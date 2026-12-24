@@ -1,21 +1,25 @@
-// ──────────────────────────────────────────────
-// Regex Scripts — Prompt Application
-// ──────────────────────────────────────────────
-import { applyRegexReplacement, isPatternSafe, resolveRegexPatternLiteralMacros } from "@marinara-engine/shared";
+import {
+  applyRegexScriptReplacement,
+  isPatternSafe,
+  resolveRegexPatternLiteralMacros,
+  type RegexApplyMode,
+  finiteNumberOrNull,
+  isTrueFlag,
+} from "@marinara-engine/shared";
 import { logger } from "../../lib/logger.js";
 import { vmRegexReplaceGuard } from "../lorebook/regex-timeout.js";
 
 type RegexPlacement = "ai_output" | "user_input";
-type RegexApplyMode = "prompt" | "display" | "both";
-
 type RegexScriptLike = {
   id?: unknown;
   name?: unknown;
   enabled?: unknown;
+  pausedByFolder?: boolean;
   findRegex?: unknown;
   flags?: unknown;
   replaceString?: unknown;
   trimStrings?: unknown;
+  trimScope?: unknown;
   placement?: unknown;
   promptOnly?: unknown;
   applyMode?: unknown;
@@ -43,18 +47,10 @@ type ApplyRegexScriptOptions = {
   targetedOnly?: boolean;
 };
 
-function isEnabled(value: unknown): boolean {
-  return value === true || value === "true";
-}
-
-function isPromptOnly(value: unknown): boolean {
-  return value === true || value === "true";
-}
-
 function getApplyMode(script: RegexScriptLike): RegexApplyMode {
   return script.applyMode === "prompt" || script.applyMode === "display" || script.applyMode === "both"
     ? script.applyMode
-    : isPromptOnly(script.promptOnly)
+    : isTrueFlag(script.promptOnly)
       ? "prompt"
       : "display";
 }
@@ -94,10 +90,6 @@ function parseStringArray(value: unknown): string[] {
   }
 }
 
-function depthValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 function resolveScriptString(value: string, options: ApplyRegexScriptOptions | undefined): string {
   return options?.resolveMacros ? options.resolveMacros(value, options.randomSeed) : value;
 }
@@ -134,7 +126,7 @@ export function applyRegexScriptsToPromptText(
 ): string {
   let result = text;
   for (const script of scripts) {
-    if (!isEnabled(script.enabled)) continue;
+    if (!isTrueFlag(script.enabled)) continue;
     const applyMode = getApplyMode(script);
     if (applyMode !== "prompt" && applyMode !== "both") continue;
     const placements = parsePlacement(script.placement);
@@ -145,6 +137,7 @@ export function applyRegexScriptsToPromptText(
     if (!placements.includes(placement)) continue;
 
     const targetCharacterIds = parseStringArray(script.targetCharacterIds);
+    if (script.pausedByFolder && targetCharacterIds.length === 0) continue;
     if (options?.targetedOnly && targetCharacterIds.length === 0) continue;
     if (targetCharacterIds.length > 0) {
       const targetCharacterId = options?.targetCharacterId;
@@ -156,8 +149,8 @@ export function applyRegexScriptsToPromptText(
       if (!targetPromptPresetId || !targetPromptPresetIds.includes(targetPromptPresetId)) continue;
     }
 
-    const minDepth = depthValue(script.minDepth);
-    const maxDepth = depthValue(script.maxDepth);
+    const minDepth = finiteNumberOrNull(script.minDepth);
+    const maxDepth = finiteNumberOrNull(script.maxDepth);
     if (minDepth != null && depth < minDepth) continue;
     if (maxDepth != null && depth > maxDepth) continue;
 
@@ -172,11 +165,11 @@ export function applyRegexScriptsToPromptText(
       const re = new RegExp(findRegex, flags);
       const replacement = typeof script.replaceString === "string" ? script.replaceString : "";
       if (!vmRegexReplaceGuard(re, result)) continue;
-      result = applyRegexReplacement(result, re, replacement, (value) => resolveScriptString(value, options));
-      for (const trim of parseTrimStrings(script.trimStrings)) {
-        const resolvedTrim = resolveScriptString(trim, options);
-        if (resolvedTrim) result = result.split(resolvedTrim).join("");
-      }
+      result = applyRegexScriptReplacement(result, re, replacement, {
+        trimStrings: parseTrimStrings(script.trimStrings),
+        trimScope: script.trimScope,
+        resolve: (value) => resolveScriptString(value, options),
+      });
     } catch {
       /* invalid regex — skip */
     }

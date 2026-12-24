@@ -1,12 +1,10 @@
-// ──────────────────────────────────────────────
-// Utility: API Key Encryption
-// ──────────────────────────────────────────────
 import { logger } from "../lib/logger.js";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join } from "../platform/host-path.js";
 import { DATA_DIR } from "./data-dir.js";
 import { getEncryptionKeyOverride } from "../config/runtime-config.js";
+import { readKeyFile, restrictKeyFile, saveNewKeyFile } from "../platform/encryption-key-file.js";
+import { makeFolderSync } from "../platform/files.js";
 
 const ALGORITHM = "aes-256-gcm";
 const REQUIRED_KEY_BYTES = 32; // AES-256 requires a 32-byte key.
@@ -54,25 +52,26 @@ function getEncryptionKey(): Buffer {
 
   // 2. Check for persisted key in data dir
   const keyPath = join(DATA_DIR, ".encryption-key");
-  if (existsSync(keyPath)) {
-    const stored = readFileSync(keyPath, "utf-8").trim();
-    if (stored) {
-      const decoded = decodeEncryptionKey(stored);
-      if (!decoded) {
-        throw new Error(
-          `Encryption key file at ${keyPath} is corrupt (expected 64 hexadecimal characters). ` +
-            `Restore it from a backup, or delete it to generate a new key — existing saved API keys will then need to be re-entered.`,
-        );
-      }
-      cachedKey = decoded;
-      return cachedKey;
+  const stored = readKeyFile(keyPath);
+  if (stored) {
+    const decoded = decodeEncryptionKey(stored);
+    if (!decoded) {
+      throw new Error(
+        `Encryption key file at ${keyPath} is corrupt (expected 64 hexadecimal characters). ` +
+          `Restore it from a backup, or delete it to generate a new key — existing saved API keys will then need to be re-entered.`,
+      );
     }
+    cachedKey = decoded;
+    restrictKeyFile(keyPath);
+    return cachedKey;
   }
 
   // 3. Auto-generate and persist a new key
   const newKey = randomBytes(32);
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(keyPath, newKey.toString("hex") + "\n", { mode: 0o600 });
+  makeFolderSync(DATA_DIR);
+  // Another start saved a key after the check above: use that one.
+  if (!saveNewKeyFile(keyPath, newKey.toString("hex") + "\n")) return getEncryptionKey();
+  restrictKeyFile(keyPath);
   logger.info("[CRYPTO] No ENCRYPTION_KEY found — generated and saved to %s", keyPath);
   cachedKey = newKey;
   return cachedKey;
@@ -95,7 +94,6 @@ export function encryptApiKey(plaintext: string): string {
   return `${iv.toString("hex")}:${encrypted}:${authTag}`;
 }
 
-/** Decrypt an encrypted API key string. */
 export function decryptApiKey(encrypted: string): string {
   if (!encrypted) return "";
   const key = getEncryptionKey();

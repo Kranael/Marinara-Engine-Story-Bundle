@@ -1,13 +1,11 @@
-// ──────────────────────────────────────────────
 // Echo Chamber Overlay — compact translucent stream-chat widget
 // Messages appear one-by-one with a short stream-chat delay, auto-scrolling.
 // Positions itself within the chat area, respecting sidebar, right panel,
 // HUD widget position (top/left/right), and the top bar.
-// ──────────────────────────────────────────────
 import { useRef, useEffect, useMemo, useState, useCallback, type CSSProperties } from "react";
 import { MessageCircle, Trash2, RefreshCw } from "lucide-react";
 import { useAgentStore } from "../../stores/agent.store";
-import { useUIStore } from "../../stores/ui.store";
+import { selectSidebarShown, useUIStore } from "../../stores/ui.store";
 import type { EchoChamberSide } from "../../stores/ui.store";
 import { useChatStore } from "../../stores/chat.store";
 import { hasActiveTextSelection } from "../../lib/text-selection";
@@ -190,7 +188,10 @@ function CornerPicker({
   );
 }
 
-export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelProps) {
+export function EchoChamberPanel({ hiddenOnMobile: hiddenByChat = false }: EchoChamberPanelProps) {
+  // Read sidebar state here, not in the chat surface, so a sidebar toggle does not re-render every message.
+  const sidePanelOpen = useUIStore((s) => selectSidebarShown(s) || s.rightPanelOpen);
+  const hiddenOnMobile = hiddenByChat || sidePanelOpen;
   const { t: localizeUi } = useUiTranslation();
   const activeChatId = useChatStore((s) => s.activeChatId);
   const echoChamberSide = useUIStore((s) =>
@@ -244,7 +245,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
     return normalizeEchoChamberMessageDelaySeconds(parseAgentSettingsRecord(config?.settings).messageDelaySeconds);
   }, [agentConfigs]);
 
-  // ── Timed reveal: show one more message after each short chat-like delay ──
+  // Timed reveal: show one more message after each short chat-like delay
   // visibleCount and baseline live in the Zustand store so they survive
   // component remounts (e.g. when the panel is toggled or the HUD re-renders).
   const visibleCount = useAgentStore((s) => s.echoVisibleCount);
@@ -253,7 +254,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
   const revealNextEchoMessage = useAgentStore((s) => s.revealNextEchoMessage);
   const setEchoBaseline = useAgentStore((s) => s.setEchoBaseline);
 
-  // ── Load persisted echo messages when chat changes ──
+  // Load persisted echo messages when chat changes
   const setEchoMessages = useAgentStore((s) => s.setEchoMessages);
   const clearEchoMessages = useAgentStore((s) => s.clearEchoMessages);
   const echoLoadedChatId = useAgentStore((s) => s.echoLoadedChatId);
@@ -334,7 +335,6 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
     }
   }, [activeChatId, streamingChatId, visibleCount]);
 
-  // Name → color map
   const nameColorMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const msg of echoMessages) {
@@ -348,7 +348,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
     return map;
   }, [echoMessages]);
 
-  // ── Compute position style relative to the chat area container ──
+  // Compute position style relative to the chat area container
   const [posStyle, setPosStyle] = useState<CSSProperties>({});
   const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.innerWidth < 768);
   const minimized = savedLayout?.minimized ?? !echoChamberOpen;

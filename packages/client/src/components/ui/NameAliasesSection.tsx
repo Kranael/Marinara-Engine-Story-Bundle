@@ -1,8 +1,15 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
+import { HelpTooltip } from "./HelpTooltip";
+import { Button } from "./Button";
 
+/**
+ * "Other names" (stored as `nameAliases`): nicknames, full names and titles a card also goes by.
+ * Sits beside Tags in Basics of the character and persona editors, in the same chip box.
+ */
 interface NameAliasesSectionProps {
+  kind: "character" | "persona";
   aliases: string[];
   onChange: (aliases: string[]) => void;
   nameColor?: string;
@@ -31,10 +38,10 @@ function NameAliasInput({ existing, onAdd }: { existing: string[]; onAdd: (alias
   };
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
+    <>
       <input
         type="text"
-        aria-label={localizeUi("ui.characters.colorstab.nameAliases")}
+        aria-label={localizeUi("ui.cards.otherNames.label")}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
@@ -43,83 +50,77 @@ function NameAliasInput({ existing, onAdd }: { existing: string[]; onAdd: (alias
             submit();
           }
         }}
-        placeholder={localizeUi("ui.characters.colorstab.nameAliasesPlaceholder")}
-        className="w-full min-w-0 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[0.6875rem] text-[var(--foreground)] outline-none focus:border-[var(--primary)]"
-        autoFocus={false}
+        placeholder={localizeUi("ui.cards.otherNames.placeholder")}
+        className="mari-editor-chipbox-input"
       />
-      <button
-        type="button"
-        onClick={submit}
-        disabled={!value.trim()}
-        className="mari-editor-action mari-editor-action--accent mari-editor-action--primary rounded-xl px-3 py-1 text-[0.625rem]"
-      >
-        {localizeUi("ui.characters.colorstab.nameAliasesAdd")}
-      </button>
-    </div>
+      {value.trim() && (
+        <Button onClick={submit} size="compact" selected>
+          {localizeUi("ui.cards.otherNames.add")}
+        </Button>
+      )}
+    </>
   );
 }
 
-export function NameAliasesSection({ aliases, onChange, nameColor }: NameAliasesSectionProps) {
+export function NameAliasesSection({ kind, aliases, onChange, nameColor }: NameAliasesSectionProps) {
   const { t: localizeUi } = useTranslation();
 
   return (
-    <div className="space-y-2">
-      <label className="block text-[0.6875rem] font-medium text-[var(--foreground)]">
-        {localizeUi("ui.characters.colorstab.nameAliases")}
-      </label>
-      <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-        {localizeUi("ui.characters.colorstab.nameAliasesDescription")}
-      </p>
+    <div className="mari-editor-labeled" data-card-field="other-names">
+      <span className="mari-editor-label inline-flex items-center gap-1">
+        {localizeUi("ui.cards.otherNames.label")}{" "}
+        <HelpTooltip
+          text={localizeUi(
+            kind === "character" ? "ui.cards.otherNames.helpCharacter" : "ui.cards.otherNames.helpPersona",
+          )}
+        />
+      </span>
 
-      {aliases.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {aliases.map((alias, idx) => (
+      <div className="mari-editor-chipbox">
+        {aliases.map((alias, idx) => (
+          <span key={`${alias}-${idx}`} className="mari-chrome-control mari-chrome-control--compact">
             <span
-              key={`${alias}-${idx}`}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[0.625rem] text-[var(--foreground)]"
+              className="font-medium"
+              style={
+                nameColor
+                  ? nameColor.includes("gradient(")
+                    ? {
+                        backgroundImage: nameColor,
+                        backgroundRepeat: "no-repeat",
+                        backgroundSize: "100% 100%",
+                        WebkitBackgroundClip: "text",
+                        WebkitTextFillColor: "transparent",
+                        backgroundClip: "text",
+                        color: "transparent",
+                      }
+                    : { color: nameColor }
+                  : undefined
+              }
             >
-              <span
-                className="font-medium"
-                style={
-                  nameColor
-                    ? nameColor.includes("gradient(")
-                      ? {
-                          backgroundImage: nameColor,
-                          backgroundRepeat: "no-repeat",
-                          backgroundSize: "100% 100%",
-                          WebkitBackgroundClip: "text",
-                          WebkitTextFillColor: "transparent",
-                          backgroundClip: "text",
-                          color: "transparent",
-                        }
-                      : { color: nameColor }
-                    : undefined
-                }
-              >
-                {alias}
-              </span>
-              <button
-                type="button"
-                aria-label={localizeUi("ui.characters.colorstab.nameAliasesRemove", { alias })}
-                onClick={() => {
-                  const next = aliases.filter((_, i) => i !== idx);
-                  onChange(next);
-                }}
-                className="text-[var(--muted-foreground)] hover:text-[var(--destructive)]"
-              >
-                <X size="0.625rem" />
-              </button>
+              {alias}
             </span>
-          ))}
-        </div>
-      )}
+            <button
+              type="button"
+              aria-label={localizeUi("ui.cards.otherNames.remove", { alias })}
+              onClick={() => {
+                const next = aliases.filter((_, i) => i !== idx);
+                onChange(next);
+              }}
+              title={localizeUi("ui.cards.otherNames.remove", { alias })}
+              className="ml-0.5 rounded-full p-0.5 transition-colors hover:bg-[var(--primary)]/15 hover:text-[var(--primary)]"
+            >
+              <X size="0.625rem" />
+            </button>
+          </span>
+        ))}
 
-      <NameAliasInput
-        existing={aliases}
-        onAdd={(additions) => {
-          onChange([...aliases, ...additions]);
-        }}
-      />
+        <NameAliasInput
+          existing={aliases}
+          onAdd={(additions) => {
+            onChange([...aliases, ...additions]);
+          }}
+        />
+      </div>
     </div>
   );
 }

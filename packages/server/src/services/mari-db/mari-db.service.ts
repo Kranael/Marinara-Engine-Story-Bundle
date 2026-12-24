@@ -1,14 +1,49 @@
-import { partialInput } from "@marinara-engine/shared";
-// ──────────────────────────────────────────────
-// Professor Mari DB service
-// ──────────────────────────────────────────────
-import { applyChatModelOverride, readChatModelOverride } from "../generation/connection-resolution.js";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import {
+  partialInput,
+  type PackageDocumentationRead,
+  type StampedCapabilityCatalogPackage,
+} from "@marinara-engine/shared";
+import { readMarkdownHeading } from "../professor-mari/documentation-tools.js";
+import {
+  hasChatMetadataSecretMask,
+  redactStoredSecretsDeep,
+  resolveChatMetadataSecretPlaceholders,
+} from "../../utils/stored-secrets.js";
+import {
+  applyChatModelOverride,
+  readChatDeletedModel,
+  readChatFollowsMain,
+  readChatModelOverride,
+  resolveChatConnectionOrFallback,
+} from "../generation/connection-resolution.js";
+import { createAsyncContext } from "../../platform/async-context.js";
+import {
+  appendMariDbHistory,
+  clearMariDbHistory,
+  listPendingSidecarFiles,
+  mariCodeCwd,
+  mariCommandCwd,
+  mariDbHistoryExists,
+  mariDbJournalDir,
+  mariDbStorageFolderName,
+  pendingSidecarFileId,
+  pendingSidecarFilePath,
+  pendingSidecarPath,
+  reactivatePendingSidecarFile,
+  readMariCommandFile,
+  readMariDbHistory,
+  readPackageVersion,
+  readPendingSidecarFile,
+  resolveMariCommandPath,
+  retirePendingSidecar,
+  runGit,
+  runProcess,
+  safeRm,
+  writeMariDbJournal,
+  writePendingSidecarFile,
+  type ProcessRunResult,
+} from "../../platform/mari-db-files.js";
+import { sha256Hex } from "../../utils/sha256.js";
 import { eq, inArray } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
 import { flushDB } from "../../db/connection.js";
@@ -32,20 +67,25 @@ import {
   CASCADES,
   FILE_BACKED_TABLES,
   getRegisteredFileTable,
-} from "../../db/file-backed-store.js";
+  RETIRED_FILE_BACKED_TABLES,
+} from "../../db/file-table-rows.js";
+import { LEGACY_PERSONA_TABLE_NAMES, type LegacyPersonaTableName } from "../../db/legacy-persona-tables.js";
+import { mapLegacyPersonaRow } from "../../db/persona-library-migration.js";
 import { getFileTableConfig, isFileTable, type AnyFileColumn, type AnyFileTable } from "../../db/file-schema.js";
 import * as schema from "../../db/schema/index.js";
-import { getFileStorageDir, getMonorepoRoot, isCustomToolScriptEnabled } from "../../config/runtime-config.js";
+import { getFileStorageDir, isCustomToolScriptEnabled } from "../../config/runtime-config.js";
 import { logger } from "../../lib/logger.js";
 import { chatIdForMariSession } from "../professor-mari/mari-session.js";
 import { createCharactersStorage } from "../storage/characters.storage.js";
-import { createChatsStorage } from "../storage/chats.storage.js";
+import { createChatsStorage, withChatSwipeSelectionQueue } from "../storage/chats.storage.js";
 import { createConnectionsStorage } from "../storage/connections.storage.js";
 import { createPromptsStorage } from "../storage/prompts.storage.js";
 import { createLorebooksStorage } from "../storage/lorebooks.storage.js";
 import { runLorebookTestScan, type LorebookTestBlockReason } from "../lorebook/test-scan.js";
 import { loadLorebookIncludes } from "../lorebook/index.js";
-import { buildGenerationPromptPresetCandidates } from "../../routes/generate/prompt-preset-selection.js";
+import { findGenerationPromptPreset, previewGenerationParameters } from "../generation/parameter-preview.js";
+import { summarizeAgentModels } from "../generation/agent-model-summary.js";
+import { createLocalSidecarGenerationConnection } from "../generation/local-sidecar-generation-connection.js";
 import { createAgentsStorage } from "../storage/agents.storage.js";
 import {
   clearCharacterEmbeddedLorebook,
@@ -64,6 +104,14 @@ import { newId, now } from "../../utils/id-generator.js";
 import { normalizeThemeCss } from "../../utils/theme-css.js";
 import { getMariImagesService } from "./mari-images.service.js";
 import { buildOnboardingUpdate, describeCharacterOnboarding } from "./character-onboarding.js";
+import { buildWardrobeUpdate, describeCharacterWardrobe } from "./character-wardrobe-ops.js";
+import {
+  buildCardFieldAlternativesUpdate,
+  describeCardFieldAlternatives,
+  dropChatPicks,
+  parseCardFieldAlternatives,
+  removedAlternativesNotice,
+} from "./card-field-alternative-ops.js";
 import { applyRulesetSheetPatch, describeRulesetSheet, withRulesetSheet } from "./ruleset-sheets.js";
 import { readRulesetRegistry } from "../game/ruleset-registry.service.js";
 import { executeWikiCli } from "../professor-mari/fandom-mediawiki/wiki-cli.js";
@@ -81,6 +129,7 @@ import {
   normalizePersonalExtensionCapabilities,
   PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY,
   scopedRegexModeSchema,
+  serializeGamePresetStorySettings,
   type MariDbCommandResult,
   type MariDbMutationReadBack,
   type MariDbReadBackMismatch,
@@ -94,15 +143,26 @@ import {
   MARI_PERMISSIONS_MODE_SETTINGS_KEY,
   MARI_RUNTIME_SETTINGS_KEY,
   MARI_SKILL_GATE_SETTINGS_KEY,
+  PUSH_NOTIFICATION_SETTINGS_KEY,
   SPEECH_TO_TEXT_SETTINGS_KEY,
   TTS_SETTINGS_KEY,
   CHAT_METADATA_LOCAL_DESTINATION_KEYS,
+  addsMusicDjFolderPath,
   TRANSLATOR_DEFAULTS_SETTINGS_KEY,
   createCustomToolSchema,
   createLorebookEntrySchema,
   lorebookDecisionModeSchema,
   parseLorebookDecisionActivation,
   BUILT_IN_AGENT_MANIFESTS,
+  DEFAULT_AGENT_AUTHOR,
+  BUILT_IN_AGENTS,
+  LOCAL_SIDECAR_CONNECTION_ID,
+  type AgentModelSummary,
+  type AgentModelSummaryConnection,
+  type GenerationFallbackNotice,
+  compareCapabilityPackageVersions,
+  type CapabilityPackageVersionNote,
+  type InstalledCapabilityPackage,
   type BuiltInAgentManifest,
   type Lorebook,
   type LorebookEntry,
@@ -110,18 +170,44 @@ import {
   diagnoseReply,
   GENERATION_PARAMETER_SEND_KEYS,
   type CharacterData,
+  cardFromPersona,
+  personaFromCard,
+  MARINARA_ARCHETYPES,
+  MARINARA_CLASSIC_STRONG_PICKS,
+  MARINARA_STATS,
+  readMarinaraCardClassic,
   type ReplyCheckupCode,
   type ReplyCheckupInput,
+  characterDataSchema,
+  characterExtensionsSchema,
+  normalizeWardrobeItems,
+  WARDROBE_ITEMS_MAX,
+  wardrobeItemSchema,
 } from "@marinara-engine/shared";
 import { guardMariDecisionWrites, MARI_DECISION_STATE_KEY } from "../professor-mari/decision-authoring.js";
+import {
+  lookupOfficialAgentCatalogPackage,
+  type OfficialAgentCatalogLookupResult,
+} from "../professor-mari/official-agent-knowledge.js";
+import { capabilityPackageManager } from "../capability-packages/package-manager.service.js";
 import { computePersonalExtensionHash } from "../extensions/personal-extension-hash.js";
 import { HomeWidgetCatalogConflictError, replaceHomeWidgetCatalog } from "../home-widget-catalog.service.js";
 import { createMariWherePredicate } from "./mari-where-expression.js";
-import { runMariTransformSandbox } from "./mari-transform-sandbox.js";
+import { runMariTransformSandbox } from "../../platform/mari-transform-sandbox.js";
 import { reloadFeatureSettingsIfTouched } from "../features/feature-settings.js";
 import { createAppSettingsStorage } from "../storage/app-settings.storage.js";
 import { encryptCustomToolWebhookUrl, ENCRYPTED_WEBHOOK_PREFIX } from "../../utils/custom-tool-webhook.js";
 import { getProfessorMariWorkspaceSkillsService } from "../professor-mari/workspace-skills.service.js";
+import {
+  completePersonaRow,
+  personaRowFromStored,
+  storedCardBase,
+  storedPersonaFromRow,
+  type PersonaStorageRow,
+  type StoredPersonaRow,
+} from "../personas/persona-card-storage.js";
+import { migrateLegacyPersonaRow, personaRowNeedsCardMigration } from "../../db/persona-card-migration.js";
+import { parseJsonArray, parseJsonRecord, isRecord } from "../../utils/large-json.js";
 
 type Row = Record<string, unknown>;
 type Table = AnyFileTable;
@@ -155,7 +241,7 @@ type Plan = {
   reason: string | null;
   request: ParsedMutationRequest;
   /**
-   * L5 (#chat.updateMessage): set when this plan's apply went through chat storage's
+   * chat.updateMessage: set when this plan's apply went through chat storage's
    * addSwipe rather than the generic row engine. Restore must undo it the same way —
    * setActiveSwipe back to the old swipe, then removeSwipe the fixed one — never the
    * generic restorePlan() raw-row write-back, which never ran for this change.
@@ -241,19 +327,6 @@ type CodeCommandContext = {
   cwd?: string;
 };
 
-type ProcessRunResult = {
-  command: string;
-  cwd: string;
-  ok: boolean;
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string;
-  stderr: string;
-  durationMs: number;
-  timedOut: boolean;
-  truncated: boolean;
-};
-
 const PREVIEW_LIMIT = 50;
 const HISTORY_LIMIT = 50;
 // #4813 (durable review): applied-review undo cards are persisted to disk so a Keep/Restore
@@ -261,8 +334,6 @@ const HISTORY_LIMIT = 50;
 // the retention window on load. The cap mirrors HISTORY_LIMIT.
 const PENDING_REVIEW_LIMIT = HISTORY_LIMIT;
 const PENDING_REVIEW_RETENTION_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
-const COMMAND_OUTPUT_LIMIT = 32_000;
-const CODE_READ_TIMEOUT_MS = 30_000;
 const CODE_CHECK_TIMEOUT_MS = 15 * 60 * 1000;
 const FILE_BACKED_TABLE_SET = new Set<string>(FILE_BACKED_TABLES);
 const THEME_TABLE = "custom_themes";
@@ -350,102 +421,6 @@ function describeReplyEnd(finishReason: string | null | undefined): string | nul
   return reason;
 }
 
-function truncateOutput(value: string, limit = COMMAND_OUTPUT_LIMIT): { text: string; truncated: boolean } {
-  if (value.length <= limit) return { text: value, truncated: false };
-  return { text: `${value.slice(0, limit)}\n… output truncated at ${limit} characters …`, truncated: true };
-}
-
-function appendLimited(
-  current: string,
-  chunk: string,
-  limit = COMMAND_OUTPUT_LIMIT,
-): { text: string; truncated: boolean } {
-  if (current.length >= limit) return { text: current, truncated: true };
-  const next = current + chunk;
-  return truncateOutput(next, limit);
-}
-
-function displayCommand(bin: string, args: string[]) {
-  return [bin, ...args].map((part) => (/[\s"']/.test(part) ? JSON.stringify(part) : part)).join(" ");
-}
-
-function runProcess(
-  bin: string,
-  args: string[],
-  options: { cwd: string; timeoutMs: number },
-): Promise<ProcessRunResult> {
-  const startedAt = Date.now();
-  const command = displayCommand(bin, args);
-  return new Promise((resolveRun) => {
-    let stdout = "";
-    let stderr = "";
-    let truncated = false;
-    let settled = false;
-    let timedOut = false;
-
-    const useWindowsCommand = process.platform === "win32" && bin === "pnpm";
-    const windowsCommand = useWindowsCommand
-      ? [bin, ...args]
-          .map((part) => {
-            if (!/^[A-Za-z0-9@._/:=+-]+$/u.test(part)) {
-              throw new Error(`Unsupported character in command argument: ${part}`);
-            }
-            return part;
-          })
-          .join(" ")
-      : "";
-    const child = spawn(
-      useWindowsCommand ? (process.env.ComSpec ?? "cmd.exe") : bin,
-      useWindowsCommand ? ["/d", "/s", "/c", windowsCommand] : args,
-      {
-        cwd: options.cwd,
-        env: process.env,
-        windowsHide: true,
-      },
-    );
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-    }, options.timeoutMs);
-    timer.unref?.();
-
-    const finish = (exitCode: number | null, signal: NodeJS.Signals | null, spawnError?: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (spawnError) {
-        stderr = stderr ? `${stderr}\n${spawnError.message}` : spawnError.message;
-      }
-      resolveRun({
-        command,
-        cwd: options.cwd,
-        ok: exitCode === 0 && !timedOut && !spawnError,
-        exitCode,
-        signal,
-        stdout,
-        stderr,
-        durationMs: Date.now() - startedAt,
-        timedOut,
-        truncated,
-      });
-    };
-
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const result = appendLimited(stdout, chunk.toString());
-      stdout = result.text;
-      truncated ||= result.truncated;
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      const result = appendLimited(stderr, chunk.toString());
-      stderr = result.text;
-      truncated ||= result.truncated;
-    });
-    child.on("error", (err) => finish(null, null, err));
-    child.on("close", (code, signal) => finish(code, signal));
-  });
-}
-
 function parseGitStatusFiles(status: string): string[] {
   const files = new Set<string>();
   for (const line of status.split(/\r?\n/)) {
@@ -458,16 +433,7 @@ function parseGitStatusFiles(status: string): string[] {
   return [...files].sort((a, b) => a.localeCompare(b));
 }
 
-async function readPackageVersion(cwd: string): Promise<string | null> {
-  try {
-    const pkg = JSON.parse(await readFile(resolve(cwd, "package.json"), "utf8")) as { version?: unknown };
-    return typeof pkg.version === "string" ? pkg.version : null;
-  } catch {
-    return null;
-  }
-}
-
-// The parent→child delete graph is imported from db/file-backed-store.ts (the
+// The parent→child delete graph is imported from db/file-table-rows.ts (the
 // single source of truth) so cascade deletes and the dangling-reference
 // validator never drift from the real relations again.
 
@@ -479,22 +445,16 @@ const JSON_COLUMNS: Record<string, readonly string[]> = {
   characters: ["data"],
   character_card_versions: ["data"],
   persona_card_versions: ["data"],
-  personas: [
-    "avatarCrop",
-    "trackerCardColors",
-    "personaStats",
-    "tags",
-    "savedStatusOptions",
-    "convoBehavior",
-    "cardFieldAlternatives",
-  ],
+  personas: ["data"],
   character_groups: ["characterIds"],
   persona_groups: ["personaIds"],
   chats: ["characterIds", "metadata"],
   messages: ["extra"],
   message_swipes: ["extra"],
   memory_chunks: ["embedding"],
-  lorebooks: ["scope", "tags"],
+  chat_summary_entries: ["entry"],
+  chat_summary_embeddings: ["embedding"],
+  lorebooks: ["scope", "tags", "imageCrop"],
   library_folders: ["itemIds"],
   lorebook_entries: [
     "keys",
@@ -530,12 +490,15 @@ const JSON_COLUMNS: Record<string, readonly string[]> = {
     "recentEvents",
     "playerStats",
     "personaStats",
+    "personaPools",
     "manualOverrides",
     "fieldLocks",
   ],
   game_checkpoints: ["snapshotData", "spatialSnapshotData"],
-  // chat_images, character_images, assets, and custom_themes
-  // have no JSON columns; their former entries named columns that do not exist.
+  chat_images: ["generation"],
+  character_images: ["generation"],
+  persona_images: ["generation"],
+  // Assets and custom themes have no JSON columns.
   game_engine_state: ["state"],
   regex_scripts: ["trimStrings", "placement", "targetCharacterIds", "targetPromptPresetIds"],
 };
@@ -572,10 +535,6 @@ const TABLE_METAS = buildTableMetas();
 const AGENT_PHASES = new Set(["pre_generation", "parallel", "post_processing"]);
 const TOOL_EXECUTION_TYPES = new Set(["webhook", "static", "script"]);
 const BOOLEAN_TEXT_VALUES = new Set(["true", "false"]);
-
-function isRecord(value: unknown): value is Row {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 function clone<T>(value: T): T {
   if (value === undefined) return value;
@@ -625,7 +584,7 @@ function sortForHash(value: unknown): unknown {
 }
 
 function hash(value: unknown): string {
-  return createHash("sha256").update(stableJson(value)).digest("hex");
+  return sha256Hex(stableJson(value));
 }
 
 function parseJsonMaybe(value: unknown): unknown {
@@ -642,6 +601,36 @@ function parseJsonMaybe(value: unknown): unknown {
 
 function jsonColumnSet(table: string) {
   return new Set(JSON_COLUMNS[table] ?? []);
+}
+
+// JSON columns of the flat persona view the persona actions read and write. On disk a persona
+// row keeps its authored card in `data` (storage format 11); the persona actions convert.
+const PERSONA_VIEW_JSON_COLUMNS = [
+  "avatarCrop",
+  "trackerCardColors",
+  "personaStats",
+  "tags",
+  "savedStatusOptions",
+  "nameAliases",
+  "convoBehavior",
+  "cardFieldAlternatives",
+] as const;
+
+/** Flat persona view with its JSON columns parsed, as the persona actions show it. */
+function parsePersonaView(row: PersonaStorageRow): Row {
+  const out: Row = { ...row };
+  for (const key of PERSONA_VIEW_JSON_COLUMNS) out[key] = parseJsonMaybe(out[key]);
+  return out;
+}
+
+/** Re-serialize the JSON columns a persona action set on the flat view. */
+function serializePersonaView(row: Row): Row {
+  const out: Row = { ...row };
+  for (const key of PERSONA_VIEW_JSON_COLUMNS) {
+    const value = out[key];
+    if (value !== undefined && value !== null && typeof value !== "string") out[key] = JSON.stringify(value);
+  }
+  return out;
 }
 
 function parseRow(table: string, row: Row): Row {
@@ -769,7 +758,7 @@ function serializeRow(table: string, row: Row): Row {
   return out;
 }
 
-// L5: exported for the regression lane (raw mari db writes to messages/message_swipes must be
+// Exported for the regression lane (raw mari db writes to messages/message_swipes must be
 // refused, pointing the caller at chat.updateMessage instead).
 export function guardRawMessageTableWrite(table: string | undefined): void {
   if (table === "messages" || table === "message_swipes") {
@@ -780,7 +769,7 @@ export function guardRawMessageTableWrite(table: string | undefined): void {
 }
 
 /**
- * L5/L7: the tables a transform runs over. parseMutation only guards positionals[0], which for
+ * The tables a transform runs over. parseMutation only guards positionals[0], which for
  * `transform all <script>` is the literal "all", so "all" expands here and skips the message tables:
  * raw writes there are refused, and the untrusted script only ever gets the tables it may change.
  * A named message table still throws.
@@ -790,7 +779,45 @@ export function resolveTransformTables(table: string): string[] {
     guardRawMessageTableWrite(table);
     return [table];
   }
-  return FILE_BACKED_TABLES.filter((name) => name !== "messages" && name !== "message_swipes");
+  return FILE_BACKED_TABLES.filter(
+    (name) => name !== "messages" && name !== "message_swipes" && !RETIRED_FILE_BACKED_TABLES.has(name),
+  );
+}
+
+/**
+ * A pending review saved before storage format 11 holds flat persona snapshots. Restore writes
+ * `beforeRaw` through the current schema's columns and compares `afterRaw` the same way, so
+ * convert both to the stored shape, or Restore brings back an empty persona.
+ */
+function migrateLegacyPersonaSnapshots(changes: PlanChange[]): void {
+  for (const change of changes) {
+    if (change.table === "personas") {
+      if (change.beforeRaw && personaRowNeedsCardMigration(change.beforeRaw)) {
+        change.beforeRaw = migrateLegacyPersonaRow(change.beforeRaw);
+      }
+      if (change.afterRaw && personaRowNeedsCardMigration(change.afterRaw)) {
+        change.afterRaw = migrateLegacyPersonaRow(change.afterRaw);
+      }
+    }
+    // Storage format 12 (#10015): a review saved before it names the persona tables. Its rows now
+    // live in the character tables, ids unchanged, so Restore writes them there.
+    if (!LEGACY_PERSONA_TABLE_NAMES.includes(change.table as LegacyPersonaTableName)) continue;
+    const legacyTable = change.table as LegacyPersonaTableName;
+    let destination = change.table;
+    if (change.beforeRaw) {
+      const mapped = mapLegacyPersonaRow(legacyTable, change.beforeRaw);
+      destination = mapped.table;
+      change.beforeRaw = mapped.row;
+    }
+    if (change.afterRaw) {
+      const mapped = mapLegacyPersonaRow(legacyTable, change.afterRaw);
+      destination = mapped.table;
+      change.afterRaw = mapped.row;
+    }
+    change.table = destination;
+    if (change.beforeRaw) change.before = parseRow(change.table, change.beforeRaw);
+    if (change.afterRaw) change.after = parseRow(change.table, change.afterRaw);
+  }
 }
 
 function protectPromptPresetSystemKeys(changes: PlanChange[]): void {
@@ -857,7 +884,7 @@ function compactReadBackValue(value: unknown): unknown {
   return text.length > READ_BACK_VALUE_LIMIT ? `${text.slice(0, READ_BACK_VALUE_LIMIT)}… (truncated)` : value;
 }
 
-// Thrown by restorePlan (#4852 F2) when a row a Restore would revert was changed by a newer
+// Thrown by restorePlan (#4852) when a row a Restore would revert was changed by a newer
 // write after this review applied. Caught in restoreAppliedReview so the newer data is left
 // untouched and the pending review survives instead of silently clobbering it.
 class RestoreStateChangedError extends Error {}
@@ -976,16 +1003,43 @@ function validationFromIssues(issues: MariDbValidationIssue[]): MariDbValidation
   return { status: errors.length > 0 ? "blocked" : "passed", errors, notices, infos };
 }
 
+/**
+ * A persona preview shows the flat persona view, like every other persona surface, so the change
+ * receipt and in-field review name persona fields (`backstory`, `creatorNotes`), not card keys
+ * (`extensions`, `creator_notes`). Restore works from `beforeRaw` / `afterRaw`, not from this.
+ */
+/**
+ * A change to a persona card. Personas are `characters` rows with `library: "persona"` since storage
+ * format 12 (#10015); reviews and previews still call them personas, so the persona editor opens.
+ */
+function isPersonaCardChange(table: string, beforeRaw: Row | null | undefined, afterRaw: Row | null | undefined) {
+  return table === "characters" && (afterRaw ?? beforeRaw)?.library === "persona";
+}
+
+function personaPreviewRow(raw: Row | null | undefined, parsed: Row | null | undefined): Row | null {
+  const source = raw ?? parsed;
+  if (!source) return null;
+  const stored = isRecord(source.data) ? { ...source, data: JSON.stringify(source.data) } : source;
+  return parsePersonaView(personaRowFromStored({ ...stored, isActive: "false" } as unknown as StoredPersonaRow));
+}
+
 function summaryForChanges(changes: PlanChange[]): MariDbDiffSummary {
-  const preview = changes.slice(0, PREVIEW_LIMIT).map(({ table, id, action, before, after }) => ({
-    table,
-    id,
-    action,
-    before: before ?? null,
-    after: after ?? null,
-  }));
+  const preview = changes.slice(0, PREVIEW_LIMIT).map(({ table, id, action, before, after, beforeRaw, afterRaw }) =>
+    isPersonaCardChange(table, beforeRaw, afterRaw)
+      ? {
+          table: "personas",
+          id,
+          action,
+          before: personaPreviewRow(beforeRaw, before),
+          after: personaPreviewRow(afterRaw, after),
+        }
+      : { table, id, action, before: before ?? null, after: after ?? null },
+  );
   const affectedTables: Record<string, number> = {};
-  for (const change of changes) affectedTables[change.table] = (affectedTables[change.table] ?? 0) + 1;
+  for (const change of changes) {
+    const label = isPersonaCardChange(change.table, change.beforeRaw, change.afterRaw) ? "personas" : change.table;
+    affectedTables[label] = (affectedTables[label] ?? 0) + 1;
+  }
   return {
     matchedRows: changes.length,
     affectedRows: changes.length,
@@ -1161,6 +1215,11 @@ export function normalizeAppDataActionName(action: string): string {
     "lorebook.entries.remove": "lorebook.deleteentry",
     "lorebook.removeentry": "lorebook.deleteentry",
     "character.linklorebook": "lorebook.linkcharacter",
+    "persona.wardrobe.get": "character.wardrobe.get",
+    "persona.wardrobe.update": "character.wardrobe.update",
+    "persona.alternatives.get": "character.alternatives.get",
+    "persona.alternatives.update": "character.alternatives.update",
+    "persona.movetofolder": "character.movetofolder",
     "character.unlinklorebook": "lorebook.unlinkcharacter",
     "theme.set": "theme.setactive",
     "theme.activate": "theme.setactive",
@@ -1184,9 +1243,34 @@ const CHARACTER_ACTIONS = [
   "update",
   "onboarding.get",
   "onboarding.update",
+  "wardrobe.get",
+  "wardrobe.update",
+  "alternatives.get",
+  "alternatives.update",
+  "rulesetSheet.get",
+  "rulesetSheet.update",
+  "mrpg.get",
+  "mrpg.update",
   "moveToFolder",
 ] as const;
-const PERSONA_ACTIONS = ["list", "active", "get", "search", "create", "update"] as const;
+const PERSONA_ACTIONS = [
+  "folder.list",
+  "list",
+  "active",
+  "get",
+  "search",
+  "create",
+  "update",
+  "wardrobe.get",
+  "wardrobe.update",
+  "alternatives.get",
+  "alternatives.update",
+  "rulesetSheet.get",
+  "rulesetSheet.update",
+  "mrpg.get",
+  "mrpg.update",
+  "moveToFolder",
+] as const;
 const LOREBOOK_ACTIONS = [
   "list",
   "get",
@@ -1210,7 +1294,16 @@ const LOREBOOK_ACTIONS = [
 const HOME_WIDGET_ACTIONS = ["list", "get", "create", "update", "delete"] as const;
 const THEME_ACTIONS = ["list", "active", "get", "create", "update", "setActive"] as const;
 const PERSONAL_EXTENSION_ACTIONS = ["list", "get", "search", "create", "update"] as const;
-const AGENT_ACTIONS = ["list", "get", "runs", "search", "create", "update"] as const;
+const AGENT_ACTIONS = [
+  "list",
+  "get",
+  "runs",
+  "search",
+  "catalog.get",
+  "documentation.get",
+  "create",
+  "update",
+] as const;
 const PRESET_ACTIONS = [
   "list",
   "get",
@@ -1305,7 +1398,7 @@ function firstBoolean(source: Row, keys: string[]): boolean | undefined {
   return undefined;
 }
 
-const applyDefaultProbe = new AsyncLocalStorage<{ savesWithoutApply: boolean }>();
+const applyDefaultProbe = createAsyncContext<{ savesWithoutApply: boolean }>();
 
 function appDataCreateApply(source: Row): boolean {
   const probe = applyDefaultProbe.getStore();
@@ -1316,7 +1409,7 @@ function appDataCreateApply(source: Row): boolean {
 /**
  * Runs a call as a dry run and also reports whether it would have saved with "apply" left out:
  * creates do, edits and deletes preview. The skill gate uses it to name a missing "apply" in the
- * same refusal (T15, round 2: a 12b learned of it only after fixing the gate).
+ * same refusal (a 12b learned of it only after fixing the gate).
  */
 export async function probeAppDataCall<T>(run: () => Promise<T>): Promise<{ result: T; savesWithoutApply: boolean }> {
   const store = { savesWithoutApply: false };
@@ -1490,6 +1583,32 @@ function actionDataWithTopLevel(source: Row, recordKeys: string[], scalarKeys: s
   return out;
 }
 
+/** A card's text fields: on `data`, and under `data.extensions`. */
+const CARD_TEXT_FIELDS = [
+  "name",
+  "summary",
+  "description",
+  "personality",
+  "scenario",
+  "first_mes",
+  "mes_example",
+  "creator",
+  "creator_notes",
+  "system_prompt",
+  "post_history_instructions",
+  "character_version",
+] as const;
+const CARD_TEXT_EXTENSIONS = [
+  "backstory",
+  "appearance",
+  "publicFace",
+  "aboutMe",
+  "imageAppearance",
+  "imageNegativeTags",
+  "phoneticName",
+  "convoDisplayName",
+] as const;
+
 export function normalizeCharacterActionData(input: Row): Row {
   const out: Row = { ...input };
   out.first_mes = out.first_mes ?? out.firstMes ?? out.firstMessage ?? out.greeting;
@@ -1520,23 +1639,221 @@ export function normalizeCharacterActionData(input: Row): Row {
   delete out.characterVersion;
   delete out.alternateGreetings;
   const extensions = isRecord(out.extensions) ? { ...(out.extensions as Row) } : {};
-  if (typeof out.backstory === "string") {
-    extensions.backstory = out.backstory;
-    delete out.backstory;
-  }
-  if (typeof out.appearance === "string") {
-    extensions.appearance = out.appearance;
-    delete out.appearance;
-  }
+  if (typeof out.backstory === "string") extensions.backstory = out.backstory;
+  delete out.backstory;
+  if (typeof out.appearance === "string") extensions.appearance = out.appearance;
+  delete out.appearance;
+  const publicFace = out.publicFace ?? out.public_face;
+  if (typeof publicFace === "string") extensions.publicFace = publicFace;
+  delete out.publicFace;
+  delete out.public_face;
   const aboutMe = out.aboutMe ?? out.about_me ?? out["about-me"];
   if (typeof aboutMe === "string") extensions.aboutMe = aboutMe;
   delete out.aboutMe;
   delete out.about_me;
   delete out["about-me"];
+  // A top-level wardrobe was stored at data.wardrobe, which nothing reads, and still verified (#10163).
+  // A bare item list is the {items} record the card keeps; an explicit extensions.wardrobe wins.
+  const wardrobe = Array.isArray(out.wardrobe) ? { items: out.wardrobe } : out.wardrobe;
+  if (isRecord(wardrobe)) {
+    if (extensions.wardrobe === undefined) extensions.wardrobe = wardrobe;
+    delete out.wardrobe;
+  }
+  // A non-string text value (`null`, a number) is no update, as on a persona: stored, it verified and no screen
+  // rendered it. `""` is the clear.
+  for (const [record, keys] of [
+    [out, CARD_TEXT_FIELDS],
+    [extensions, CARD_TEXT_EXTENSIONS],
+  ] as const) {
+    for (const key of keys) {
+      if (Object.hasOwn(record, key) && typeof record[key] !== "string") delete record[key];
+    }
+  }
   if (Object.keys(extensions).length > 0) out.extensions = extensions;
+  else delete out.extensions;
   // A string here was saved as is, and every character screen crashed on tags.map.
   if (out.tags !== undefined) out.tags = firstStringList(out, ["tags"]) ?? [];
   return out;
+}
+
+/** Card keys `character.*` and `persona.*` also read from the envelope's top level, besides `data`/`patch`. */
+const CARD_TOP_LEVEL_KEYS = [
+  "name",
+  "summary",
+  "description",
+  "personality",
+  "scenario",
+  "first_mes",
+  "firstMes",
+  "mes_example",
+  "creator_notes",
+  "creatorNotes",
+  "backstory",
+  "appearance",
+  "publicFace",
+  "public_face",
+  "aboutMe",
+  "about_me",
+  "about-me",
+  "wardrobe",
+  "tags",
+  "comment",
+];
+
+/** A persona also takes its flat pre-card keys at the top level, plus `creator`, which it always did. */
+const PERSONA_TOP_LEVEL_KEYS = [
+  ...CARD_TOP_LEVEL_KEYS,
+  "creator",
+  "imageAppearance",
+  "image_appearance",
+  "imageNegativeTags",
+  "image_negative_tags",
+  "imageAppearanceEnabled",
+  "image_appearance_enabled",
+  "nameAliases",
+  "name_aliases",
+  "phoneticName",
+  "phonetic_name",
+  "convoDisplayName",
+  "convo_display_name",
+  "convoBehavior",
+  "convo_behavior",
+  "personaVersion",
+  "persona_version",
+];
+
+/**
+ * One card patch over a stored card, for `character.update` and `persona.update` alike: each sent field
+ * replaces itself, records such as `extensions` merge key by key, and an `undefined` value removes its key.
+ */
+export function mergeCardPatch(card: Row, patch: Row): Row {
+  return deepMerge(card, patch) as Row;
+}
+
+/** The first of `keys` the source sets, and every one of them removed from it. */
+function takeAlias(source: Row, keys: string[]): unknown {
+  const value = keys.map((key) => source[key]).find((candidate) => candidate !== undefined);
+  for (const key of keys) delete source[key];
+  return value;
+}
+
+// Persona values that lived in flat columns before the card (storage format 11) and sit under
+// `extensions` now. Mari and older prompts still send the flat keys; they land in the card.
+const PERSONA_STRING_EXTENSION_ALIASES: Array<[string[], string]> = [
+  [["phoneticName", "phonetic_name", "phonetic-name"], "phoneticName"],
+  [["convoDisplayName", "convo_display_name", "convo-display-name"], "convoDisplayName"],
+  [["imageAppearance", "image_appearance"], "imageAppearance"],
+  [["imageNegativeTags", "image_negative_tags"], "imageNegativeTags"],
+];
+
+/**
+ * A `persona.create` / `persona.update` payload as the same card patch `character.*` takes: the persona's
+ * flat keys become their card keys, then the character path maps the rest (`firstMes`, `backstory`, ...).
+ */
+export function normalizePersonaActionData(input: Row): Row {
+  const out: Row = { ...input };
+  const extensions: Row = isRecord(out.extensions) ? { ...(out.extensions as Row) } : {};
+  for (const [keys, target] of PERSONA_STRING_EXTENSION_ALIASES) {
+    const value = takeAlias(out, keys);
+    if (typeof value === "string") extensions[target] = value;
+  }
+  const nameAliases = takeAlias(out, ["nameAliases", "name_aliases"]);
+  if (nameAliases !== undefined) extensions.nameAliases = firstStringList({ nameAliases }, ["nameAliases"]) ?? [];
+  // The flat view kept these two as "true"/"false" text; the card keeps booleans.
+  const imageFlag =
+    takeAlias(out, ["imageAppearanceEnabled", "image_appearance_enabled"]) ?? extensions.imageAppearanceEnabled;
+  if (imageFlag !== undefined) extensions.imageAppearanceEnabled = imageFlag === true || imageFlag === "true";
+  const versioning = takeAlias(out, ["versioningEnabled", "versioning_enabled"]) ?? extensions.versioningEnabled;
+  if (versioning !== undefined) extensions.versioningEnabled = !(versioning === false || versioning === "false");
+  // A plain directive becomes {instruction, insertionStrategy}; an empty one clears (undefined drops the key).
+  const behavior = takeAlias(out, ["convoBehavior", "convo_behavior", "convo-behavior"]) ?? extensions.convoBehavior;
+  if (behavior !== undefined) {
+    const normalized = normalizePersonaConvoBehavior(behavior);
+    extensions.convoBehavior = normalized === "" ? undefined : normalized;
+  }
+  const version = takeAlias(out, ["personaVersion", "persona_version"]);
+  if (typeof version === "string" && out.character_version === undefined && out.characterVersion === undefined) {
+    out.character_version = version;
+  }
+  const creatorNotes = takeAlias(out, ["creator-notes"]);
+  if (typeof creatorNotes === "string" && out.creator_notes === undefined && out.creatorNotes === undefined) {
+    out.creator_notes = creatorNotes;
+  }
+  if (Object.keys(extensions).length > 0) out.extensions = extensions;
+  else delete out.extensions;
+  return withPersonaTextHygiene(normalizeCharacterActionData(out));
+}
+
+const PERSONA_TEXT_FIELDS = [
+  "name",
+  "summary",
+  "description",
+  "personality",
+  "scenario",
+  "mes_example",
+  "creator",
+  "creator_notes",
+  "character_version",
+] as const;
+
+/**
+ * A persona's text fields have always been trimmed, and a non-string value (`null`, a number) was no
+ * update at all rather than a stored `null` no screen renders. The card path keeps that.
+ */
+function withPersonaTextHygiene(data: Row): Row {
+  const clean = (record: Row, keys: readonly string[]) => {
+    for (const key of keys) {
+      if (!Object.hasOwn(record, key)) continue;
+      const value = record[key];
+      if (typeof value === "string") record[key] = value.trim();
+      else delete record[key];
+    }
+  };
+  clean(data, PERSONA_TEXT_FIELDS);
+  if (isRecord(data.extensions)) {
+    const extensions = { ...(data.extensions as Row) };
+    clean(extensions, CARD_TEXT_EXTENSIONS);
+    if (Object.keys(extensions).length > 0) data.extensions = extensions;
+    else delete data.extensions;
+  }
+  return data;
+}
+
+/**
+ * A merged persona card through the persona codec, so aliases, status bars and colors are validated the
+ * way the persona editor saves them. The merged card is the base: greetings, lore and extensions the
+ * persona does not know survive. The JSON round trip drops the codec's `undefined` keys, as the store does.
+ */
+export function normalizePersonaCard(card: Row): Row {
+  const extensions = isRecord(card.extensions) ? card.extensions : {};
+  const base = { ...card, extensions } as unknown as CharacterData;
+  return JSON.parse(JSON.stringify(cardFromPersona(personaFromCard(base), base))) as Row;
+}
+
+/** A new persona's card before any field is set: the defaults the persona store always wrote. */
+function emptyPersonaCard(timestamp: string): Row {
+  const stored = storedPersonaFromRow(completePersonaRow({ id: "", createdAt: timestamp, updatedAt: timestamp }));
+  return JSON.parse(stored.data) as Row;
+}
+
+/** A stored persona row; a pre-format-11 flat row (a raw import, a hand edit) is folded into one first. */
+function storedPersonaRow(raw: Row): StoredPersonaRow {
+  return typeof raw.data === "string"
+    ? (raw as StoredPersonaRow)
+    : storedPersonaFromRow(personaRowFromStored(raw as StoredPersonaRow));
+}
+
+/** A persona as `persona.get` returns it: the character shape, its card in `data`. */
+function personaCardRow(raw: Row): Row {
+  const stored = storedPersonaRow(raw);
+  return {
+    id: stored.id,
+    data: storedCardBase(stored.data) ?? { name: "", extensions: {} },
+    comment: stored.comment ?? "",
+    avatarPath: stored.avatarPath ?? null,
+    createdAt: stored.createdAt,
+    updatedAt: stored.updatedAt,
+  };
 }
 
 const SELECTIVE_LOGIC_VALUES = new Set(["and", "and_all", "or", "not", "not_all"]);
@@ -1602,6 +1919,100 @@ function selectiveKeysNotice(entry: Row, label: string): string | null {
   return null;
 }
 
+const CARD_DATA_KEYS = new Set(Object.keys(characterDataSchema.shape));
+// Extensions the app reads, so a stray top-level copy can be pointed at its real place.
+const CARD_EXTENSION_KEYS = new Set([
+  ...Object.keys(characterExtensionsSchema.shape),
+  "nameColor",
+  "dialogueColor",
+  "boxColor",
+  "nameAliases",
+  "personaStats",
+]);
+
+/**
+ * What a card write saves that the card will not show (#10163): a top-level key nothing reads, a wardrobe item the
+ * schema drops, and the items a replacing wardrobe list removes. The read-back compares rows and verifies all of
+ * them, so they come back as notices. Also drops `wardrobeActive`, a chat's worn pick, which is not card data.
+ */
+function cardPatchNotices(patch: Row, existing: Row): string[] {
+  const notices: string[] = [];
+  const extensions = isRecord(patch.extensions) ? { ...(patch.extensions as Row) } : undefined;
+  if (extensions) patch.extensions = extensions;
+  if ("wardrobeActive" in patch || (extensions && "wardrobeActive" in extensions)) {
+    delete patch.wardrobeActive;
+    if (extensions) delete extensions.wardrobeActive;
+    notices.push(
+      "wardrobeActive is not saved: it is what a chat is wearing, which that chat sets, not card data. Add items to extensions.wardrobe.",
+    );
+  }
+  // A wrapped V2 card (spec, data) is unwrapped on save, so its wrapper keys are not strays.
+  for (const key of Object.keys(normalizeCharacterDataBase(patch))) {
+    if (!CARD_DATA_KEYS.has(key)) {
+      const hint = CARD_EXTENSION_KEYS.has(key)
+        ? `It belongs in extensions.${key}.`
+        : "Check the field name against the characters skill.";
+      notices.push(`"${key}" lands at data.${key}, which the app does not read. ${hint}`);
+    }
+  }
+  if (extensions?.wardrobe !== undefined) notices.push(...wardrobePatchNotices(extensions.wardrobe, existing));
+  const storedExtensions = isRecord(existing.extensions) ? (existing.extensions as Row) : {};
+  if (
+    extensions?.cardFieldAlternatives !== undefined &&
+    stableJson(extensions.cardFieldAlternatives) === stableJson(storedExtensions.cardFieldAlternatives)
+  ) {
+    // An echo of the stored list changes nothing, so it can't block the rest of the edit (even a list already broken).
+    // Key order doesn't count: a model may resend the list with its keys rearranged.
+    delete extensions.cardFieldAlternatives;
+  }
+  if (extensions?.cardFieldAlternatives !== undefined) {
+    // Refused, not noticed: the app reads this list all or nothing, so a bad item would hide every alternative.
+    const sent = parseCardFieldAlternatives(extensions.cardFieldAlternatives, "Card");
+    const removed = removedAlternativesNotice(sent, existing);
+    if (removed) notices.push(removed);
+  }
+  return notices;
+}
+
+function wardrobePatchNotices(wardrobe: unknown, existing: Row): string[] {
+  const storedExtensions = isRecord(existing.extensions) ? (existing.extensions as Row) : {};
+  const stored = isRecord(storedExtensions.wardrobe) ? (storedExtensions.wardrobe as Row) : {};
+  // The wardrobe record merges key by key, so a patch without items keeps the stored list.
+  const effective = isRecord(wardrobe) ? mergeCardPatch(stored, wardrobe as Row) : wardrobe;
+  if (!isRecord(effective) || !Array.isArray(effective.items)) {
+    return ['extensions.wardrobe needs {"items":[...]}; without an items list the card shows an empty Wardrobe.'];
+  }
+  const sent = isRecord(wardrobe) && Array.isArray(wardrobe.items) ? (wardrobe.items as unknown[]) : [];
+  const notices: string[] = [];
+  let valid = 0;
+  sent.forEach((raw, index) => {
+    const parsed = wardrobeItemSchema.safeParse(raw);
+    if (parsed.success) {
+      valid += 1;
+      return;
+    }
+    const label = isRecord(raw) && typeof raw.name === "string" ? `"${raw.name}"` : `#${index + 1}`;
+    const issue = parsed.error.issues[0];
+    notices.push(
+      `Wardrobe item ${label} is dropped (${issue?.path.join(".") || "item"}: ${issue?.message ?? "invalid"}). Each item needs an id, a name and a mode of "outfit" or "transformation".`,
+    );
+  });
+  const kept = normalizeWardrobeItems(effective);
+  if (sent.length > 0 && kept.length < valid) {
+    notices.push(
+      `${valid - kept.length} wardrobe item(s) are dropped for a repeated id or for going past ${WARDROBE_ITEMS_MAX} items.`,
+    );
+  }
+  const keptIds = new Set(kept.map((item) => item.id));
+  const removed = normalizeWardrobeItems(stored).filter((item) => !keptIds.has(item.id));
+  if (removed.length > 0) {
+    notices.push(
+      `The wardrobe list replaces the stored one, so this removes ${removed.map((item) => `"${item.name}"`).join(", ")}. To keep an item, send the whole list including it, or change single items with character.wardrobe.update.`,
+    );
+  }
+  return notices;
+}
+
 function withNotices(result: MariDbCommandResult, table: string, id: string, messages: string[]): MariDbCommandResult {
   if (messages.length === 0) return result;
   const notices = messages.map((message) => ({ level: "notice" as const, table, id, message }));
@@ -1660,6 +2071,8 @@ export function buildLorebookEntryCreateRow(
     ...parseLorebookDecisionActivation({
       decisionStatement: firstString(data, ["decisionStatement", "decision_statement"]),
       decisionMode: firstString(data, ["decisionMode", "decision_mode"]),
+      decisionPictures: data.decisionPictures ?? data.decision_pictures,
+      decisionMediaWithin: data.decisionMediaWithin ?? data.decision_media_within,
     }),
     locked: "false",
     // Message provenance: rows Mari creates are human-directed, so they are
@@ -1710,6 +2123,7 @@ export function buildPersonaCreateRow(data: Row, id: string, timestamp: string):
     scenario: firstString(data, ["scenario"]) ?? "",
     backstory: firstString(data, ["backstory"]) ?? "",
     appearance: firstString(data, ["appearance"]) ?? "",
+    publicFace: firstString(data, ["publicFace", "public_face"]) ?? "",
     cardFieldAlternatives: [],
     imageAppearanceEnabled:
       data.imageAppearanceEnabled === true ||
@@ -1719,6 +2133,7 @@ export function buildPersonaCreateRow(data: Row, id: string, timestamp: string):
         ? "true"
         : "false",
     imageAppearance: firstString(data, ["imageAppearance", "image_appearance"]) ?? "",
+    imageNegativeTags: firstString(data, ["imageNegativeTags", "image_negative_tags"]) ?? "",
     useCharacterSheetAsReference: "false",
     isActive: "false",
     nameColor: "",
@@ -1728,6 +2143,7 @@ export function buildPersonaCreateRow(data: Row, id: string, timestamp: string):
     personaStats: "",
     tags: firstStringList(data, ["tags"]) ?? [],
     savedStatusOptions: [],
+    nameAliases: firstStringList(data, ["nameAliases", "name_aliases"]) ?? [],
     avatarCrop: "",
     convoDisplayName: firstString(data, ["convoDisplayName", "convo_display_name", "convo-display-name"]) ?? "",
     aboutMe: firstString(data, ["aboutMe", "about_me", "about-me"]) ?? "",
@@ -1763,7 +2179,7 @@ function boolText(value: boolean): string {
 function normalizeAgentActionData(input: Row, existing?: Row | null): Row {
   const name = firstString(input, ["name"]) ?? (typeof existing?.name === "string" ? existing.name : "");
   const settings = deepMerge(
-    isRecord(existing?.settings) ? existing.settings : parseJsonRecordValue(existing?.settings),
+    isRecord(existing?.settings) ? existing.settings : parseJsonRecord(existing?.settings),
     isRecord(input.settings) ? input.settings : {},
   ) as Row;
   // Match the editor's clear behavior without wiping unrelated package settings.
@@ -1772,6 +2188,8 @@ function normalizeAgentActionData(input: Row, existing?: Row | null): Row {
     "activationThreshold",
     "activationScanDepth",
     "activationMaxSkip",
+    "activationPictures",
+    "activationClips",
     "runInterval",
   ]) {
     if (isRecord(input.settings) && (input.settings[key] === null || input.settings[key] === "")) delete settings[key];
@@ -1828,6 +2246,13 @@ function normalizePromptPresetActionData(input: Row, existing?: Row | null): Row
     gamePrompt:
       firstString(input, ["gamePrompt", "game_prompt"]) ??
       (typeof existing?.gamePrompt === "string" ? existing.gamePrompt : ""),
+    gameStorySettings: serializeGamePresetStorySettings(
+      input.gameStorySettings !== undefined
+        ? input.gameStorySettings
+        : input.game_story_settings !== undefined
+          ? input.game_story_settings
+          : existing?.gameStorySettings,
+    ),
     sectionOrder: jsonString(input.sectionOrder ?? input.section_order ?? existing?.sectionOrder, []),
     groupOrder: jsonString(input.groupOrder ?? input.group_order ?? existing?.groupOrder, []),
     variableGroups: jsonString(input.variableGroups ?? input.variable_groups ?? existing?.variableGroups, []),
@@ -1853,6 +2278,7 @@ function normalizePromptPresetActionData(input: Row, existing?: Row | null): Row
   };
   delete row.conversation_prompt;
   delete row.game_prompt;
+  delete row.game_story_settings;
   delete row.image_path;
   delete row.section_order;
   delete row.group_order;
@@ -1934,7 +2360,7 @@ function refuseQuotedSectionIds(action: string, payload: Row): void {
   const sections = [payload.sections, payload.promptSections].flatMap((value) => (Array.isArray(value) ? value : []));
   const ids = [
     ...sections.map((section) => (isRecord(section) ? firstString(section, ["id", "sectionId"]) : undefined)),
-    ...parseJsonArrayValue(payload.sectionOrder ?? payload.section_order),
+    ...parseJsonArray(payload.sectionOrder ?? payload.section_order),
   ];
   const quoted = ids.find((id) => typeof id === "string" && /["']/.test(id));
   if (quoted === undefined) return;
@@ -2271,19 +2697,6 @@ function assignStringField(target: Row, source: Row, sourceKeys: string[], targe
   return true;
 }
 
-// Like assignStringField, but "" and whitespace are a real value (a clear), as summary and the
-// character card fields already treat them; non-strings are still dropped.
-function assignClearableStringField(target: Row, source: Row, sourceKeys: string[], targetKey: string): boolean {
-  for (const key of sourceKeys) {
-    const value = source[key];
-    if (typeof value === "string") {
-      target[targetKey] = value.trim();
-      return true;
-    }
-  }
-  return false;
-}
-
 function assignNumberField(target: Row, source: Row, sourceKeys: string[], targetKey: string): boolean {
   const value = firstNumber(source, sourceKeys);
   if (value === undefined) return false;
@@ -2398,7 +2811,7 @@ async function parseJsonInput(flags: Map<string, string | boolean>, cwd?: string
   const file = flagString(flags, "json-file") ?? flagString(flags, "file");
   if (raw && file) throw new Error("Use only one of --json or --json-file");
   if (!raw && !file) throw new Error("Missing --json '<json>' or --json-file <path>");
-  const jsonText = file ? await readFile(resolve(cwd ? resolve(cwd) : process.cwd(), file), "utf8") : raw!;
+  const jsonText = file ? await readMariCommandFile(cwd, file) : raw!;
   return parseRequiredJsonObjectInput(jsonText, "JSON input");
 }
 
@@ -2407,7 +2820,7 @@ async function parseCssInput(flags: Map<string, string | boolean>, cwd?: string)
   const file = flagString(flags, "css-file") ?? flagString(flags, "file");
   if (raw !== undefined && file) throw new Error("Use only one of --css or --css-file");
   if (raw === undefined && !file) throw new Error("Missing --css '<css>' or --css-file <path>");
-  const css = file ? await readFile(resolve(cwd ? resolve(cwd) : process.cwd(), file), "utf8") : raw!;
+  const css = file ? await readMariCommandFile(cwd, file) : raw!;
   return normalizeThemeCss(css);
 }
 
@@ -2416,14 +2829,14 @@ async function resolveJsonInput(flags: Map<string, string | boolean>, cwd?: stri
   if (inline) return inline;
   const filePath = flagString(flags, "json-file") ?? flagString(flags, "file");
   if (!filePath) return null;
-  return readFile(resolve(cwd ? resolve(cwd) : process.cwd(), filePath), "utf8");
+  return readMariCommandFile(cwd, filePath);
 }
 
 function truncateStr(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-// ── Field-aware bounding for full-object reads (#4767) ──────────────────────
+// Field-aware bounding for full-object reads (#4767)
 // A `.get` returns the whole parsed row, which for a heavy card (many long
 // alternate greetings, a big lorebook body) used to overflow the workspace
 // output cap and get sliced mid-field — silently, and sometimes dropping
@@ -2654,18 +3067,6 @@ function summarizeCharacterRow(row: Row): Row {
   };
 }
 
-function summarizePersonaRow(row: Row): Row {
-  return {
-    id: row.id,
-    name: row.name,
-    comment: row.comment ?? "",
-    description: typeof row.description === "string" ? truncateStr(row.description, 120) : "",
-    avatarPath: row.avatarPath ?? null,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
 function summarizeLorebookRow(row: Row): Row {
   return {
     id: row.id,
@@ -2712,25 +3113,15 @@ function summarizeLorebookEntryRow(row: Row): Row {
   };
 }
 
-function parseJsonArrayValue(value: unknown): unknown[] {
-  const parsed = typeof value === "string" ? parseJsonMaybe(value) : value;
-  return Array.isArray(parsed) ? parsed : [];
-}
-
-function parseJsonRecordValue(value: unknown): Row {
-  const parsed = typeof value === "string" ? parseJsonMaybe(value) : value;
-  return isRecord(parsed) ? parsed : {};
-}
-
 function parsePromptPresetRow(row: Row): Row {
   return {
     ...row,
-    sectionOrder: parseJsonArrayValue(row.sectionOrder),
-    groupOrder: parseJsonArrayValue(row.groupOrder),
-    variableGroups: parseJsonArrayValue(row.variableGroups),
-    variableValues: parseJsonRecordValue(row.variableValues),
-    parameters: parseJsonRecordValue(row.parameters),
-    defaultChoices: parseJsonRecordValue(row.defaultChoices),
+    sectionOrder: parseJsonArray(row.sectionOrder),
+    groupOrder: parseJsonArray(row.groupOrder),
+    variableGroups: parseJsonArray(row.variableGroups),
+    variableValues: parseJsonRecord(row.variableValues),
+    parameters: parseJsonRecord(row.parameters),
+    defaultChoices: parseJsonRecord(row.defaultChoices),
     isDefault: row.isDefault === "true",
   };
 }
@@ -2746,7 +3137,7 @@ function summarizePromptPresetRow(row: Row): Row {
     author: parsed.author ?? "",
     sectionCount: Array.isArray(parsed.sectionOrder) ? parsed.sectionOrder.length : 0,
     groupCount: Array.isArray(parsed.groupOrder) ? parsed.groupOrder.length : 0,
-    choiceDefaults: Object.keys(parseJsonRecordValue(row.defaultChoices)).length,
+    choiceDefaults: Object.keys(parseJsonRecord(row.defaultChoices)).length,
     createdAt: parsed.createdAt,
     updatedAt: parsed.updatedAt,
   };
@@ -2792,14 +3183,14 @@ function summarizeChoiceBlockRow(row: Row): Row {
     presetId: parsed.presetId,
     variableName: parsed.variableName,
     question: typeof parsed.question === "string" ? truncateStr(parsed.question, 160) : "",
-    optionCount: parseJsonArrayValue(parsed.options).length,
+    optionCount: parseJsonArray(parsed.options).length,
     multiSelect: parsed.multiSelect,
     sortOrder: parsed.sortOrder,
   };
 }
 
 function summarizeAgentConfigRow(row: Row): Row {
-  const settings = parseJsonRecordValue(row.settings);
+  const settings = parseJsonRecord(row.settings);
   return {
     id: row.id,
     type: row.type,
@@ -2816,13 +3207,13 @@ function summarizeAgentConfigRow(row: Row): Row {
   };
 }
 
-/** L1: one merged row per agent type, combining the installed registry (built-in plus installed
+/** One merged row per agent type, combining the installed registry (built-in plus installed
  *  package agents, the same source `GET /capability-packages/agents` reads) with the user's
  *  `agent_configs` row for that type, if any. A type present only in the registry (never
  *  configured) and a type present only in `agent_configs` (a custom agent) both surface here. */
-// Exported for the regression lane (L1: a registry-only type must still surface in `agent.list`).
+// Exported for the regression lane (a registry-only type must still surface in `agent.list`).
 export function summarizeMergedAgentRow(manifest: BuiltInAgentManifest | undefined, configRow: Row | undefined): Row {
-  const configSettings = parseJsonRecordValue(configRow?.settings);
+  const configSettings = parseJsonRecord(configRow?.settings);
   const settingKeys = Object.keys(
     Object.keys(configSettings).length > 0 ? configSettings : (manifest?.defaultSettings ?? {}),
   );
@@ -2831,7 +3222,11 @@ export function summarizeMergedAgentRow(manifest: BuiltInAgentManifest | undefin
     id: configRow?.id ?? null,
     type: manifest?.id ?? String(configRow?.type ?? ""),
     name: (typeof configRow?.name === "string" && configRow.name) || manifest?.name || "",
-    description: typeof configRow?.description === "string" ? truncateStr(configRow.description, 120) : "",
+    // A built-in's description is its manifest's (#10500), whatever an older row stored.
+    description: truncateStr(
+      manifest?.description ?? (typeof configRow?.description === "string" ? configRow.description : ""),
+      120,
+    ),
     packageId: manifest?.packageId ?? null,
     phase: typeof configRow?.phase === "string" ? configRow.phase : (manifest?.phase ?? null),
     category: manifest?.category ?? null,
@@ -2840,6 +3235,275 @@ export function summarizeMergedAgentRow(manifest: BuiltInAgentManifest | undefin
     custom: !manifest,
     promptOverridden: configPrompt.length > 0 && configPrompt !== (manifest?.defaultPromptTemplate ?? ""),
     settingKeys,
+  };
+}
+
+/** #10220: the id an agent's model summary is keyed by, as the Agents list opens it: type for built-ins, saved id otherwise. */
+function agentModelKey(type: unknown, id: unknown): string {
+  return BUILT_IN_AGENTS.some((agent) => agent.id === type) ? String(type) : String(id ?? "");
+}
+
+/** #10220: an agent's model as the Agents list shows it (#10017), for `agent.get`; named without connection ids. */
+function compactAgentModel(summary: AgentModelSummary): Row {
+  if (!summary.route) return { notApplicable: summary.notApplicable };
+  const { source, primary, unavailable, fallback, maxOutputTokens, outputCap, contextMessages } = summary.route;
+  const named = (connection: AgentModelSummaryConnection | null | undefined) =>
+    connection ? { name: connection.name, model: connection.model } : null;
+  return {
+    source,
+    primary: named(primary),
+    ...(unavailable ? { unavailable } : {}),
+    fallback: named(fallback),
+    maxOutputTokens,
+    outputCap,
+    contextMessages,
+  };
+}
+
+// #10220: a connection's model id has no length limit, so agent.list shortens each id it names to this many characters.
+const AGENT_LIST_MODEL_ID_MAX = 80;
+
+/**
+ * #10220: `agent.list`'s one-line form of the same model (model ids, fallback, output limit), so a list of dozens of
+ * agents stays within one tool output; `agent.get` carries every field, with connection names and context messages.
+ */
+function agentModelLine(summary: AgentModelSummary): string {
+  const { route } = summary;
+  if (!route) return `none (${summary.notApplicable})`;
+  let shortened = false;
+  const id = (connection: AgentModelSummaryConnection) => {
+    const full = connection.model || connection.name || connection.connectionId;
+    if (full.length <= AGENT_LIST_MODEL_ID_MAX) return full;
+    shortened = true;
+    return truncateStr(full, AGENT_LIST_MODEL_ID_MAX);
+  };
+  const model = route.primary ? id(route.primary) : route.unavailable ? "none" : "the chat's model";
+  const cap = route.outputCap !== null && route.outputCap < route.maxOutputTokens ? ` (cap ${route.outputCap})` : "";
+  const parts = route.unavailable
+    ? [`${route.source}: ${model}, skipped (${route.unavailable})`]
+    : [
+        `${route.source}: ${model}`,
+        route.fallback ? `fallback: ${id(route.fallback)}` : "no fallback",
+        `${route.maxOutputTokens} max tokens${cap}`,
+      ];
+  if (shortened) parts.push("model ids shortened, agent.get has them in full");
+  return parts.join(" · ");
+}
+
+/**
+ * The Model a chat is set to: its own, else the Main default, with the chat's catalog pick applied. `chat.diagnose`
+ * reads its preset from it; null for Shuffle and for a chat with neither. `chat.effective` resolves as generation does.
+ */
+async function readChatConnection(db: DB, chat: { connectionId?: string | null; metadata?: unknown }) {
+  const connections = createConnectionsStorage(db);
+  const stored =
+    chat.connectionId === LOCAL_SIDECAR_CONNECTION_ID
+      ? createLocalSidecarGenerationConnection()
+      : chat.connectionId
+        ? await connections.getById(chat.connectionId)
+        : await connections.getDefault();
+  return stored ? applyChatModelOverride(stored, readChatModelOverride(chat)) : null;
+}
+
+const CATALOG_DETAIL_RELEASE_NOTES_LIMIT = 3;
+const CATALOG_DETAIL_RELEASE_NOTES_TIMEOUT_MS = 1_500;
+
+export interface OfficialCatalogPackageDetailDeps {
+  lookup?: (query: string) => Promise<OfficialAgentCatalogLookupResult>;
+  getInstalled?: () => Promise<readonly InstalledCapabilityPackage[]>;
+  getReleaseNotes?: (packageId: string) => Promise<readonly CapabilityPackageVersionNote[]>;
+  releaseNotesTimeoutMs?: number;
+  getDocumentation?: (
+    packageId: string,
+    entry?: StampedCapabilityCatalogPackage,
+  ) => Promise<PackageDocumentationRead | null>;
+}
+
+function summarizePackageGuide(doc: PackageDocumentationRead | null, heading?: string, maxChars = 8_000) {
+  if (!doc) return { status: "unavailable", topics: [] };
+  let content = doc.content;
+  if (heading && content) {
+    const section = readMarkdownHeading(doc.guideId, content, heading);
+    if (!section) return { status: "unavailable", topics: doc.topics, error: "Heading not found in this guide" };
+    content = section.content;
+  }
+  const limit = Math.max(1_000, Math.min(16_000, Math.trunc(maxChars) || 8_000));
+  return {
+    ...doc,
+    content: content?.slice(0, limit),
+    truncated: Boolean(content && content.length > limit),
+    referenceOnly: true,
+  };
+}
+
+export interface OfficialCatalogPackageDetailResult {
+  ok: boolean;
+  output?: Row;
+  error?: string;
+}
+
+async function resolveWithinBudget<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(
+      () => {
+        if (settled) return;
+        settled = true;
+        resolve(fallback);
+      },
+      Math.max(0, timeoutMs),
+    );
+    void promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+/**
+ * Resolves full official catalog package metadata for `agent.catalog.get`, cross-referencing
+ * installed package status and best-effort release notes within a bounded timeout.
+ */
+export async function buildOfficialCatalogPackageDetail(
+  rawQuery: string,
+  deps?: OfficialCatalogPackageDetailDeps,
+): Promise<OfficialCatalogPackageDetailResult> {
+  const query = rawQuery.trim();
+  if (!query) {
+    return { ok: false, error: 'Provide a catalog package "id" or "name".' };
+  }
+  const lookup = await (deps?.lookup
+    ? deps.lookup(query)
+    : lookupOfficialAgentCatalogPackage(query, { timeoutMs: 2_000 }));
+  if (!lookup.found) {
+    const candidates = lookup.candidates.map((candidate) => ({
+      id: candidate.id,
+      name: candidate.name,
+      section: candidate.section,
+      ...(candidate.modes ? { modes: candidate.modes } : {}),
+      ...(candidate.preview ? { preview: true } : {}),
+    }));
+    return {
+      ok: false,
+      error: lookup.ambiguous
+        ? `Multiple official catalog packages match "${lookup.query}". Retry with an exact id or name.`
+        : `No official catalog package matches "${lookup.query}".`,
+      ...(candidates.length > 0 ? { output: { candidates } } : {}),
+    };
+  }
+
+  const documentationPromise = resolveWithinBudget(
+    deps
+      ? (deps.getDocumentation?.(lookup.entry.id, lookup.package ?? undefined) ?? Promise.resolve(null))
+      : capabilityPackageManager.documentation(lookup.entry.id, "overview", lookup.package ?? undefined),
+    1_500,
+    null as PackageDocumentationRead | null,
+  );
+
+  let installedPackages: readonly InstalledCapabilityPackage[] | null = null;
+  try {
+    installedPackages = await (deps?.getInstalled ? deps.getInstalled() : capabilityPackageManager.installed());
+  } catch {
+    installedPackages = null;
+  }
+
+  const { entry } = lookup;
+  const pkg = lookup.package;
+  const installedKnown = installedPackages !== null;
+  const installedPkg = installedPackages?.find((item) => item.id === entry.id) ?? null;
+  const installed: boolean | null = installedKnown ? Boolean(installedPkg) : null;
+  const updateAvailable: boolean | null = !installedKnown
+    ? null
+    : pkg
+      ? Boolean(installedPkg && compareCapabilityPackageVersions(pkg.manifest.version, installedPkg.version) > 0)
+      : installedPkg
+        ? null
+        : false;
+  const requiresConnection =
+    BUILT_IN_AGENT_MANIFESTS.find((agent) => agent.packageId === entry.id)?.requiresConnection ?? null;
+
+  if (lookup.source === "fallback" || !pkg) {
+    return {
+      ok: true,
+      output: {
+        source: "fallback",
+        id: entry.id,
+        name: entry.name,
+        section: entry.section,
+        ...(entry.modes ? { modes: entry.modes } : {}),
+        summary: entry.summary,
+        preview: Boolean(entry.preview),
+        ...(requiresConnection ? { requiresConnection } : {}),
+        installed,
+        installedVersion: installedPkg?.version ?? null,
+        installedStatus: installedPkg?.status ?? null,
+        updateAvailable,
+        releaseNotes: [],
+        documentation: summarizePackageGuide(await documentationPromise),
+        note: "Live catalog unavailable; showing bundled summary metadata without full manifest permissions or release notes.",
+      },
+    };
+  }
+
+  let rawNotes: readonly CapabilityPackageVersionNote[] = [];
+  try {
+    const timeoutMs = deps?.releaseNotesTimeoutMs ?? CATALOG_DETAIL_RELEASE_NOTES_TIMEOUT_MS;
+    const notesPromise = deps?.getReleaseNotes
+      ? deps.getReleaseNotes(entry.id)
+      : capabilityPackageManager.releaseNotes(entry.id);
+    rawNotes = await resolveWithinBudget(notesPromise, timeoutMs, [] as readonly CapabilityPackageVersionNote[]);
+  } catch {
+    rawNotes = [];
+  }
+
+  const { manifest } = pkg;
+  const capabilityApi =
+    manifest.schemaVersion === 2 ? `${manifest.capabilityApi.major}.${manifest.capabilityApi.minor}` : null;
+  return {
+    ok: true,
+    output: {
+      source: "live",
+      id: manifest.id,
+      name: manifest.name.trim(),
+      version: manifest.version,
+      section: entry.section,
+      tagline: pkg.store?.tagline?.trim() ?? entry.summary,
+      description: manifest.description,
+      kind: [...manifest.kind],
+      category: pkg.category,
+      ...(entry.modes ? { modes: entry.modes } : {}),
+      preview: Boolean(pkg.preview),
+      permissions: [...manifest.permissions],
+      engine: {
+        min: manifest.engine.min,
+        ...(manifest.engine.maxExclusive ? { maxExclusive: manifest.engine.maxExclusive } : {}),
+      },
+      capabilityApi,
+      restartRequired: manifest.restartRequired,
+      ...(requiresConnection ? { requiresConnection } : {}),
+      documentationUrl: pkg.documentationUrl ?? null,
+      documentation: summarizePackageGuide(await documentationPromise),
+      installed,
+      installedVersion: installedPkg?.version ?? null,
+      installedStatus: installedPkg?.status ?? null,
+      updateAvailable,
+      releaseNotes: rawNotes.slice(0, CATALOG_DETAIL_RELEASE_NOTES_LIMIT).map((note) => ({
+        version: note.version,
+        date: note.date,
+        notes: note.notes,
+        highlight: note.highlight,
+      })),
+    },
   };
 }
 
@@ -2854,6 +3518,68 @@ function summarizeChatRow(row: Row): Row {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+// #9323: list reads page instead of returning a bare array. A bare array went past the
+// read bounding (arrays pass straight through) and the 32k command-output cap cut it mid-row,
+// while `offset` was ignored, so asking for the next page returned the first one again.
+// A page stops at `limit` rows or once it nears the read budget, whichever comes first, so it
+// never reaches that cap; nextOffset points at the first row not shown (null at the end).
+const MARI_LIST_PAGE_DEFAULT = 50;
+const MARI_LIST_PAGE_MAX = 100;
+// Room under the read budget for the envelope keys and the deeper indent of nested rows.
+const MARI_LIST_PAGE_BUDGET = MARI_READ_OUTPUT_BUDGET - 2_000;
+// Only a single row too large for a page on its own has its long strings cut.
+const MARI_LIST_ROW_STRING_CLIP = 2_000;
+
+// Strings inside arrays (tags) are clipped too, so no one field keeps the row over the budget.
+function clipListValue(value: unknown): unknown {
+  if (typeof value === "string" && value.length > MARI_LIST_ROW_STRING_CLIP) {
+    return truncateStr(value, MARI_LIST_ROW_STRING_CLIP);
+  }
+  if (Array.isArray(value)) return value.map(clipListValue);
+  return value;
+}
+
+function clipListRow(row: Row): Row {
+  const clipped: Row = {};
+  for (const [key, value] of Object.entries(row)) clipped[key] = clipListValue(value);
+  return clipped;
+}
+
+function pageListRows(
+  rows: Row[],
+  offsetArg: unknown,
+  limitArg: unknown,
+  fallback = MARI_LIST_PAGE_DEFAULT,
+): { items: Row[]; total: number; offset: number; nextOffset: number | null } {
+  const offset = normalizeOffset(offsetArg);
+  const limit = normalizeLimit(limitArg, fallback, MARI_LIST_PAGE_MAX);
+  const total = rows.length;
+  const items: Row[] = [];
+  let size = 0;
+  for (const row of rows.slice(offset, offset + limit)) {
+    const cost = prettyLength({ items: [row] });
+    if (items.length === 0 && cost > MARI_LIST_PAGE_BUDGET) {
+      items.push(clipListRow(row));
+      noteArgument(
+        `Row ${offset} was too large for a list page, so its long text was cut; read it in full with the matching .get action.`,
+      );
+      break;
+    }
+    if (items.length > 0 && size + cost > MARI_LIST_PAGE_BUDGET) break;
+    items.push(row);
+    size += cost;
+  }
+  // items.length (not limit), so a page cut short by the budget still points at the next unseen
+  // row, a short final page reports null, and an offset past the end returns { items: [], null }.
+  const nextOffset = offset + items.length < total ? offset + items.length : null;
+  if (nextOffset !== null && items.length < limit) {
+    noteArgument(
+      `This page stopped after ${items.length} rows to stay under the output limit; call again with offset: ${nextOffset} for the rest.`,
+    );
+  }
+  return { items, total, offset, nextOffset };
 }
 
 const CHARACTER_DATA_HINT_KEYS = new Set([
@@ -2875,12 +3601,8 @@ const CHARACTER_DATA_HINT_KEYS = new Set([
   "character_book",
 ]);
 
-function hasOwnKey(value: Row, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
 function looksLikeCharacterData(value: Row): boolean {
-  return Array.from(CHARACTER_DATA_HINT_KEYS).some((key) => hasOwnKey(value, key));
+  return Array.from(CHARACTER_DATA_HINT_KEYS).some((key) => Object.hasOwn(value, key));
 }
 
 function looksLikeCharacterRowInput(value: Row): boolean {
@@ -2888,7 +3610,7 @@ function looksLikeCharacterRowInput(value: Row): boolean {
     isRecord(value.data) ||
     (typeof value.data === "string" &&
       ["id", "comment", "avatarPath", "spriteFolderPath", "createdAt", "updatedAt"].some((key) =>
-        hasOwnKey(value, key),
+        Object.hasOwn(value, key),
       ))
   );
 }
@@ -2991,6 +3713,7 @@ function assertCliCardInput(
     ["backstory", "backstory"],
     ["appearance", "appearance"],
     ["about-me", "aboutMe"],
+    ["public-face", "publicFace"],
     ["tags", "tags"],
   ] as const) {
     const val = flagString(flags, flagName);
@@ -3048,6 +3771,7 @@ function buildMinimalCharacterData(
     ["backstory", "backstory"],
     ["appearance", "appearance"],
     ["about-me", "aboutMe"],
+    ["public-face", "publicFace"],
   ];
   for (const [flagName, fieldName] of extMap) {
     const val = flagString(flags, flagName);
@@ -3080,12 +3804,14 @@ export class MariDbService {
 
   constructor(private readonly db: DB) {}
 
-  executeCli(envelope: MariCliEnvelope): Promise<MariDbCommandResult> {
-    return withArgumentNotes(() => this.runCli(envelope));
+  // Saved DeepL keys, Discord webhooks and connection header values show only as saved (the mask) in what Mari
+  // reads back, whether they are stored encrypted or still plain from an older version.
+  async executeCli(envelope: MariCliEnvelope): Promise<MariDbCommandResult> {
+    return redactStoredSecretsDeep(await withArgumentNotes(() => this.runCli(envelope)));
   }
 
-  executeAction(envelope: MariAppDataActionEnvelope): Promise<MariDbCommandResult> {
-    return withArgumentNotes(() => this.runAction(envelope));
+  async executeAction(envelope: MariAppDataActionEnvelope): Promise<MariDbCommandResult> {
+    return redactStoredSecretsDeep(await withArgumentNotes(() => this.runAction(envelope)));
   }
 
   private async runCli(envelope: MariCliEnvelope): Promise<MariDbCommandResult> {
@@ -3240,38 +3966,50 @@ export class MariDbService {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  /**
+   * `character.folder.list` and `persona.folder.list`. Both libraries keep their folders in `character_groups`
+   * (#10015), each its own: a persona folder lists its members as `personaIds`, as the persona API does.
+   */
+  private async listCardFolders(persona: boolean, command: string): Promise<MariDbCommandResult> {
+    const rows = (await this.rawRows("character_groups"))
+      .filter((group) => (group.library === "persona") === persona)
+      .map((row) => parseRow("character_groups", row))
+      .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
+    return {
+      ok: true,
+      mode: "read",
+      command,
+      output: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        [persona ? "personaIds" : "characterIds"]: row.characterIds,
+      })),
+    };
+  }
+
   private async executeCharacterAction(
     sub: string,
     args: Row,
     context: { command: string; sessionId: string; cwd?: string },
   ): Promise<MariDbCommandResult> {
     switch (sub) {
-      case "folder.list": {
-        const rows = (await this.rawRows("character_groups"))
-          .map((row) => parseRow("character_groups", row))
-          .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
-        return {
-          ok: true,
-          mode: "read",
-          command: context.command,
-          output: rows.map((row) => ({
-            id: row.id,
-            name: row.name,
-            description: row.description,
-            characterIds: row.characterIds,
-          })),
-        };
-      }
+      case "folder.list":
+        return this.listCardFolders(false, context.command);
       case "list": {
-        const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
         const search = firstString(args, ["search", "query"])?.toLowerCase();
-        const rows = (await this.rawRows("characters")).sort((a, b) =>
+        const rows = (await this.characterCardRows()).sort((a, b) =>
           String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
         );
         const summaries = rows
           .map(summarizeCharacterRow)
           .filter((summary) => !search || JSON.stringify(summary).toLowerCase().includes(search));
-        return { ok: true, mode: "read", command: context.command, output: summaries.slice(0, limit) };
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: pageListRows(summaries, firstNumber(args, ["offset"]), firstNumber(args, ["limit"])),
+        };
       }
       case "get": {
         const id = requiredString(args, ["id", "characterId"], "character id");
@@ -3292,7 +4030,7 @@ export class MariDbService {
       case "search": {
         const query = requiredString(args, ["query", "search"], "character search query").toLowerCase();
         const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
-        const rows = (await this.rawRows("characters"))
+        const rows = (await this.characterCardRows())
           .filter((row) => matchesSearchQuery(row, query))
           .slice(0, limit)
           .map(summarizeCharacterRow);
@@ -3302,33 +4040,14 @@ export class MariDbService {
         assertCardMacros(args as Record<string, unknown>, "character.create");
         assertLiteralCardFields(args as Record<string, unknown>, "character.create");
         const data = normalizeCharacterActionData(
-          actionDataWithTopLevel(
-            args,
-            ["data", "card", "character"],
-            [
-              "name",
-              "summary",
-              "description",
-              "personality",
-              "scenario",
-              "first_mes",
-              "firstMes",
-              "mes_example",
-              "creator_notes",
-              "creatorNotes",
-              "backstory",
-              "appearance",
-              "aboutMe",
-              "about_me",
-              "about-me",
-              "tags",
-              "comment",
-            ],
-          ),
+          actionDataWithTopLevel(args, ["data", "card", "character"], CARD_TOP_LEVEL_KEYS),
         );
         const name = requiredString(data, ["name"], "character name");
         const comment = firstString(data, ["comment"]) ?? "";
         delete data.comment;
+        const notices = cardPatchNotices(data, {});
+        const droppedPicks = isRecord(data.extensions) ? dropChatPicks(data.extensions) : null;
+        if (droppedPicks) notices.push(droppedPicks);
         const timestamp = now();
         const id = firstString(args, ["id", "characterId"]) ?? newId();
         const row: Row = {
@@ -3338,7 +4057,7 @@ export class MariDbService {
           createdAt: timestamp,
           updatedAt: timestamp,
         };
-        return this.executeMutation(
+        const result = await this.executeMutation(
           {
             kind: "insert",
             table: "characters",
@@ -3352,6 +4071,7 @@ export class MariDbService {
           context.command,
           context.sessionId,
         );
+        return withNotices(result, "characters", id, notices);
       }
       case "update": {
         const id = requiredString(args, ["id", "characterId"], "character id");
@@ -3384,55 +4104,41 @@ export class MariDbService {
         const existingDataRaw = tryParseJsonColumn(existing, "data");
         const existingData = isRecord(existingDataRaw) ? existingDataRaw : {};
         const patchData = normalizeCharacterActionData(
-          actionDataWithTopLevel(
-            args,
-            ["patch", "data", "card", "character"],
-            [
-              "name",
-              "summary",
-              "description",
-              "personality",
-              "scenario",
-              "first_mes",
-              "firstMes",
-              "mes_example",
-              "creator_notes",
-              "creatorNotes",
-              "backstory",
-              "appearance",
-              "aboutMe",
-              "about_me",
-              "about-me",
-              "tags",
-              "comment",
-            ],
-          ),
+          actionDataWithTopLevel(args, ["patch", "data", "card", "character"], CARD_TOP_LEVEL_KEYS),
         );
         // A tolerated echo is ignored, not stored: the link table owns it, and its labels were true only at read time.
         delete patchData.lorebooks;
-        const comment =
-          firstString(patchData, ["comment"]) ?? (typeof existing.comment === "string" ? existing.comment : "");
+        // As on a persona, "" clears the comment, and an unchanged one is still a field: it reaches the write and
+        // comes back as "No changes".
+        const commentSent = typeof patchData.comment === "string";
+        const comment = commentSent
+          ? (patchData.comment as string).trim()
+          : typeof existing.comment === "string"
+            ? existing.comment
+            : "";
         delete patchData.comment;
-        if (
-          Object.keys(patchData).length === 0 &&
-          comment === (typeof existing.comment === "string" ? existing.comment : "")
-        ) {
+        if (Object.keys(patchData).length === 0 && !commentSent) {
           throw new Error(
-            'character.update needs a patch field such as name, summary, description, personality, scenario, firstMes, creatorNotes, backstory, appearance, aboutMe, tags, or comment (no known field arrived). Send them top-level or inside "patch" or "data"; unknown keys are dropped.',
+            'character.update needs a patch field such as name, summary, description, personality, scenario, firstMes, creatorNotes, backstory, appearance, aboutMe, publicFace, tags, or comment (no known field arrived). Send them top-level or inside "patch" or "data"; unknown keys are dropped.',
           );
         }
+        const notices = cardPatchNotices(patchData, existingData);
         const name =
           firstString(patchData, ["name"]) ?? (typeof existingData.name === "string" ? existingData.name : "");
+        // A comment-only update leaves the card as stored: rebuilding it would trim the summary, a change nobody asked for.
+        const commentOnly = Object.keys(patchData).length === 0;
         const row: Row = {
           id,
-          data: buildMinimalCharacterData(name, deepMerge(existingData, patchData) as Row, new Map()),
+          data: commentOnly
+            ? existingData
+            : buildMinimalCharacterData(name, mergeCardPatch(existingData, patchData), new Map()),
           comment,
           avatarPath: existing.avatarPath ?? null,
           spriteFolderPath: existing.spriteFolderPath ?? null,
           createdAt: existing.createdAt,
           updatedAt: now(),
         };
-        return this.executeMutation(
+        const result = await this.executeMutation(
           {
             kind: "replace",
             table: "characters",
@@ -3446,6 +4152,7 @@ export class MariDbService {
           context.command,
           context.sessionId,
         );
+        return withNotices(result, "characters", id, notices);
       }
       case "onboarding.get": {
         const id = requiredString(args, ["id", "characterId"], "character id");
@@ -3465,9 +4172,10 @@ export class MariDbService {
         if (!existing) throw missingRecord("character", id, "character.search (or character.list)");
         const existingDataRaw = tryParseJsonColumn(existing, "data");
         const existingData = isRecord(existingDataRaw) ? existingDataRaw : {};
-        const { onboarding, warnings } = buildOnboardingUpdate(
+        const { onboarding, warnings, counts } = buildOnboardingUpdate(
           existingData,
           args.onboarding ?? args.patch ?? args.data,
+          args.questionOps,
         );
         const extensions = isRecord(existingData.extensions) ? existingData.extensions : {};
         const name = typeof existingData.name === "string" ? existingData.name : "";
@@ -3498,23 +4206,96 @@ export class MariDbService {
           context.command,
           context.sessionId,
         );
-        return withNotices(result, "characters", id, warnings);
+        return {
+          ...withNotices(result, "characters", id, warnings),
+          output: { ...(isRecord(result.output) ? result.output : { message: result.output }), questionCounts: counts },
+        };
+      }
+      case "wardrobe.get": {
+        const id = requiredString(args, ["id", "characterId", "personaId"], "character id");
+        const card = await this.cardForExtensionOps(id);
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: { characterId: id, ...describeCharacterWardrobe(card.data) },
+        };
+      }
+      case "wardrobe.update": {
+        // #10212: item-by-item edits, so one outfit's fix doesn't resend (and risk) every other item.
+        const id = requiredString(args, ["id", "characterId", "personaId"], "character id");
+        const card = await this.cardForExtensionOps(id);
+        // The persona alias lands here too; the refusal names the action she actually called.
+        const called = /^s*persona./i.test(firstString(args, ["action", "type"]) ?? "")
+          ? "persona.wardrobe.update"
+          : "character.wardrobe.update";
+        const { wardrobe, counts, notices } = buildWardrobeUpdate(card.data, args.itemOps, called);
+        const result = await this.replaceCardExtension(id, card, { wardrobe }, args, context);
+        return {
+          ...withNotices(result, "characters", id, notices),
+          output: { ...(isRecord(result.output) ? result.output : { message: result.output }), itemCounts: counts },
+        };
+      }
+      case "alternatives.get": {
+        const id = requiredString(args, ["id", "characterId", "personaId"], "character id");
+        const card = await this.cardForExtensionOps(id);
+        const chats = await createCharactersStorage(this.db).listCardFieldChats(id);
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: { characterId: id, ...describeCardFieldAlternatives(card.data, chats, { persona: card.persona }) },
+        };
+      }
+      case "alternatives.update": {
+        // One alternative at a time: a whole-list rewrite drops the ones left out, and one bad item hides them all.
+        const id = requiredString(args, ["id", "characterId", "personaId"], "character id");
+        const card = await this.cardForExtensionOps(id);
+        const chats = await createCharactersStorage(this.db).listCardFieldChats(id);
+        const { alternatives, counts, notices } = buildCardFieldAlternativesUpdate(
+          card.data,
+          args.alternativeOps,
+          chats,
+          { persona: card.persona },
+        );
+        const result = await this.replaceCardExtension(
+          id,
+          card,
+          { cardFieldAlternatives: alternatives },
+          args,
+          context,
+        );
+        return {
+          ...withNotices(result, "characters", id, notices),
+          output: {
+            ...(isRecord(result.output) ? result.output : { message: result.output }),
+            alternativeCounts: counts,
+          },
+        };
       }
       case "movetofolder": {
         return this.withCharacterFolderMutationLock(async () => {
-          const characterId = requiredString(args, ["characterId", "id"], "character id");
+          // persona.moveToFolder arrives here too, so a miss points to both libraries' searches.
+          const characterId = requiredString(args, ["characterId", "personaId", "id"], "character or persona id");
           const character = await this.getRawById(getMeta("characters"), characterId);
-          if (!character) throw missingRecord("character", characterId, "character.search (or character.list)");
+          if (!character) {
+            throw missingRecord("character or persona", characterId, "character.search (or persona.search)");
+          }
+          // A card moves among its own library's folders: both share the table since storage format 12 (#10015).
+          const persona = character.library === "persona";
+          const kind = persona ? "persona" : "character";
 
           const requestedFolderId = firstString(args, ["folderId"]);
           const requestedFolderName = firstString(args, ["folderName", "folder"]);
           if (!requestedFolderId && !requestedFolderName) {
             throw new Error(
-              'character.moveToFolder needs a top-level "folderId" or "folderName" (neither was sent) — not inside "data". List folders with character.folder.list.',
+              `${kind}.moveToFolder needs a top-level "folderId" or "folderName" (neither was sent) — not inside "data". List folders with ${kind}.folder.list.`,
             );
           }
 
-          const groups = await this.rawRows("character_groups");
+          const groups = (await this.rawRows("character_groups")).filter(
+            (group) => (group.library === "persona") === persona,
+          );
           const matches = requestedFolderId
             ? groups.filter((group) => group.id === requestedFolderId)
             : groups.filter(
@@ -3523,14 +4304,14 @@ export class MariDbService {
                   group.name.trim().toLowerCase() === requestedFolderName!.trim().toLowerCase(),
               );
           if (matches.length === 0) {
-            if (requestedFolderId) throw missingRecord("character folder", requestedFolderId, "character.folder.list");
+            if (requestedFolderId) throw missingRecord(`${kind} folder`, requestedFolderId, `${kind}.folder.list`);
             throw new Error(
-              `No character folder is named "${requestedFolderName}". List folders with character.folder.list; folders are created in the UI only, so ask the user to make it.`,
+              `No ${kind} folder is named "${requestedFolderName}". List folders with ${kind}.folder.list; folders are created in the UI only, so ask the user to make it.`,
             );
           }
           if (matches.length > 1) {
             throw new Error(
-              `More than one character folder is named "${requestedFolderName}"; send the folderId from character.folder.list instead.`,
+              `More than one ${kind} folder is named "${requestedFolderName}"; send the folderId from ${kind}.folder.list instead.`,
             );
           }
 
@@ -3553,6 +4334,9 @@ export class MariDbService {
       case "rulesetsheet.get":
       case "rulesetsheet.update":
         return this.executeRulesetSheetAction("character", sub, args, context);
+      case "mrpg.get":
+      case "mrpg.update":
+        return this.executeMrpgPicksAction("character", sub, args, context);
       default:
         return {
           ok: false,
@@ -3568,17 +4352,24 @@ export class MariDbService {
     args: Row,
     context: { command: string; sessionId: string; cwd?: string },
   ): Promise<MariDbCommandResult> {
+    // A persona reads and writes as the same card as a character (#10015): `data` is the card,
+    // persona-only values sit under `data.extensions`, record columns stay on the row.
     switch (sub) {
+      case "folder.list":
+        return this.listCardFolders(true, context.command);
       case "list": {
-        const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
-        const rows = (await this.rawRows("personas")).sort((a, b) =>
+        const rows = (await this.personaCardRows()).sort((a, b) =>
           String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
         );
         return {
           ok: true,
           mode: "read",
           command: context.command,
-          output: rows.slice(0, limit).map(summarizePersonaRow),
+          output: pageListRows(
+            rows.map(summarizeCharacterRow),
+            firstNumber(args, ["offset"]),
+            firstNumber(args, ["limit"]),
+          ),
         };
       }
       case "active": {
@@ -3587,62 +4378,46 @@ export class MariDbService {
       }
       case "get": {
         const id = requiredString(args, ["id", "personaId"], "persona id");
-        const row = await this.getRawById(getMeta("personas"), id);
-        return {
-          ok: Boolean(row),
-          mode: "read",
-          command: context.command,
-          output: row ? parseRow("personas", row) : null,
-        };
+        const row = await this.personaRawById(id);
+        if (!row) throw missingRecord("persona", id, "persona.search (or persona.list)");
+        return { ok: true, mode: "read", command: context.command, output: personaCardRow(row) };
       }
       case "search": {
         const query = requiredString(args, ["query", "search"], "persona search query").toLowerCase();
         const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
-        const rows = (await this.rawRows("personas"))
+        const rows = (await this.personaCardRows())
           .filter((row) => matchesSearchQuery(row, query))
           .slice(0, limit)
-          .map(summarizePersonaRow);
+          .map(summarizeCharacterRow);
         return { ok: true, mode: "read", command: context.command, output: rows };
       }
       case "create": {
-        const data = actionDataWithTopLevel(
-          args,
-          ["data", "persona", "row"],
-          [
-            "name",
-            "summary",
-            "mes_example",
-            "description",
-            "personality",
-            "scenario",
-            "backstory",
-            "appearance",
-            "imageAppearance",
-            "image_appearance",
-            "imageAppearanceEnabled",
-            "image_appearance_enabled",
-            "comment",
-            "creator",
-            "creatorNotes",
-            "creator_notes",
-            "tags",
-            "phoneticName",
-            "phonetic_name",
-            "convoDisplayName",
-            "convo_display_name",
-            "aboutMe",
-            "about_me",
-            "convoBehavior",
-            "convo_behavior",
-          ],
+        const data = normalizePersonaActionData(
+          actionDataWithTopLevel(args, ["data", "persona", "row"], PERSONA_TOP_LEVEL_KEYS),
         );
+        const name = requiredString(data, ["name"], "persona name");
+        const comment = firstString(data, ["comment"]) ?? "";
+        delete data.comment;
+        const notices = cardPatchNotices(data, {});
+        const droppedPicks = isRecord(data.extensions) ? dropChatPicks(data.extensions) : null;
+        if (droppedPicks) notices.push(droppedPicks);
         const timestamp = now();
         const id = firstString(args, ["id", "personaId"]) ?? newId();
-        const row = buildPersonaCreateRow(data, id, timestamp);
-        return this.executeMutation(
+        const row: Row = {
+          id,
+          data: normalizePersonaCard(mergeCardPatch(emptyPersonaCard(timestamp), { ...data, name })),
+          comment,
+          avatarPath: null,
+          spriteFolderPath: null,
+          library: "persona",
+          embedding: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+        const result = await this.executeMutation(
           {
             kind: "insert",
-            table: "personas",
+            table: "characters",
             id,
             row,
             apply: appDataCreateApply(args),
@@ -3653,86 +4428,49 @@ export class MariDbService {
           context.command,
           context.sessionId,
         );
+        return withNotices(result, "characters", id, notices);
       }
       case "update": {
         const id = requiredString(args, ["id", "personaId"], "persona id");
-        const data = actionDataWithTopLevel(
-          args,
-          ["patch", "data", "persona"],
-          [
-            "name",
-            "summary",
-            "mes_example",
-            "description",
-            "personality",
-            "scenario",
-            "backstory",
-            "appearance",
-            "imageAppearance",
-            "image_appearance",
-            "imageAppearanceEnabled",
-            "image_appearance_enabled",
-            "comment",
-            "creator",
-            "creatorNotes",
-            "creator_notes",
-            "tags",
-            "phoneticName",
-            "phonetic_name",
-            "convoDisplayName",
-            "convo_display_name",
-            "aboutMe",
-            "about_me",
-            "convoBehavior",
-            "convo_behavior",
-          ],
+        const existing = await this.personaRawById(id);
+        if (!existing) throw missingRecord("persona", id, "persona.search (or persona.list)");
+        const stored = storedPersonaRow(existing);
+        const patchData = normalizePersonaActionData(
+          actionDataWithTopLevel(args, ["patch", "data", "persona"], PERSONA_TOP_LEVEL_KEYS),
         );
-        const patch: Row = { updatedAt: now() };
-        assignStringField(patch, data, ["name"], "name");
-        if (typeof data.summary === "string") patch.summary = data.summary.trim();
-        if (typeof data.mes_example === "string") patch.mes_example = data.mes_example.trim();
-        assignClearableStringField(patch, data, ["description"], "description");
-        assignClearableStringField(patch, data, ["personality"], "personality");
-        assignClearableStringField(patch, data, ["scenario"], "scenario");
-        assignClearableStringField(patch, data, ["backstory"], "backstory");
-        assignClearableStringField(patch, data, ["appearance"], "appearance");
-        assignClearableStringField(patch, data, ["imageAppearance", "image_appearance"], "imageAppearance");
-        if (data.imageAppearanceEnabled !== undefined || data.image_appearance_enabled !== undefined) {
-          const flag = data.imageAppearanceEnabled ?? data.image_appearance_enabled;
-          patch.imageAppearanceEnabled = flag === true || flag === "true" ? "true" : "false";
-        }
-        assignClearableStringField(patch, data, ["comment"], "comment");
-        assignClearableStringField(patch, data, ["creator"], "creator");
-        assignClearableStringField(patch, data, ["creatorNotes", "creator_notes", "creator-notes"], "creatorNotes");
-        assignClearableStringField(patch, data, ["phoneticName", "phonetic_name", "phonetic-name"], "phoneticName");
-        assignClearableStringField(
-          patch,
-          data,
-          ["convoDisplayName", "convo_display_name", "convo-display-name"],
-          "convoDisplayName",
-        );
-        assignClearableStringField(patch, data, ["aboutMe", "about_me", "about-me"], "aboutMe");
-        if (
-          data.convoBehavior !== undefined ||
-          data.convo_behavior !== undefined ||
-          data["convo-behavior"] !== undefined
-        ) {
-          patch.convoBehavior = normalizePersonaConvoBehavior(
-            data.convoBehavior ?? data.convo_behavior ?? data["convo-behavior"],
-          );
-        }
-        assignListField(patch, data, ["tags"], "tags");
-        if (Object.keys(patch).length <= 1) {
+        const existingComment = typeof stored.comment === "string" ? stored.comment : "";
+        // "" clears the comment, as on a character.
+        const commentSent = typeof patchData.comment === "string";
+        const comment = commentSent ? (patchData.comment as string).trim() : existingComment;
+        delete patchData.comment;
+        // An unchanged comment is still a field: it reaches the write and comes back as "No changes".
+        if (Object.keys(patchData).length === 0 && !commentSent) {
           throw new Error(
-            'persona.update needs a patch field such as name, summary, mes_example, description, personality, scenario, backstory, appearance, imageAppearance, imageAppearanceEnabled, tags, comment, creator, or creatorNotes (no known field arrived). Send them top-level or inside "patch" or "data"; unknown keys are dropped.',
+            'persona.update needs a patch field such as name, summary, description, personality, scenario, backstory, appearance, aboutMe, publicFace, creator, creatorNotes, tags, comment, or extensions.<key> (no known field arrived). Send them top-level or inside "patch" or "data"; persona-only values such as imageNegativeTags go in "patch.extensions".',
           );
         }
-        return this.executeMutation(
+        const existingCard: Row = storedCardBase(stored.data) ?? { name: "", extensions: {} };
+        const notices = cardPatchNotices(patchData, existingCard);
+        // A name is never cleared, as on a character.
+        const name =
+          firstString(patchData, ["name"]) ?? (typeof existingCard.name === "string" ? existingCard.name : "");
+        const row: Row = {
+          id,
+          data: normalizePersonaCard(mergeCardPatch(existingCard, { ...patchData, name })),
+          comment,
+          avatarPath: stored.avatarPath ?? null,
+          spriteFolderPath: null,
+          library: "persona",
+          embedding: stored.embedding ?? null,
+          createdAt: stored.createdAt,
+          updatedAt: now(),
+        };
+        const result = await this.executeMutation(
           {
-            kind: "patch",
-            table: "personas",
+            kind: "replace",
+            table: "characters",
             id,
-            patch,
+            row,
             apply: firstBoolean(args, ["apply"]) === true,
             cascade: false,
             reason: firstString(args, ["reason"]) ?? null,
@@ -3741,10 +4479,14 @@ export class MariDbService {
           context.command,
           context.sessionId,
         );
+        return withNotices(result, "characters", id, notices);
       }
       case "rulesetsheet.get":
       case "rulesetsheet.update":
         return this.executeRulesetSheetAction("persona", sub, args, context);
+      case "mrpg.get":
+      case "mrpg.update":
+        return this.executeMrpgPicksAction("persona", sub, args, context);
       default:
         return {
           ok: false,
@@ -3766,12 +4508,13 @@ export class MariDbService {
     args: Row,
     context: { command: string; sessionId: string; cwd?: string },
   ): Promise<MariDbCommandResult> {
-    const table = owner === "character" ? "characters" : "personas";
+    const table = "characters";
     const id =
       owner === "character"
         ? requiredString(args, ["characterId", "id"], "character id")
         : requiredString(args, ["personaId", "id"], "persona id");
-    const existing = await this.getRawById(getMeta(table), id);
+    const existing: Row | null =
+      owner === "character" ? await this.getRawById(getMeta(table), id) : await this.personaViewById(id);
     if (!existing) throw new Error(`${owner === "character" ? "Character" : "Persona"} ${id} not found`);
     const column = owner === "character" ? "data" : "personaStats";
     const rawColumn = existing[column];
@@ -3838,11 +4581,15 @@ export class MariDbService {
     if (owner === "persona") {
       // A replace, not a patch: a patch deep-merges personaStats, so a cleared value would come back.
       const row: Row = {
-        ...parseRow("personas", existing),
+        ...existing,
         personaStats: { ...holder, rulesetSheets: next.sheets },
         updatedAt: now(),
       };
-      return this.executeMutation({ kind: "replace", table, id, row, ...mutation }, context.command, context.sessionId);
+      return this.executePersonaMutation(
+        { kind: "replace", table, id, row, ...mutation },
+        context.command,
+        context.sessionId,
+      );
     }
     const name = typeof holder.name === "string" ? holder.name : "";
     const row: Row = {
@@ -3852,6 +4599,115 @@ export class MariDbService {
         { ...holder, extensions: { ...extensions, rulesetSheets: next.sheets } },
         new Map(),
       ),
+      comment: typeof existing.comment === "string" ? existing.comment : "",
+      avatarPath: existing.avatarPath ?? null,
+      spriteFolderPath: existing.spriteFolderPath ?? null,
+      createdAt: existing.createdAt,
+      updatedAt: now(),
+    };
+    return this.executeMutation({ kind: "replace", table, id, row, ...mutation }, context.command, context.sessionId);
+  }
+
+  /**
+   * `character.mrpg.get|update` and `persona.mrpg.get|update`: the MRPG picks of a card's or persona's
+   * Game Mode section (`data.extensions.classic`, `personaStats.classic`): the starting tree, up to two
+   * stats it is strong in and one it is weak in. The update replaces only the fields it sends (`null`
+   * clears one back to Auto), refuses anything the card's builder would refuse, and marks the builder
+   * finished so the card shows the picks. Everything else on the card or in personaStats is kept.
+   */
+  private async executeMrpgPicksAction(
+    owner: "character" | "persona",
+    sub: string,
+    args: Row,
+    context: { command: string; sessionId: string; cwd?: string },
+  ): Promise<MariDbCommandResult> {
+    const table = "characters";
+    const id =
+      owner === "character"
+        ? requiredString(args, ["characterId", "id"], "character id")
+        : requiredString(args, ["personaId", "id"], "persona id");
+    const existing: Row | null =
+      owner === "character" ? await this.getRawById(getMeta(table), id) : await this.personaViewById(id);
+    if (!existing) throw new Error(`${owner === "character" ? "Character" : "Persona"} ${id} not found`);
+    const column = owner === "character" ? "data" : "personaStats";
+    const rawColumn = existing[column];
+    const parsedColumn = tryParseJsonColumn(existing, column);
+    if (parsedColumn === undefined && typeof rawColumn === "string" && rawColumn.trim() !== "") {
+      throw new Error(`The ${owner}'s ${column} cannot be read, so its MRPG picks are left as they are.`);
+    }
+    const holder = isRecord(parsedColumn) ? parsedColumn : {};
+    const extensions = owner === "character" && isRecord(holder.extensions) ? holder.extensions : {};
+    const stored = readMarinaraCardClassic(owner === "character" ? extensions.classic : holder.classic) ?? {};
+    const ownerKey = owner === "character" ? "characterId" : "personaId";
+    const describe = (picks: Row) => ({
+      [ownerKey]: id,
+      tree: picks.tree ?? "auto",
+      strong: picks.strong ?? [],
+      weak: picks.weak ?? null,
+      trees: MARINARA_ARCHETYPES,
+      stats: MARINARA_STATS,
+    });
+    if (sub === "mrpg.get")
+      return { ok: true, mode: "read", command: context.command, output: describe({ ...stored }) };
+
+    const patch = isRecord(args.patch) ? args.patch : isRecord(args.data) ? args.data : {};
+    const issues: string[] = [];
+    const next: Row = { ...stored };
+    const isStat = (value: unknown) =>
+      typeof value === "string" && (MARINARA_STATS as readonly string[]).includes(value);
+    if ("tree" in patch) {
+      const tree = typeof patch.tree === "string" ? patch.tree.trim().toLowerCase() : patch.tree;
+      if (tree === null || tree === "" || tree === "auto") delete next.tree;
+      else if (typeof tree === "string" && (MARINARA_ARCHETYPES as readonly string[]).includes(tree)) next.tree = tree;
+      else issues.push(`tree must be one of ${MARINARA_ARCHETYPES.join(", ")}, or null for Auto`);
+    }
+    if ("strong" in patch) {
+      const strong = patch.strong === null ? [] : patch.strong;
+      if (!Array.isArray(strong) || !strong.every(isStat) || new Set(strong).size !== strong.length) {
+        issues.push(`strong must be a list of different stats from ${MARINARA_STATS.join(", ")}`);
+      } else if (strong.length > MARINARA_CLASSIC_STRONG_PICKS) {
+        issues.push(`strong takes at most ${MARINARA_CLASSIC_STRONG_PICKS} stats`);
+      } else if (strong.length) next.strong = strong;
+      else delete next.strong;
+    }
+    if ("weak" in patch) {
+      if (patch.weak === null || patch.weak === "") delete next.weak;
+      else if (isStat(patch.weak)) next.weak = patch.weak;
+      else issues.push(`weak must be one stat from ${MARINARA_STATS.join(", ")}, or null`);
+    }
+    if (!("tree" in patch) && !("strong" in patch) && !("weak" in patch)) {
+      issues.push("send at least one of tree, strong or weak in patch");
+    }
+    if (typeof next.weak === "string" && Array.isArray(next.strong) && next.strong.includes(next.weak)) {
+      issues.push(`${next.weak} can't be both strong and weak`);
+    }
+    if (issues.length) {
+      return {
+        ok: false,
+        mode: "read",
+        command: context.command,
+        error: `The MRPG picks were not changed. Fix these and resend:\n- ${issues.join("\n- ")}`,
+      };
+    }
+    const classic = readMarinaraCardClassic({ ...next, built: true })!;
+    const mutation = {
+      apply: firstBoolean(args, ["apply"]) === true,
+      cascade: false,
+      reason: firstString(args, ["reason"]) ?? null,
+      cwd: context.cwd,
+    };
+    if (owner === "persona") {
+      const row: Row = { ...existing, personaStats: { ...holder, classic }, updatedAt: now() };
+      return this.executePersonaMutation(
+        { kind: "replace", table, id, row, ...mutation },
+        context.command,
+        context.sessionId,
+      );
+    }
+    const name = typeof holder.name === "string" ? holder.name : "";
+    const row: Row = {
+      id,
+      data: buildMinimalCharacterData(name, { ...holder, extensions: { ...extensions, classic } }, new Map()),
       comment: typeof existing.comment === "string" ? existing.comment : "",
       avatarPath: existing.avatarPath ?? null,
       spriteFolderPath: existing.spriteFolderPath ?? null,
@@ -4006,6 +4862,21 @@ export class MariDbService {
       const parsedMode = lorebookDecisionModeSchema.safeParse(decisionMode.toLowerCase());
       if (!parsedMode.success) throw new Error(`decisionMode must be off, require or trigger, not "${decisionMode}"`);
       target.decisionMode = parsedMode.data;
+      changed = true;
+    }
+    // Pictures read with the statement, for a decision model that reads pictures.
+    const picturesKey = ["decisionPictures", "decision_pictures"].find((key) => source[key] !== undefined);
+    if (picturesKey !== undefined) {
+      target.decisionPictures = parseLorebookDecisionActivation({
+        decisionPictures: source[picturesKey],
+      }).decisionPictures;
+      changed = true;
+    }
+    const withinKey = ["decisionMediaWithin", "decision_media_within"].find((key) => source[key] !== undefined);
+    if (withinKey !== undefined) {
+      target.decisionMediaWithin = parseLorebookDecisionActivation({
+        decisionMediaWithin: source[withinKey],
+      }).decisionMediaWithin;
       changed = true;
     }
     changed = assignBooleanTextField(target, source, ["selective"], "selective") || changed;
@@ -4317,7 +5188,6 @@ export class MariDbService {
   ): Promise<MariDbCommandResult> {
     switch (sub) {
       case "list": {
-        const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
         const globalOnly = firstBoolean(args, ["global", "isGlobal"]) === true;
         const rows = (await this.rawRows("lorebooks"))
           .filter((row) => !globalOnly || row.isGlobal === "true")
@@ -4326,7 +5196,11 @@ export class MariDbService {
           ok: true,
           mode: "read",
           command: context.command,
-          output: rows.slice(0, limit).map(summarizeLorebookRow),
+          output: pageListRows(
+            rows.map(summarizeLorebookRow),
+            firstNumber(args, ["offset"]),
+            firstNumber(args, ["limit"]),
+          ),
         };
       }
       case "get": {
@@ -4369,7 +5243,7 @@ export class MariDbService {
           .map(summarizeLorebookRow);
         return { ok: true, mode: "read", command: context.command, output: rows };
       }
-      // L4: why an entry did or did not fire. Wraps the same scanner the editor's
+      // Why an entry did or did not fire. Wraps the same scanner the editor's
       // test tool and real generations use (`runLorebookTestScan`), so Mari's
       // answer cannot drift from what actually happens. Only keys and gate
       // reasons leave this call - never the scanned message text.
@@ -4391,7 +5265,7 @@ export class MariDbService {
         let activeCharacterIds: string[] = [];
         let activeCharacterTags: string[] = [];
         let generationTriggers = ["chat"];
-        // F2: the newest reply's lorebook scan, so entries the last real generation's token budget
+        // The newest reply's lorebook scan, so entries the last real generation's token budget
         // skipped are not reported here as "activated" just because the scanner alone would fire them.
         let lastBudgetSkippedEntries: Array<{
           id?: unknown;
@@ -4453,9 +5327,11 @@ export class MariDbService {
           lorebooksStorage.listEntries(lorebookId),
           lorebooksStorage.listFolders(lorebookId),
         ]);
+        // #9999: against a chat, agent lore reads as that chat's swipes read it, as in generation.
+        const scannedEntries = chatId ? await lorebooksStorage.withActiveSwipes(entries) : entries;
         const result = runLorebookTestScan({
           lorebook,
-          entries: entries as unknown as LorebookEntry[],
+          entries: scannedEntries as unknown as LorebookEntry[],
           folders: folders as unknown as LorebookFolder[],
           messages,
           activeCharacterIds,
@@ -4508,6 +5384,7 @@ export class MariDbService {
               output: { status: "blocked", ...blocked },
             };
           }
+          const swipedAway = entryName !== undefined && !scannedEntries.some((entry) => entry.id === entryId);
           return {
             ok: true,
             mode: "read",
@@ -4516,7 +5393,9 @@ export class MariDbService {
               entryId,
               name: entryName ?? null,
               status: "no_match",
-              reason: "no key matched in the scanned messages",
+              reason: swipedAway
+                ? "an agent wrote it from a reply swipe that is no longer active, so generation leaves it out"
+                : "no key matched in the scanned messages",
               scannedMessages: result.scannedMessages,
             },
           };
@@ -4813,6 +5692,8 @@ export class MariDbService {
             "excludeFromVectorization",
             "decisionStatement",
             "decisionMode",
+            "decisionPictures",
+            "decisionMediaWithin",
             "locked",
             "characterFilterMode",
             "characterFilterIds",
@@ -4890,6 +5771,8 @@ export class MariDbService {
             "excludeFromVectorization",
             "decisionStatement",
             "decisionMode",
+            "decisionPictures",
+            "decisionMediaWithin",
             "locked",
             "characterFilterMode",
             "characterFilterIds",
@@ -5438,6 +6321,19 @@ export class MariDbService {
     }
   }
 
+  /** #10220: each agent's model from the Agents list's resolver (`GET /agents/model-summary`), read in `chatId` when given. */
+  private async agentModelsByKey(chatId: string | undefined): Promise<Map<string, AgentModelSummary>> {
+    const chat = chatId ? await createChatsStorage(this.db).getById(chatId) : null;
+    if (chatId && !chat) throw missingRecord("chat", chatId, "chat.list");
+    const summaries = await summarizeAgentModels({
+      connections: createConnectionsStorage(this.db),
+      configuredAgents: await createAgentsStorage(this.db).list(),
+      chatMetadata: chat ? parseJsonRecord(chat.metadata) : undefined,
+      chatConnectionId: chat?.connectionId && chat.connectionId !== "random" ? chat.connectionId : null,
+    });
+    return new Map(summaries.map((summary) => [summary.agentId, summary]));
+  }
+
   private async executeAgentAction(
     sub: string,
     args: Row,
@@ -5445,7 +6341,6 @@ export class MariDbService {
   ): Promise<MariDbCommandResult> {
     switch (sub) {
       case "list": {
-        const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
         const search = firstString(args, ["search", "query"])?.toLowerCase();
         const configByType = new Map<string, Row>();
         for (const row of await this.rawRows("agent_configs")) {
@@ -5463,7 +6358,18 @@ export class MariDbService {
           )
           .filter((summary) => !search || JSON.stringify(summary).toLowerCase().includes(search))
           .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
-        return { ok: true, mode: "read", command: context.command, output: summaries.slice(0, limit) };
+        const models = await this.agentModelsByKey(firstString(args, ["chatId", "chat_id"]));
+        const rows = summaries.map((summary) => {
+          const model = models.get(agentModelKey(summary.type, summary.id));
+          return model ? { ...summary, model: agentModelLine(model) } : summary;
+        });
+        // #10220: paged like the other lists (#9323), so a page of long rows stops short with a nextOffset.
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: pageListRows(rows, firstNumber(args, ["offset"]), firstNumber(args, ["limit"])),
+        };
       }
       case "get": {
         const id = firstString(args, ["id", "agentId", "agentConfigId"]);
@@ -5473,11 +6379,19 @@ export class MariDbService {
         }
         const agentsStorage = createAgentsStorage(this.db);
         const row = (id ? await agentsStorage.getById(id) : null) ?? (await agentsStorage.getByType(type ?? id!));
+        // #10220: a built-in agent never configured has no saved row; it reads as agent.list shows it (id null).
+        const manifest = row ? undefined : BUILT_IN_AGENT_MANIFESTS.find((agent) => agent.id === (type ?? id));
+        if (!row && !manifest) return { ok: false, mode: "read", command: context.command, output: null };
+        const models = await this.agentModelsByKey(firstString(args, ["chatId", "chat_id"]));
+        const model = models.get(row ? agentModelKey(row.type, row.id) : manifest!.id);
         return {
-          ok: Boolean(row),
+          ok: true,
           mode: "read",
           command: context.command,
-          output: row ? parseRow("agent_configs", row as unknown as Row) : null,
+          output: {
+            ...(row ? parseRow("agent_configs", row as unknown as Row) : summarizeMergedAgentRow(manifest, undefined)),
+            ...(model ? { effectiveModel: compactAgentModel(model) } : {}),
+          },
         };
       }
       case "runs": {
@@ -5496,11 +6410,54 @@ export class MariDbService {
       case "search": {
         const query = requiredString(args, ["query", "search"], "agent search query").toLowerCase();
         const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
+        // Overlay a built-in's manifest description first, so the search matches what it shows.
         const rows = (await this.rawRows("agent_configs"))
+          .map((row) => {
+            const manifest = BUILT_IN_AGENT_MANIFESTS.find((agent) => agent.id === row.type);
+            return manifest ? { ...row, description: manifest.description } : row;
+          })
           .filter((row) => matchesSearchQuery(row, query))
           .slice(0, limit)
           .map(summarizeAgentConfigRow);
         return { ok: true, mode: "read", command: context.command, output: rows };
+      }
+      case "catalog.get": {
+        const query = firstString(args, ["id", "packageId", "name", "query", "agentId", "type"]) ?? "";
+        const detail = await buildOfficialCatalogPackageDetail(query);
+        return {
+          ok: detail.ok,
+          mode: "read",
+          command: context.command,
+          ...(detail.output !== undefined ? { output: detail.output } : {}),
+          ...(detail.error ? { error: detail.error } : {}),
+        };
+      }
+      case "documentation.get": {
+        const query = requiredString(args, ["id", "packageId", "name", "query"], "catalog package id or name");
+        const lookup = await lookupOfficialAgentCatalogPackage(query, { timeoutMs: 2_000 });
+        if (!lookup.found)
+          return {
+            ok: false,
+            mode: "read",
+            command: context.command,
+            error: "No unique official catalog package matches; use its exact id.",
+          };
+        const guide = firstString(args, ["guide", "guideId"]) ?? "overview";
+        const doc = await resolveWithinBudget(
+          capabilityPackageManager.documentation(lookup.entry.id, guide, lookup.package ?? undefined),
+          2_000,
+          null,
+        );
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: summarizePackageGuide(
+            doc,
+            firstString(args, ["heading"]) ?? undefined,
+            firstNumber(args, ["maxChars"]) ?? 8_000,
+          ),
+        };
       }
       case "create": {
         const data = normalizeAgentActionData(
@@ -5539,29 +6496,49 @@ export class MariDbService {
       case "update": {
         const id = requiredString(args, ["id", "agentId", "agentConfigId"], "agent id");
         const existing = await this.requireRawById(getMeta("agent_configs"), id);
-        const data = normalizeAgentActionData(
-          actionDataWithTopLevel(
-            args,
-            ["patch", "data", "agent"],
-            [
-              "type",
-              "agentType",
-              "name",
-              "description",
-              "phase",
-              "enabled",
-              "connectionId",
-              "imagePath",
-              "promptTemplate",
-              "prompt",
-              "prompt_template",
-              "settings",
-              "resultType",
-            ],
-          ),
-          parseRow("agent_configs", existing),
+        const requested = actionDataWithTopLevel(
+          args,
+          ["patch", "data", "agent"],
+          [
+            "type",
+            "agentType",
+            "name",
+            "description",
+            "phase",
+            "enabled",
+            "connectionId",
+            "imagePath",
+            "promptTemplate",
+            "prompt",
+            "prompt_template",
+            "settings",
+            "resultType",
+          ],
         );
+        const data = normalizeAgentActionData(requested, parseRow("agent_configs", existing));
         delete data.id;
+        // A built-in's description and author come from its package (#10500): propose neither.
+        // The type the row ends up with decides: a built-in turned into a custom type keeps what Mari wrote.
+        const builtInManifest = BUILT_IN_AGENT_MANIFESTS.find((agent) => agent.id === data.type);
+        if (builtInManifest) {
+          const requestedKeys = Object.keys(requested);
+          const onlyDescription = requestedKeys.length > 0 && requestedKeys.every((key) => key === "description");
+          delete data.description;
+          // normalizeAgentActionData hands settings back serialized.
+          data.settings = JSON.stringify({
+            ...parseJsonRecord(data.settings),
+            author: builtInManifest.author ?? DEFAULT_AGENT_AUTHOR,
+          });
+          if (onlyDescription) {
+            return {
+              ok: false,
+              mode: "read",
+              command: context.command,
+              error:
+                "A built-in agent's description comes from its package and cannot be changed. Copy the agent to write your own.",
+            };
+          }
+        }
         const request: ParsedMutationRequest = {
           kind: "patch",
           table: "agent_configs",
@@ -5591,7 +6568,6 @@ export class MariDbService {
   ): Promise<MariDbCommandResult> {
     switch (sub) {
       case "list": {
-        const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
         const search = firstString(args, ["search", "query"])?.toLowerCase();
         const rows = (await this.rawRows("prompt_presets")).sort((a, b) =>
           String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
@@ -5599,7 +6575,12 @@ export class MariDbService {
         const summaries = rows
           .map(summarizePromptPresetRow)
           .filter((summary) => !search || JSON.stringify(summary).toLowerCase().includes(search));
-        return { ok: true, mode: "read", command: context.command, output: summaries.slice(0, limit) };
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: pageListRows(summaries, firstNumber(args, ["offset"]), firstNumber(args, ["limit"])),
+        };
       }
       case "get": {
         const id = requiredString(args, ["id", "presetId", "promptPresetId"], "prompt preset id");
@@ -5630,6 +6611,7 @@ export class MariDbService {
             "imagePath",
             "conversationPrompt",
             "gamePrompt",
+            "gameStorySettings",
             "sectionOrder",
             "groupOrder",
             "variableGroups",
@@ -5679,6 +6661,7 @@ export class MariDbService {
             "imagePath",
             "conversationPrompt",
             "gamePrompt",
+            "gameStorySettings",
             "sectionOrder",
             "groupOrder",
             "variableGroups",
@@ -5731,7 +6714,7 @@ export class MariDbService {
         if (!preset) throw missingRecord("prompt preset", presetId, "preset.list (or preset.search)");
         const sectionId = firstString(args, ["sectionId"]);
         const orderIndex = new Map(
-          parseJsonArrayValue(preset.sectionOrder).map((id, index) => [String(id), index] as const),
+          parseJsonArray(preset.sectionOrder).map((id, index) => [String(id), index] as const),
         );
         const sections = (await this.rawRows("prompt_sections"))
           .filter((section) => section.presetId === presetId)
@@ -5758,9 +6741,7 @@ export class MariDbService {
         const presetId = requiredString(args, ["presetId", "id"], "prompt preset id");
         const preset = await this.getRawById(getMeta("prompt_presets"), presetId);
         if (!preset) throw missingRecord("prompt preset", presetId, "preset.list (or preset.search)");
-        const orderIndex = new Map(
-          parseJsonArrayValue(preset.groupOrder).map((id, index) => [String(id), index] as const),
-        );
+        const orderIndex = new Map(parseJsonArray(preset.groupOrder).map((id, index) => [String(id), index] as const));
         const groups = (await this.rawRows("prompt_groups"))
           .filter((group) => group.presetId === presetId)
           .sort(
@@ -6009,14 +6990,14 @@ export class MariDbService {
             throw new Error(`Group ${data.groupId} is not a group in this preset.`);
           }
         }
-        const sectionOrder = parseJsonArrayValue(preset.sectionOrder).map(String);
+        const sectionOrder = parseJsonArray(preset.sectionOrder).map(String);
         const sectionId = newId();
         const presetSections = (await this.rawRows("prompt_sections")).filter(
           (section) => section.presetId === presetId,
         );
         const usedIdentifiers = new Set(presetSections.map((section) => String(section.identifier)));
         const row = buildPromptSectionInsertRow(data, presetId, sectionId, sectionOrder.length + 1, usedIdentifiers);
-        // T10 (round 2): a 12b set injectionOrder 850 to place a section before Chat History, then
+        // A 12b set injectionOrder 850 to place a section before Chat History, then
         // reported it there. Only sectionOrder places a section, so say where it landed.
         const lastSection = presetSections.find((section) => String(section.id) === sectionOrder.at(-1));
         // Insert the section AND append its id to the parent sectionOrder in one reviewable plan;
@@ -6061,7 +7042,7 @@ export class MariDbService {
             throw new Error(`Parent group ${data.parentGroupId} is not a group in this preset.`);
           }
         }
-        const groupOrder = parseJsonArrayValue(preset.groupOrder).map(String);
+        const groupOrder = parseJsonArray(preset.groupOrder).map(String);
         const groupId = newId();
         const row = buildPromptGroupInsertRow(data, presetId, groupId, (groupOrder.length + 1) * 100);
         return this.executeMutation(
@@ -6200,7 +7181,7 @@ export class MariDbService {
 
   getPendingApprovals(): MariDbPendingApproval[] {
     this.ensurePendingHydrated();
-    return Array.from(this.pending.values()).map((record) => this.pendingView(record));
+    return Array.from(this.pending.values()).map((record) => redactStoredSecretsDeep(this.pendingView(record)));
   }
 
   // #4931: the raw (serialized) snapshot of one pending change, for the synthetic prompt render.
@@ -6221,21 +7202,20 @@ export class MariDbService {
     if (!Number.isInteger(index) || index < 0 || index >= PREVIEW_LIMIT) return null;
     const change = this.pending.get(id)?.plan.changes[index];
     if (!change) return null;
-    return {
+    return redactStoredSecretsDeep({
       table: change.table,
       id: change.id,
       action: change.action,
       beforeRaw: change.beforeRaw ?? null,
       afterRaw: change.afterRaw ?? null,
-    };
+    });
   }
 
   async getHistory(): Promise<MariDbHistoryEntry[]> {
     if (this.history.length > 0) return this.history.slice(-HISTORY_LIMIT).reverse();
-    const path = this.historyPath();
-    if (!existsSync(path)) return [];
+    if (!mariDbHistoryExists()) return [];
     try {
-      const content = await readFile(path, "utf8");
+      const content = await readMariDbHistory();
       const rows = content
         .trim()
         .split("\n")
@@ -6252,8 +7232,7 @@ export class MariDbService {
 
   async clearHistory(): Promise<void> {
     this.history = [];
-    await mkdir(this.journalDir(), { recursive: true });
-    await writeFile(this.historyPath(), "", "utf8");
+    await clearMariDbHistory();
   }
 
   async keepAppliedReviewAndWait(
@@ -6352,13 +7331,13 @@ export class MariDbService {
     const record = this.pending.get(id);
     if (!record) return null;
     const approval = this.pendingView(record);
-    const retiredSidecar = this.retirePendingSidecar(id);
+    const retiredSidecar = retirePendingSidecar(id);
     try {
       await this.restorePlan(record.plan);
     } catch (err) {
       if (err instanceof RestoreStateChangedError) {
         await this.reactivatePendingSidecar(record, retiredSidecar);
-        // #4852 F2: a newer edit landed after Mari staged this change, so reverting would
+        // #4852: a newer edit landed after Mari staged this change, so reverting would
         // overwrite it. Leave the live data AND the pending review in place (do not delete the
         // pending record, drop the sidecar, or record a "restored" history entry) so the user can
         // re-review against current state instead of silently losing the newer edit.
@@ -6516,13 +7495,13 @@ export class MariDbService {
       summary: summaryForChanges(rejectedChanges),
     };
 
-    const retiredSidecar = this.retirePendingSidecar(id);
+    const retiredSidecar = retirePendingSidecar(id);
     try {
       await this.restoreChanges(rejectedChanges);
     } catch (err) {
       if (err instanceof RestoreStateChangedError) {
         await this.reactivatePendingSidecar(record, retiredSidecar);
-        // #4852 F2: a newer edit landed after Mari staged one of these rows, so reverting would
+        // #4852: a newer edit landed after Mari staged one of these rows, so reverting would
         // overwrite it. Leave the live data AND the whole pending review intact (nothing was
         // written; the tx rolled back) so the user can re-review against current state.
         return {
@@ -6911,7 +7890,7 @@ export class MariDbService {
   }
 
   private codeCwd(cwd?: string) {
-    return resolve(cwd?.trim() ? cwd : getMonorepoRoot());
+    return mariCodeCwd(cwd);
   }
 
   private async executeCodeCommand(args: string[], context: CodeCommandContext): Promise<MariDbCommandResult> {
@@ -6947,10 +7926,10 @@ export class MariDbService {
   private async executeCodeStatus(context: CodeCommandContext): Promise<MariDbCommandResult> {
     const cwd = this.codeCwd(context.cwd);
     const [repoRoot, branch, status, stat, version] = await Promise.all([
-      runProcess("git", ["rev-parse", "--show-toplevel"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
-      runProcess("git", ["branch", "--show-current"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
-      runProcess("git", ["status", "--short", "--branch"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
-      runProcess("git", ["diff", "--stat"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
+      runGit(["rev-parse", "--show-toplevel"], cwd),
+      runGit(["branch", "--show-current"], cwd),
+      runGit(["status", "--short", "--branch"], cwd),
+      runGit(["diff", "--stat"], cwd),
       readPackageVersion(cwd),
     ]);
     const statusText = status.stdout.trim();
@@ -6992,12 +7971,10 @@ export class MariDbService {
     const includePatch = hasFlag(flags, "patch") || hasFlag(flags, "full");
     const diffBaseArgs = ["diff", ...(cached ? ["--cached"] : [])];
     const [status, stat, nameOnly, patch] = await Promise.all([
-      runProcess("git", ["status", "--short", "--branch"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
-      runProcess("git", [...diffBaseArgs, "--stat"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
-      runProcess("git", [...diffBaseArgs, "--name-only"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
-      includePatch
-        ? runProcess("git", [...diffBaseArgs, "--patch"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS })
-        : Promise.resolve(null),
+      runGit(["status", "--short", "--branch"], cwd),
+      runGit([...diffBaseArgs, "--stat"], cwd),
+      runGit([...diffBaseArgs, "--name-only"], cwd),
+      includePatch ? runGit([...diffBaseArgs, "--patch"], cwd) : Promise.resolve(null),
     ]);
     const statusText = status.stdout.trim();
     const gitFiles = nameOnly.stdout
@@ -7049,7 +8026,7 @@ export class MariDbService {
   private async executeCodeHealth(context: CodeCommandContext): Promise<MariDbCommandResult> {
     const cwd = this.codeCwd(context.cwd);
     const [gitStatus, validation] = await Promise.all([
-      runProcess("git", ["status", "--short"], { cwd, timeoutMs: CODE_READ_TIMEOUT_MS }),
+      runGit(["status", "--short"], cwd),
       this.validate().catch((err) => ({
         status: "blocked" as const,
         errors: [{ level: "error" as const, message: err instanceof Error ? err.message : String(err) }],
@@ -7152,15 +8129,19 @@ export class MariDbService {
     }
     switch (sub) {
       case "list": {
-        const limit = normalizeLimit(flagString(flags, "limit"), 50, 1000);
         const search = flagString(flags, "search")?.toLowerCase();
-        const rows = (await this.rawRows("characters")).sort((a, b) =>
+        const rows = (await this.characterCardRows()).sort((a, b) =>
           String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
         );
         const summaries = rows
           .map(summarizeCharacterRow)
           .filter((s) => !search || JSON.stringify(s).toLowerCase().includes(search));
-        return { ok: true, mode: "read", command: context.command, output: summaries.slice(0, limit) };
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: pageListRows(summaries, flagString(flags, "offset"), flagString(flags, "limit")),
+        };
       }
       case "get": {
         const id = parsed.positionals[0];
@@ -7178,7 +8159,7 @@ export class MariDbService {
         if (!query) throw new Error("Usage: mari characters search <query>");
         const needle = query.toLowerCase();
         const limit = normalizeLimit(flagString(flags, "limit"), 50, 1000);
-        const rows = (await this.rawRows("characters"))
+        const rows = (await this.characterCardRows())
           .filter((row) => matchesSearchQuery(row, needle))
           .slice(0, limit)
           .map(summarizeCharacterRow);
@@ -7189,7 +8170,7 @@ export class MariDbService {
         const rawJson = await resolveJsonInput(flags, context.cwd);
         if (!name && !rawJson) {
           throw new Error(
-            "Usage: mari characters create --name <name> [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--about-me <text>] [--apply]\n" +
+            "Usage: mari characters create --name <name> [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--about-me <text>] [--public-face <text>] [--apply]\n" +
               "       or: mari characters create --json '<data_json>' [--json-file <path>] [--apply]",
           );
         }
@@ -7223,7 +8204,7 @@ export class MariDbService {
         const id = parsed.positionals[0];
         if (!id)
           throw new Error(
-            "Usage: mari characters update <id> [--name <name>] [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--first-mes <text>] [--creator-notes <text>] [--backstory <text>] [--appearance <text>] [--about-me <text>] [--tags <t1,t2,...>] [--comment <text>] [--json '<data_json>' | --json-file <path>] [--apply] [--reason <text>]",
+            "Usage: mari characters update <id> [--name <name>] [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--first-mes <text>] [--creator-notes <text>] [--backstory <text>] [--appearance <text>] [--about-me <text>] [--public-face <text>] [--tags <t1,t2,...>] [--comment <text>] [--json '<data_json>' | --json-file <path>] [--apply] [--reason <text>]",
           );
         const existing = await this.getRawById(getMeta("characters"), id);
         if (!existing) throw missingRecord("character", id, "character.search (or character.list)");
@@ -7234,7 +8215,7 @@ export class MariDbService {
         assertCliCardInput(patchData, flags, "mari characters update");
         const updatedData = buildMinimalCharacterData(
           flagString(flags, "name")?.trim() ?? (typeof existingData.name === "string" ? existingData.name : ""),
-          deepMerge(existingData, patchData) as Row,
+          mergeCardPatch(existingData, patchData),
           flags,
         );
         const row: Row = {
@@ -7290,15 +8271,18 @@ export class MariDbService {
     }
     switch (sub) {
       case "list": {
-        const limit = normalizeLimit(flagString(flags, "limit"), 50, 1000);
-        const rows = (await this.rawRows("personas")).sort((a, b) =>
+        const rows = (await this.personaCardRows()).sort((a, b) =>
           String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
         );
         return {
           ok: true,
           mode: "read",
           command: context.command,
-          output: rows.slice(0, limit).map(summarizePersonaRow),
+          output: pageListRows(
+            rows.map(summarizeCharacterRow),
+            flagString(flags, "offset"),
+            flagString(flags, "limit"),
+          ),
         };
       }
       case "active": {
@@ -7307,30 +8291,26 @@ export class MariDbService {
       case "get": {
         const id = parsed.positionals[0];
         if (!id) throw new Error("Usage: mari personas get <id>");
-        const row = await this.getRawById(getMeta("personas"), id);
-        return {
-          ok: Boolean(row),
-          mode: "read",
-          command: context.command,
-          output: row ? parseRow("personas", row) : null,
-        };
+        const row = await this.personaRawById(id);
+        if (!row) throw missingRecord("persona", id, "mari personas search <query>");
+        return { ok: true, mode: "read", command: context.command, output: personaCardRow(row) };
       }
       case "search": {
         const query = parsed.positionals[0];
         if (!query) throw new Error("Usage: mari personas search <query>");
         const needle = query.toLowerCase();
         const limit = normalizeLimit(flagString(flags, "limit"), 50, 1000);
-        const rows = (await this.rawRows("personas"))
+        const rows = (await this.personaCardRows())
           .filter((row) => matchesSearchQuery(row, needle))
           .slice(0, limit)
-          .map(summarizePersonaRow);
+          .map(summarizeCharacterRow);
         return { ok: true, mode: "read", command: context.command, output: rows };
       }
       case "create": {
         const name = flagString(flags, "name")?.trim();
         if (!name) {
           throw new Error(
-            "Usage: mari personas create --name <name> [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--convo-behavior <text-or-json>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
+            "Usage: mari personas create --name <name> [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--public-face <text>] [--convo-behavior <text-or-json>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
           );
         }
         const timestamp = now();
@@ -7349,6 +8329,7 @@ export class MariDbService {
             appearance: flagString(flags, "appearance"),
             convoDisplayName: flagString(flags, "convo-display-name"),
             aboutMe: flagString(flags, "about-me"),
+            publicFace: flagString(flags, "public-face"),
             convoBehavior: flagString(flags, "convo-behavior"),
           },
           id,
@@ -7356,7 +8337,7 @@ export class MariDbService {
         );
         const request: ParsedMutationRequest = {
           kind: "insert",
-          table: "personas",
+          table: "characters",
           id,
           row,
           apply: hasFlag(flags, "apply"),
@@ -7364,13 +8345,13 @@ export class MariDbService {
           reason: flagString(flags, "reason") ?? null,
           cwd: context.cwd,
         };
-        return this.executeMutation(request, context.command, context.sessionId);
+        return this.executePersonaMutation(request, context.command, context.sessionId);
       }
       case "update": {
         const id = parsed.positionals[0];
         if (!id)
           throw new Error(
-            "Usage: mari personas update <id> [--name <name>] [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--convo-behavior <text-or-json>] [--tags <t1,t2,...>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
+            "Usage: mari personas update <id> [--name <name>] [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--public-face <text>] [--convo-behavior <text-or-json>] [--tags <t1,t2,...>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
           );
         const patch: Row = { updatedAt: now() };
         const fieldMap: Array<[string, string]> = [
@@ -7386,6 +8367,7 @@ export class MariDbService {
           ["phonetic-name", "phoneticName"],
           ["convo-display-name", "convoDisplayName"],
           ["about-me", "aboutMe"],
+          ["public-face", "publicFace"],
         ];
         for (const [flagName, fieldName] of fieldMap) {
           const val = flagString(flags, flagName);
@@ -7404,12 +8386,12 @@ export class MariDbService {
         if (convoBehaviorRaw !== undefined) patch.convoBehavior = normalizePersonaConvoBehavior(convoBehaviorRaw);
         if (Object.keys(patch).length <= 1) {
           throw new Error(
-            "Provide at least one field to update (--name, --description, --personality, --scenario, --backstory, --appearance, --phonetic-name, --convo-display-name, --about-me, --convo-behavior, --tags, --comment, --creator, --creator-notes)",
+            "Provide at least one field to update (--name, --description, --personality, --scenario, --backstory, --appearance, --phonetic-name, --convo-display-name, --about-me, --public-face, --convo-behavior, --tags, --comment, --creator, --creator-notes)",
           );
         }
         const request: ParsedMutationRequest = {
           kind: "patch",
-          table: "personas",
+          table: "characters",
           id,
           patch,
           apply: hasFlag(flags, "apply"),
@@ -7417,14 +8399,16 @@ export class MariDbService {
           reason: flagString(flags, "reason") ?? null,
           cwd: context.cwd,
         };
-        return this.executeMutation(request, context.command, context.sessionId);
+        return this.executePersonaMutation(request, context.command, context.sessionId);
       }
       case "delete": {
         const id = parsed.positionals[0];
         if (!id) throw new Error("Usage: mari personas delete <id> [--apply]");
+        // A persona is a `characters` row; never let this command delete a character card.
+        if (!(await this.personaRawById(id))) throw missingRecord("persona", id, "mari personas search <query>");
         const request: ParsedMutationRequest = {
           kind: "delete",
-          table: "personas",
+          table: "characters",
           id,
           apply: hasFlag(flags, "apply"),
           cascade: true,
@@ -7451,7 +8435,6 @@ export class MariDbService {
     }
     switch (sub) {
       case "list": {
-        const limit = normalizeLimit(flagString(flags, "limit"), 50, 1000);
         const globalOnly = hasFlag(flags, "global");
         const characterId = flagString(flags, "character");
         const rows = (await this.rawRows("lorebooks"))
@@ -7462,7 +8445,7 @@ export class MariDbService {
           ok: true,
           mode: "read",
           command: context.command,
-          output: rows.slice(0, limit).map(summarizeLorebookRow),
+          output: pageListRows(rows.map(summarizeLorebookRow), flagString(flags, "offset"), flagString(flags, "limit")),
         };
       }
       case "get": {
@@ -7897,7 +8880,11 @@ export class MariDbService {
     };
     switch (sub) {
       case "list":
-        return run("list", { limit: flagString(flags, "limit"), search: flagString(flags, "search") });
+        return run("list", {
+          limit: flagString(flags, "limit"),
+          offset: flagString(flags, "offset"),
+          search: flagString(flags, "search"),
+        });
       case "get":
         return run("get", { id: need(0, "Usage: mari presets get <preset-id>") });
       case "sections":
@@ -8028,7 +9015,7 @@ export class MariDbService {
   private presetsHelpText() {
     return [
       "Usage: mari presets <command>",
-      "Reads:    list [--search <q>] [--limit <n>] | get <preset-id> | sections <preset-id> [--section-id <id>] | get-section <section-id> | groups <preset-id> | get-group <group-id> | choice-blocks <preset-id> | get-choice-block <id>",
+      "Reads:    list [--search <q>] [--limit <n>] [--offset <n>] | get <preset-id> | sections <preset-id> [--section-id <id>] | get-section <section-id> | groups <preset-id> | get-group <group-id> | choice-blocks <preset-id> | get-choice-block <id>",
       "Sections: add-section <preset-id> --name <n> [--content <t>] [--role <system|user|assistant>] [--group-id <id>] [--skip-wrap] | update-section <section-id> [--content <t>] [--name <n>] [--enable|--disable] [--injection-order <n>] [--skip-wrap|--no-skip-wrap] | delete-section <section-id>",
       "Groups:   add-group <preset-id> --name <n> [--parent-group-id <id>] | update-group <group-id> [--name <n>] [--enable|--disable] [--order <n>] | delete-group <group-id>",
       "Choices:  add-choice-block <preset-id> --variable-name <n> --question <t> --options <a,b,c> [--multi-select] | update-choice-block <id> [--question <t>] [--options <a,b,c>] | delete-choice-block <id>",
@@ -8050,7 +9037,6 @@ export class MariDbService {
     }
     switch (sub) {
       case "list": {
-        const limit = normalizeLimit(flagString(flags, "limit"), 20, 500);
         const characterId = flagString(flags, "character");
         const rows = (await this.rawRows("chats"))
           .filter((row) => {
@@ -8059,9 +9045,13 @@ export class MariDbService {
             return Array.isArray(ids) && ids.includes(characterId);
           })
           .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")))
-          .slice(0, limit)
           .map(summarizeChatRow);
-        return { ok: true, mode: "read", command: context.command, output: rows };
+        return {
+          ok: true,
+          mode: "read",
+          command: context.command,
+          output: pageListRows(rows, flagString(flags, "offset"), flagString(flags, "limit"), 20),
+        };
       }
       case "get": {
         const id = parsed.positionals[0];
@@ -8145,11 +9135,13 @@ export class MariDbService {
     args: Row,
     context: { command: string; sessionId: string; cwd?: string },
   ): Promise<MariDbCommandResult> {
-    // L5: a repair write, not a read — handled on its own path (chat storage's addSwipe +
+    // A repair write, not a read — handled on its own path (chat storage's addSwipe +
     // a bespoke Keep/Restore review), never through the read-only CLI commands below.
     if (sub === "updatemessage") return this.executeChatUpdateMessage(args, context);
-    // R3: the reply checkup for Professor Mari — numbers and names only, never message text.
+    // The reply checkup for Professor Mari — numbers and names only, never message text.
     if (sub === "diagnose") return this.executeChatDiagnose(args, context);
+    // #10220: where the chat's connection, preset and generation parameters come from.
+    if (sub === "effective") return this.executeChatEffective(args, context);
     // #7289: nanoid ids start with "--" about 1 in 4096, so values must never read as flags:
     // flag values ride `--flag=value` and positionals go after the `--` end-of-options marker.
     const argv = [sub];
@@ -8162,6 +9154,7 @@ export class MariDbService {
 
     if (sub === "list") {
       addFlag("limit", firstNumber(args, ["limit"]));
+      addFlag("offset", firstNumber(args, ["offset"]));
       addFlag("character", firstString(args, ["characterId", "character_id"]));
     } else if (sub === "get") {
       positionals.push(requiredString(args, ["chatId", "chat_id", "id"], "chat id"));
@@ -8195,25 +9188,34 @@ export class MariDbService {
   }
 
   /**
-   * L5: repair an assistant/narrator reply without destroying the original. Reuses chat
-   * storage's addSwipe (messages.ts / message_swipes.ts stay untouched as rows; addSwipe only
-   * inserts a new swipe row and, when not silent, flips the message's activeSwipeIndex to it —
-   * see chats.storage.ts `addSwipe`), so the old reply is always still there as another swipe.
-   * Always produces a change card with Undo (slice 87: every mode keeps a restore copy).
+   * Repair an assistant/narrator reply without destroying the original. Reuses chat
+   * storage's addSwipe, which inserts a new swipe row and, when not silent, shows it: the old
+   * swipe row keeps the message's extra, and the message takes the new content, extra and
+   * activeSwipeIndex (see chats.storage.ts `addSwipe`). So the old reply is always still there
+   * as another swipe.
+   * Always produces a change card with Undo (every mode keeps a restore copy).
    */
   private async executeChatUpdateMessage(
     args: Row,
     context: { command: string; sessionId: string; cwd?: string },
   ): Promise<MariDbCommandResult> {
-    const chatId = requiredString(args, ["chatId", "chat_id"], "chat id");
-    const requestedMessageId = requiredString(args, ["messageId", "message_id", "id"], "message id");
+    // #9151: every other action takes its fields inside a "patch" or "data" carrier, so a caller who
+    // learned that shape nested the repaired reply there and this read saw no content at all. Read the
+    // same carriers here; a top-level field still wins, so neither shape is guessed at.
+    const fields = actionDataWithTopLevel(
+      args,
+      ["patch", "data"],
+      ["chatId", "chat_id", "messageId", "message_id", "id", "content", "reason", "apply"],
+    );
+    const chatId = requiredString(fields, ["chatId", "chat_id"], "chat id");
+    const requestedMessageId = requiredString(fields, ["messageId", "message_id", "id"], "message id");
     // Validate against the trimmed form, but store the reply as given — unlike requiredString's
     // trim-before-return, a fixed reply's own leading/trailing whitespace is content, not noise.
-    const rawContent = typeof args.content === "string" ? args.content : "";
+    const rawContent = typeof fields.content === "string" ? fields.content : "";
     if (!rawContent.trim()) throw new Error("chat.updateMessage needs non-empty content for the fixed reply.");
     const content = rawContent;
-    const reason = firstString(args, ["reason"]) ?? null;
-    const apply = firstBoolean(args, ["apply"]) === true;
+    const reason = firstString(fields, ["reason"]) ?? null;
+    const apply = firstBoolean(fields, ["apply"]) === true;
 
     const chatsStorage = createChatsStorage(this.db);
     const chat = await chatsStorage.getById(chatId);
@@ -8242,7 +9244,7 @@ export class MariDbService {
     const previousIndex = message.activeSwipeIndex ?? 0;
     const previousContent = message.content;
 
-    // L6: chatId/chatName ride along unchanged on both sides (so they never show as a field change)
+    // chatId/chatName ride along unchanged on both sides (so they never show as a field change)
     // for the review card's "Reply · <chat name>" title and the open chat's messages refresh on Keep.
     const label = { chatId, chatName: chat.name };
     const change: PlanChange = {
@@ -8321,9 +9323,9 @@ export class MariDbService {
   }
 
   /**
-   * R3: Professor Mari's read on the reply checkup (R2's `diagnoseReply`). Returns findings,
+   * Professor Mari's read on the reply checkup (`diagnoseReply`). Returns findings,
    * the generation's raw numbers, attached lorebook budgets and the active preset's name and
-   * sampler keys — never the message's own text, per R22. `messageId` omitted means the chat's
+   * sampler keys — never the message's own text. `messageId` omitted means the chat's
    * newest assistant/narrator reply (same lookup `ChatArea.tsx` uses for the quiet checkup line).
    */
   private async executeChatDiagnose(
@@ -8393,22 +9395,15 @@ export class MariDbService {
         "Token Budget": (row as unknown as Lorebook).tokenBudget,
       }));
 
-    const connectionsStorage = createConnectionsStorage(this.db);
-    const storedConnection = chat.connectionId
-      ? await connectionsStorage.getById(chat.connectionId)
-      : await connectionsStorage.getDefault();
-    const connection = storedConnection ? applyChatModelOverride(storedConnection, readChatModelOverride(chat)) : null;
-    const presetCandidates = buildGenerationPromptPresetCandidates({
+    const connection = await readChatConnection(this.db, chat);
+    const found = await findGenerationPromptPreset(createPromptsStorage(this.db), {
       chatMode: chat.mode,
       chatPromptPresetId: chat.promptPresetId,
       connectionPromptPresetId: connection?.promptPresetId ?? null,
     });
-    const promptsStorage = createPromptsStorage(this.db);
     let preset: { name: string; sends: string[] } | null = null;
-    for (const candidate of presetCandidates) {
-      const row = await promptsStorage.getById(candidate.id);
-      if (!row) continue;
-      const parameters = parseJsonMaybe(row.parameters);
+    if (found) {
+      const parameters = parseJsonMaybe(found.preset.parameters);
       const enabledParameters =
         parameters && typeof parameters === "object" && !Array.isArray(parameters)
           ? ((parameters as Row).enabledParameters as Record<string, boolean> | undefined)
@@ -8416,8 +9411,7 @@ export class MariDbService {
       const sends = GENERATION_PARAMETER_SEND_KEYS.filter((key) => enabledParameters?.[key] !== false).map(
         (key) => GENERATION_PARAMETER_LABELS[key],
       );
-      preset = { name: row.name, sends };
-      break;
+      preset = { name: found.preset.name, sends };
     }
 
     return {
@@ -8455,6 +9449,116 @@ export class MariDbService {
         preset,
       },
     };
+  }
+
+  /**
+   * #10220: the chat's connection, preset and generation parameters, each with the layer it comes from. The parameters
+   * are the Effective line's resolver (`POST /generate/parameters`) run on the connection the reply uses, so her answer
+   * matches generation. A read: it stages and writes nothing.
+   */
+  private async executeChatEffective(
+    args: Row,
+    context: { command: string; sessionId: string; cwd?: string },
+  ): Promise<MariDbCommandResult> {
+    const chatId = requiredString(args, ["chatId", "chat_id", "id"], "chat id");
+    const chat = await createChatsStorage(this.db).getById(chatId);
+    if (!chat) {
+      return {
+        ok: false,
+        mode: "read",
+        command: context.command,
+        error: missingRecord("chat", chatId, "chat.list").message,
+      };
+    }
+    const read = (output: Row): MariDbCommandResult => ({
+      ok: true,
+      mode: "read",
+      command: context.command,
+      output: { chatId, chatName: chat.name, mode: chat.mode, ...output },
+    });
+    const presets = createPromptsStorage(this.db);
+    const presetOf = (found: Awaited<ReturnType<typeof findGenerationPromptPreset>>) =>
+      found ? { id: found.preset.id, name: found.preset.name, source: found.source } : null;
+    const chatOnlyPreset = async () =>
+      presetOf(
+        await findGenerationPromptPreset(presets, { chatMode: chat.mode, chatPromptPresetId: chat.promptPresetId }),
+      );
+    if (chat.connectionId === "random") {
+      return read({
+        connection: { source: "shuffle" },
+        preset: await chatOnlyPreset(),
+        parameters: null,
+        note: "Shuffle picks a connection for each reply, so the connection, its parameters and, in roleplay, a preset set on that connection are not fixed.",
+      });
+    }
+    // Generation's own resolver: the chat's connection with its model pick, else the Main default, or the stand-in a
+    // reply uses when that connection is gone or blocked or the deleted-model sweep cleared it (the Main default, else
+    // Main's "If it fails" model). The notice generation shows the user becomes the note here.
+    const connections = createConnectionsStorage(this.db);
+    const deletedModel = readChatDeletedModel(chat);
+    let notice = null as GenerationFallbackNotice | null;
+    const connection = await resolveChatConnectionOrFallback(
+      connections,
+      chat.connectionId || null,
+      (sent) => {
+        notice = sent;
+      },
+      readChatModelOverride(chat),
+      readChatFollowsMain(chat),
+      deletedModel,
+    );
+    const lost = (reason: string, connectionId: string | null | undefined, name: string | null | undefined) => {
+      const what = connectionId
+        ? `The chat's connection ${JSON.stringify(connectionId)}`
+        : `The chat's model ${JSON.stringify(name)}`;
+      return `${what} ${reason === "deleted" ? "no longer exists" : `is unavailable (${reason})`}`;
+    };
+    if (!connection) {
+      const reason =
+        (chat.connectionId ? (await connections.unavailableReason(chat.connectionId))?.reason : null) ??
+        (deletedModel ? "deleted" : null);
+      return read({
+        connection: null,
+        preset: await chatOnlyPreset(),
+        parameters: null,
+        note: reason
+          ? `${lost(reason, chat.connectionId, deletedModel)}, and no default or "If it fails" connection can answer.`
+          : "The chat has no connection and no default connection is set.",
+      });
+    }
+    const source = !notice
+      ? chat.connectionId
+        ? "chat"
+        : "default"
+      : notice.reason === "deleted" && connection.id === (await connections.getDefault())?.id
+        ? "default"
+        : "fallback";
+    // The preview reads the connection the reply uses, so a chat's own model pick drops the saved connection's
+    // preset, parameters and Max Tokens, as in generation. The built-in model has no saved settings to preview.
+    const previewed =
+      connection.id === LOCAL_SIDECAR_CONNECTION_ID
+        ? null
+        : await previewGenerationParameters(this.db, { connectionId: connection.id, chatId }, connection);
+    const notes = [
+      notice?.reason &&
+        `${lost(notice.reason, notice.unavailableConnectionId, notice.unavailableName)}, so replies use this one.`,
+      !previewed?.preview && "Parameters are not previewed for the built-in model.",
+    ].filter(Boolean);
+    return read({
+      connection: {
+        id: connection.id,
+        name: connection.name,
+        provider: connection.provider,
+        model: connection.model,
+        source,
+        // The chat's own model pick runs on its connection's key.
+        ...(!notice && readChatModelOverride(chat) ? { modelSource: "chat" } : {}),
+      },
+      // The preset the parameters were read with, so a "preset" source names it.
+      preset: previewed?.preview ? presetOf(previewed.preset) : await chatOnlyPreset(),
+      parameters: previewed?.preview?.parameters ?? null,
+      ...(notes.length ? { note: notes.join(" ") } : {}),
+    });
   }
 
   private async executeThemeCommand(
@@ -8716,7 +9820,7 @@ export class MariDbService {
     const apply = hasFlag(flags, "apply");
     const cascade = hasFlag(flags, "cascade");
     const reason = flagString(flags, "reason") ?? null;
-    // L5: a raw mari db write can insert/patch/replace/delete a messages or message_swipes row
+    // A raw mari db write can insert/patch/replace/delete a messages or message_swipes row
     // directly, which skips chat storage's addSwipe/setActiveSwipe entirely (no new swipe, no
     // memory-chunk invalidation, no inventory-telling bookkeeping) and can destroy the row chat.
     // updateMessage exists to repair non-destructively. Refuse it here, before any plan is built.
@@ -9019,8 +10123,8 @@ export class MariDbService {
     for (const change of changes) {
       if (change.table !== "chats" || !change.afterRaw) continue;
       if (
-        stableJson(parseJsonRecordValue(change.afterRaw.metadata)[MARI_DECISION_STATE_KEY]) !==
-        stableJson(parseJsonRecordValue(change.beforeRaw?.metadata)[MARI_DECISION_STATE_KEY])
+        stableJson(parseJsonRecord(change.afterRaw.metadata)[MARI_DECISION_STATE_KEY]) !==
+        stableJson(parseJsonRecord(change.beforeRaw?.metadata)[MARI_DECISION_STATE_KEY])
       ) {
         issues.push({
           level: "error",
@@ -9166,33 +10270,72 @@ export class MariDbService {
           "Professor Mari cannot change Models, Connections or the speech server settings, because they hold stored keys. The user edits them in Connections and Settings.",
       });
     }
-    // Same reason for the chat settings that send chat text to an address outside the app, or hold its key
-    // (CHAT_METADATA_LOCAL_DESTINATION_KEYS). They live where profile import strips them: chat metadata, a settings
-    // profile's metadata and the translator defaults for new chats. Per key, so her other chat-settings edits still
-    // apply; clearing one is allowed, since that sends nothing.
+    // Push notifications send reply excerpts to the ntfy server the row names, from then on, so the same applies.
+    const pushChange = changes.find(
+      (change) => change.table === "app_settings" && change.id === PUSH_NOTIFICATION_SETTINGS_KEY,
+    );
+    if (pushChange) {
+      issues.push({
+        level: "error",
+        table: pushChange.table,
+        id: pushChange.id,
+        message:
+          "Professor Mari cannot change push notifications, because they send chat text to an outside server. The user sets them up in Settings → General → Notifications.",
+      });
+    }
+    // Same reason for the chat settings that send chat text to an address outside the app, hold its key, or
+    // name a folder on the server device (CHAT_METADATA_LOCAL_DESTINATION_KEYS). They live where profile import
+    // strips them: chat metadata, a settings profile's metadata and the translator defaults for new chats. Per key,
+    // so her other chat-settings edits still apply; clearing one is allowed, since that sends nothing. The Music DJ's
+    // default and character folders sit in its agent settings and get the same check (#8901).
     const localDestinations = (change: PlanChange, row: Row | null | undefined): Row => {
       if (!row) return {};
-      if (change.table === "chats") return parseJsonRecordValue(row.metadata);
-      if (change.table === "chat_presets") return parseJsonRecordValue(parseJsonRecordValue(row.settings).metadata);
+      if (change.table === "chats") return parseJsonRecord(row.metadata);
+      if (change.table === "chat_presets") return parseJsonRecord(parseJsonRecord(row.settings).metadata);
       if (change.table === "app_settings" && change.id === TRANSLATOR_DEFAULTS_SETTINGS_KEY) {
-        return parseJsonRecordValue(row.value);
+        return parseJsonRecord(row.value);
       }
       return {};
     };
+    // Mari reads saved secrets as the mask. Writing a row back with the mask keeps the saved value, so her other
+    // changes to the row still apply and the check below sees no new key.
+    for (const change of changes) {
+      if (!change.afterRaw) continue;
+      const column =
+        change.table === "chats"
+          ? "metadata"
+          : change.table === "chat_presets"
+            ? "settings"
+            : change.table === "app_settings" && change.id === TRANSLATOR_DEFAULTS_SETTINGS_KEY
+              ? "value"
+              : null;
+      if (!column) continue;
+      const root = parseJsonRecord(change.afterRaw[column]);
+      const holder = change.table === "chat_presets" ? root.metadata : root;
+      if (!isRecord(holder) || !hasChatMetadataSecretMask(holder)) continue;
+      resolveChatMetadataSecretPlaceholders(holder, localDestinations(change, change.beforeRaw));
+      change.afterRaw = {
+        ...change.afterRaw,
+        [column]: typeof change.afterRaw[column] === "string" ? JSON.stringify(root) : root,
+      };
+      change.after = parseRow(change.table, change.afterRaw);
+    }
     for (const change of changes) {
       const after = localDestinations(change, change.afterRaw);
       const before = localDestinations(change, change.beforeRaw);
       if (
         CHAT_METADATA_LOCAL_DESTINATION_KEYS.some(
           (key) => after[key] && stableJson(after[key]) !== stableJson(before[key]),
-        )
+        ) ||
+        (change.table === "agent_configs" &&
+          addsMusicDjFolderPath(change.beforeRaw?.settings, change.afterRaw?.settings))
       ) {
         issues.push({
           level: "error",
           table: change.table,
           id: change.id,
           message:
-            "Professor Mari cannot set the Discord mirror, translator or haptics addresses and keys. The user enters them in Chat Settings.",
+            "Professor Mari cannot set the Discord mirror, translator or haptics addresses and keys, or a music folder. The user enters them in Chat Settings.",
         });
       }
     }
@@ -9231,7 +10374,7 @@ export class MariDbService {
         `A ${meta.name} row with id "${insertPk}" already exists; a create cannot overwrite it. Use an update instead.`,
       );
     }
-    this.fillTimestamps(meta, parsed, true, timestamp);
+    this.fillRowDefaults(meta, parsed, true, timestamp);
     const afterRaw = serializeRow(meta.name, parsed);
     const changes: PlanChange[] = [
       {
@@ -9263,7 +10406,7 @@ export class MariDbService {
     const parsed = parseRow(meta.name, existing);
     const next = deepMerge(parsed, request.patch ?? {}) as Row;
     next[getPrimary(meta)] = existing[getPrimary(meta)];
-    this.fillTimestamps(meta, next, false, timestamp);
+    this.fillRowDefaults(meta, next, false, timestamp);
     const afterRaw = serializeRow(meta.name, next);
     const changes: PlanChange[] = [
       {
@@ -9314,7 +10457,7 @@ export class MariDbService {
         );
       }
       seenIds.add(seenKey);
-      this.fillTimestamps(meta, parsed, true, timestamp);
+      this.fillRowDefaults(meta, parsed, true, timestamp);
       const afterRaw = serializeRow(meta.name, parsed);
       changes.push({
         table: meta.name,
@@ -9336,7 +10479,9 @@ export class MariDbService {
     const next = normalizeWriteRow(meta.name, { ...(request.row ?? {}) });
     next[getPrimary(meta)] = existing[getPrimary(meta)];
     if (meta.byKey.has("createdAt") && !next.createdAt) next.createdAt = existing.createdAt;
-    this.fillTimestamps(meta, next, false, timestamp);
+    // A replacement that doesn't name a library keeps the card (or group) where it is filed.
+    if (meta.byKey.has("library") && next.library == null) next.library = existing.library;
+    this.fillRowDefaults(meta, next, false, timestamp);
     const afterRaw = serializeRow(meta.name, next);
     return [
       {
@@ -9356,9 +10501,12 @@ export class MariDbService {
     const characterId = String(request.characterId ?? "");
     const targetFolderId = String(request.folderId ?? "");
     const meta = getMeta("character_groups");
-    const groups = await this.rawRows(meta.name);
+    // The card's own library's folders only, read from the card so a replayed move stays in it.
+    const persona = (await this.getRawById(getMeta("characters"), characterId))?.library === "persona";
+    const kind = persona ? "persona" : "character";
+    const groups = (await this.rawRows(meta.name)).filter((group) => (group.library === "persona") === persona);
     if (!groups.some((group) => group.id === targetFolderId)) {
-      throw missingRecord("character folder", targetFolderId, "character.folder.list");
+      throw missingRecord(`${kind} folder`, targetFolderId, `${kind}.folder.list`);
     }
 
     return groups
@@ -9410,7 +10558,7 @@ export class MariDbService {
     const preset = await this.getRawById(presetMeta, String(section.presetId));
     if (preset) {
       const parsed = parseRow(presetMeta.name, preset);
-      const currentOrder = parseJsonArrayValue(parsed.sectionOrder).map(String);
+      const currentOrder = parseJsonArray(parsed.sectionOrder).map(String);
       const nextOrder = currentOrder.filter((id) => id !== sectionId);
       if (nextOrder.length !== currentOrder.length) {
         const afterRaw = serializeRow(presetMeta.name, { ...parsed, sectionOrder: nextOrder, updatedAt: timestamp });
@@ -9454,7 +10602,7 @@ export class MariDbService {
     const preset = await this.getRawById(presetMeta, presetId);
     if (preset) {
       const parsed = parseRow(presetMeta.name, preset);
-      const currentOrder = parseJsonArrayValue(parsed.groupOrder).map(String);
+      const currentOrder = parseJsonArray(parsed.groupOrder).map(String);
       const nextOrder = currentOrder.filter((id) => id !== groupId);
       if (nextOrder.length !== currentOrder.length) {
         const afterRaw = serializeRow(presetMeta.name, { ...parsed, groupOrder: nextOrder, updatedAt: timestamp });
@@ -9614,8 +10762,8 @@ export class MariDbService {
     timestamp: string,
     allocateId: () => string,
   ): Promise<PlanChange[]> {
-    const cwd = request.cwd ? resolve(request.cwd) : process.cwd();
-    const scriptPath = resolve(cwd, String(request.scriptPath));
+    const cwd = mariCommandCwd(request.cwd);
+    const scriptPath = resolveMariCommandPath(cwd, String(request.scriptPath));
     const tables = resolveTransformTables(String(request.table));
     const allParsed = new Map<string, Row[]>();
     const allRaw = new Map<string, Row[]>();
@@ -9677,7 +10825,7 @@ export class MariDbService {
             const insertRow = { ...insert };
             const pk = getPrimary(meta);
             if (insertRow[pk] == null || insertRow[pk] === "") insertRow[pk] = allocateId();
-            this.fillTimestamps(meta, insertRow, true, timestamp);
+            this.fillRowDefaults(meta, insertRow, true, timestamp);
             const afterRaw = serializeRow(table, insertRow);
             changes.push({
               table,
@@ -9699,7 +10847,7 @@ export class MariDbService {
         if (!isRecord(resultRow)) continue;
         const next = normalizeWriteRow(table, resultRow);
         next[getPrimary(meta)] = raw[getPrimary(meta)];
-        this.fillTimestamps(meta, next, false, timestamp);
+        this.fillRowDefaults(meta, next, false, timestamp);
         const afterRaw = serializeRow(table, next);
         if (stableJson(afterRaw) !== stableJson(raw)) {
           changes.push({
@@ -9783,7 +10931,7 @@ export class MariDbService {
       next.name = name;
     }
     if (request.css !== undefined) next.css = request.css;
-    this.fillTimestamps(meta, next, false, timestamp);
+    this.fillRowDefaults(meta, next, false, timestamp);
     const afterRaw = serializeRow(THEME_TABLE, next);
     if (stableJson(afterRaw) === stableJson(existing)) return [];
     return [
@@ -9845,29 +10993,38 @@ export class MariDbService {
       issues.push({ level: "error", table: THEME_TABLE, id, message: "Theme name must be 200 characters or fewer" });
   }
 
-  private fillTimestamps(meta: TableMeta, row: Row, isCreate: boolean, stamp: string) {
+  /** Timestamps, plus the library a new card or group is filed in when the write doesn't name one. */
+  private fillRowDefaults(meta: TableMeta, row: Row, isCreate: boolean, stamp: string) {
     if (isCreate && meta.byKey.has("createdAt") && !row.createdAt) row.createdAt = stamp;
+    if (isCreate && meta.byKey.has("library") && row.library == null) row.library = "character";
     if (meta.byKey.has("updatedAt") && !row.updatedAt) row.updatedAt = stamp;
   }
 
-  // #7977: a deleted preset or lorebook left its id in a library folder's itemIds. The HTTP routes
+  // #7977: a deleted preset, lorebook, regex or function left its id in a library folder's itemIds. The HTTP routes
   // prune it with removeItemReferences; here the prune joins the plan, so Restore puts it back too.
   private async addLibraryFolderPrunes(changes: PlanChange[]) {
-    const folderScopes: Record<string, string> = { prompt_presets: "presets", lorebooks: "lorebooks" };
+    // Each folder scope and the table whose ids it holds; saved lorebook sets hold lorebook ids too.
+    const scopeTables: Record<string, string> = {
+      presets: "prompt_presets",
+      lorebooks: "lorebooks",
+      "lorebook-sets": "lorebooks",
+      regex: "regex_scripts",
+      functions: "custom_tools",
+    };
+    const folderTables = new Set(Object.values(scopeTables));
     const removing = new Map<string, Set<string>>();
     for (const change of changes) {
-      const scope = folderScopes[change.table];
-      if (!scope || change.action !== "delete" || !change.apply) continue;
-      removing.set(scope, (removing.get(scope) ?? new Set()).add(change.id));
+      if (!folderTables.has(change.table) || change.action !== "delete" || !change.apply) continue;
+      removing.set(change.table, (removing.get(change.table) ?? new Set()).add(change.id));
     }
     if (removing.size === 0) return;
     const folderMeta = getMeta("library_folders");
     const timestamp = now();
     for (const folder of await this.rawRows(folderMeta.name)) {
-      const removedIds = removing.get(String(folder.scope));
+      const removedIds = removing.get(scopeTables[String(folder.scope)] ?? "");
       if (!removedIds) continue;
       const parsed = parseRow(folderMeta.name, folder);
-      const itemIds = parseJsonArrayValue(parsed.itemIds).map(String);
+      const itemIds = parseJsonArray(parsed.itemIds).map(String);
       const nextIds = itemIds.filter((id) => !removedIds.has(id));
       if (nextIds.length === itemIds.length) continue;
       const afterRaw = serializeRow(folderMeta.name, { ...parsed, itemIds: nextIds, updatedAt: timestamp });
@@ -10075,17 +11232,25 @@ export class MariDbService {
       // apply (setActiveSwipe to the old swipe, then removeSwipe the fixed one).
       const { messageId, previousIndex, newIndex } = plan.chatSwipeFix;
       const chatsStorage = createChatsStorage(this.db);
-      const message = await chatsStorage.getMessage(messageId);
-      if (!message) {
+      const found = await chatsStorage.getMessage(messageId);
+      if (!found) {
         throw new RestoreStateChangedError(`Message ${messageId} no longer exists.`);
       }
-      if (message.activeSwipeIndex !== newIndex) {
-        // Something else switched the active swipe since this review applied; restoring here
-        // would silently discard whatever the user has since chosen.
-        throw new RestoreStateChangedError(`Message ${messageId}'s active swipe changed since this review applied.`);
-      }
-      await chatsStorage.setActiveSwipe(messageId, previousIndex);
-      await chatsStorage.removeSwipe(messageId, newIndex);
+      // In the chat's swipe queue, as the swipe routes are: the switch and the delete both move which
+      // telling a game's inventory follows, so a user's switch must not land between them.
+      await withChatSwipeSelectionQueue(found.chatId, async () => {
+        const message = await chatsStorage.getMessage(messageId);
+        if (!message) {
+          throw new RestoreStateChangedError(`Message ${messageId} no longer exists.`);
+        }
+        if (message.activeSwipeIndex !== newIndex) {
+          // Something else switched the active swipe since this review applied; restoring here
+          // would silently discard whatever the user has since chosen.
+          throw new RestoreStateChangedError(`Message ${messageId}'s active swipe changed since this review applied.`);
+        }
+        await chatsStorage.setActiveSwipe(messageId, previousIndex);
+        await chatsStorage.removeSwipe(messageId, newIndex);
+      });
       return;
     }
     const homeWidgetChange = singleHomeWidgetCatalogChange(plan);
@@ -10105,7 +11270,7 @@ export class MariDbService {
   // callers must pass a dependency-closed subset; this helper does not compute cascade closure.
   private async restoreChanges(changes: PlanChange[]): Promise<void> {
     await this.db.transaction(async (tx) => {
-      // #4852 F2: abort the whole restore if any row it would revert was changed by a newer
+      // #4852: abort the whole restore if any row it would revert was changed by a newer
       // write after this review applied. Read inside the tx, because restore is NOT serialized against
       // a concurrent Mari apply (serializeWorkspaceMutation wraps only Mari's own tool mutations,
       // not this direct-service path), so reading here is what closes the race. The throw rolls
@@ -10194,10 +11359,7 @@ export class MariDbService {
   }
 
   private async writeJournal(operationId: string, plan: Plan): Promise<string> {
-    const dir = this.journalDir();
-    await mkdir(dir, { recursive: true });
     const filename = `${new Date().toISOString().replace(/[:.]/g, "-")}_mari-db_${operationId}.jsonl`;
-    const path = join(dir, filename);
     const lines = plan.changes.map((change) =>
       JSON.stringify({
         operationId,
@@ -10210,8 +11372,7 @@ export class MariDbService {
         createdAt: now(),
       }),
     );
-    await writeFile(path, lines.join("\n") + "\n", "utf8");
-    return path;
+    return writeMariDbJournal(filename, lines.join("\n") + "\n");
   }
 
   private async createAppliedReview(
@@ -10261,56 +11422,15 @@ export class MariDbService {
     return view;
   }
 
-  private pendingDir() {
-    return join(this.journalDir(), "pending");
-  }
-
-  private pendingSidecarPath(id: string) {
-    // Defense-in-depth against path traversal: every caller already passes a server-generated
-    // newId() (a 21-char nanoid) or a route id that first matched a pending record, so a traversal
-    // value can't reach here — but never build a filesystem path from an id that isn't a safe token.
-    if (!/^[A-Za-z0-9_-]+$/.test(id)) {
-      throw new Error(`Invalid pending review id: ${id}`);
-    }
-    return join(this.pendingDir(), `${id}.json`);
-  }
-
   private async writePendingSidecar(record: PendingRecord): Promise<void> {
-    const finalPath = this.pendingSidecarPath(record.id);
+    const finalPath = pendingSidecarPath(record.id);
     // Write to a temp file then atomically rename into place, so a crash mid-write can't leave a
     // partial .json that hydration would discard (losing the undo while the change stays applied).
-    // The .tmp suffix keeps an interrupted write out of the .json hydration set.
-    const tempPath = `${finalPath}.${process.pid}.tmp`;
+    // The helper's temp name ends in .tmp, which keeps an interrupted write out of the .json hydration set.
     try {
-      await mkdir(this.pendingDir(), { recursive: true });
-      await writeFile(tempPath, JSON.stringify(record), "utf8");
-      renameSync(tempPath, finalPath);
+      await writePendingSidecarFile(finalPath, JSON.stringify(record));
     } catch (err) {
-      this.safeRm(tempPath);
       logger.warn(err, "[mari-db] failed to persist pending review %s", record.id);
-      throw err;
-    }
-  }
-
-  // rmSync({ force: true }) only swallows ENOENT; on Windows a locked or AV-held file still
-  // throws EPERM/EBUSY/EISDIR. Sidecar cleanup is always best-effort, so never let it propagate.
-  private safeRm(path: string): void {
-    try {
-      rmSync(path, { force: true });
-    } catch (err) {
-      logger.warn(err, "[mari-db] failed to remove pending review file %s", path);
-    }
-  }
-
-  private retirePendingSidecar(id: string): string | null {
-    const finalPath = this.pendingSidecarPath(id);
-    if (!existsSync(finalPath)) return null;
-    const retiredPath = `${finalPath}.${process.pid}.${newId()}.done`;
-    try {
-      renameSync(finalPath, retiredPath);
-      return retiredPath;
-    } catch (err) {
-      logger.warn(err, "[mari-db] failed to retire pending review %s", id);
       throw err;
     }
   }
@@ -10318,12 +11438,12 @@ export class MariDbService {
   private async reactivatePendingSidecar(record: PendingRecord, retiredPath: string | null): Promise<void> {
     if (!retiredPath) return;
     try {
-      renameSync(retiredPath, this.pendingSidecarPath(record.id));
+      reactivatePendingSidecarFile(retiredPath, record.id);
     } catch (renameErr) {
       logger.warn(renameErr, "[mari-db] failed to reactivate pending review %s by rename", record.id);
       try {
         await this.writePendingSidecar(record);
-        this.safeRm(retiredPath);
+        safeRm(retiredPath);
       } catch (writeErr) {
         throw new Error("The review operation failed and its durable undo could not be restored.", {
           cause: writeErr,
@@ -10333,11 +11453,11 @@ export class MariDbService {
   }
 
   private discardRetiredPendingSidecar(retiredPath: string | null): void {
-    if (retiredPath) this.safeRm(retiredPath);
+    if (retiredPath) safeRm(retiredPath);
   }
 
   private async deletePendingSidecar(id: string): Promise<void> {
-    const retiredPath = this.retirePendingSidecar(id);
+    const retiredPath = retirePendingSidecar(id);
     this.discardRetiredPendingSidecar(retiredPath);
   }
 
@@ -10349,22 +11469,21 @@ export class MariDbService {
     if (this.pendingHydrated) return;
     this.pendingHydrated = true;
     try {
-      const dir = this.pendingDir();
-      if (!existsSync(dir)) return;
-      const entries = readdirSync(dir);
+      const entries = listPendingSidecarFiles();
+      if (!entries) return;
       const nowMs = Date.now();
       const loaded: PendingRecord[] = [];
       const stale: string[] = [];
       // Sweep leftover temp/retired files from an interrupted write or delete; they are never
       // rehydrated (only *.json is) but shouldn't accumulate.
       for (const file of entries) {
-        if (file.endsWith(".tmp") || file.endsWith(".done")) this.safeRm(join(dir, file));
+        if (file.endsWith(".tmp") || file.endsWith(".done")) safeRm(pendingSidecarFilePath(file));
       }
       for (const file of entries) {
         if (!file.endsWith(".json")) continue;
-        const path = join(dir, file);
+        const path = pendingSidecarFilePath(file);
         try {
-          const record = JSON.parse(readFileSync(path, "utf8")) as PendingRecord;
+          const record = JSON.parse(readPendingSidecarFile(path)) as PendingRecord;
           const expiresMs = Date.parse(record?.expiresAt ?? "");
           const requestedMs = Date.parse(record?.requestedAt ?? "");
           // Reject anything that isn't a well-formed, filename-bound, unexpired review with a usable
@@ -10373,7 +11492,7 @@ export class MariDbService {
           // both timestamps must parse (an unparseable requestedAt would also poison the sort).
           if (
             !record?.id ||
-            record.id !== basename(file, ".json") ||
+            record.id !== pendingSidecarFileId(file) ||
             !Array.isArray(record?.plan?.changes) ||
             !Number.isFinite(expiresMs) ||
             !Number.isFinite(requestedMs) ||
@@ -10382,6 +11501,7 @@ export class MariDbService {
             stale.push(path);
             continue;
           }
+          migrateLegacyPersonaSnapshots(record.plan.changes);
           if (!this.pending.has(record.id)) loaded.push(record);
         } catch (err) {
           logger.warn(err, "[mari-db] discarding unreadable pending review %s", file);
@@ -10392,7 +11512,7 @@ export class MariDbService {
       // valid review first, then retire overflow sidecars before dropping their memory entries.
       loaded.sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt));
       loaded.forEach((record) => this.pending.set(record.id, record));
-      for (const path of stale) this.safeRm(path);
+      for (const path of stale) safeRm(path);
       // #6842: a review that only edited Professor Mari's own built-in card can never be
       // restored, because startup rewrites that card, and she can no longer make one. Ones
       // saved before that fix named no chat, so they followed the user into every chat.
@@ -10400,7 +11520,7 @@ export class MariDbService {
       for (const record of loaded) {
         if (!onlyEditsBuiltInMariCard(record)) continue;
         try {
-          const retiredPath = this.retirePendingSidecar(record.id);
+          const retiredPath = retirePendingSidecar(record.id);
           this.pending.delete(record.id);
           this.discardRetiredPendingSidecar(retiredPath);
           retiredBuiltIn += 1;
@@ -10416,7 +11536,7 @@ export class MariDbService {
       let dropped = 0;
       for (const record of remaining.slice(0, dropCount)) {
         try {
-          const retiredPath = this.retirePendingSidecar(record.id);
+          const retiredPath = retirePendingSidecar(record.id);
           this.pending.delete(record.id);
           this.discardRetiredPendingSidecar(retiredPath);
           dropped += 1;
@@ -10495,8 +11615,7 @@ export class MariDbService {
     this.writeQueue = this.writeQueue
       .catch(() => undefined)
       .then(async () => {
-        await mkdir(this.journalDir(), { recursive: true });
-        await appendFile(this.historyPath(), JSON.stringify(entry) + "\n", "utf8");
+        await appendMariDbHistory(JSON.stringify(entry) + "\n");
       });
     await this.writeQueue.catch((err) => logger.warn(err, "[mari-db] failed to write history"));
     return entry;
@@ -10665,6 +11784,124 @@ export class MariDbService {
     return page();
   }
 
+  /** Every persona in the character shape `persona.get` returns. */
+  private async personaCardRows(): Promise<Row[]> {
+    return (await this.rawRows("characters")).filter((row) => row.library === "persona").map(personaCardRow);
+  }
+
+  /**
+   * Saves new values for some of a card's extensions, as character.update or persona.update would store the card.
+   * Used by the item-by-item actions (wardrobe, alternatives), which build the whole extension value themselves.
+   */
+  private async replaceCardExtension(
+    id: string,
+    card: { row: Row; data: Row; persona: boolean },
+    values: Row,
+    args: Row,
+    context: { command: string; sessionId: string; cwd?: string },
+  ): Promise<MariDbCommandResult> {
+    const extensions = isRecord(card.data.extensions) ? card.data.extensions : {};
+    const name = typeof card.data.name === "string" ? card.data.name : "";
+    const nextData = { ...card.data, extensions: { ...extensions, ...values } };
+    const existing = card.row;
+    const shared = {
+      id,
+      comment: typeof existing.comment === "string" ? existing.comment : "",
+      avatarPath: existing.avatarPath ?? null,
+      createdAt: existing.createdAt,
+      updatedAt: now(),
+    };
+    const row: Row = card.persona
+      ? {
+          ...shared,
+          data: normalizePersonaCard({ ...nextData, name }),
+          spriteFolderPath: null,
+          library: "persona",
+          embedding: existing.embedding ?? null,
+        }
+      : {
+          ...shared,
+          data: buildMinimalCharacterData(name, nextData, new Map()),
+          spriteFolderPath: existing.spriteFolderPath ?? null,
+        };
+    return this.executeMutation(
+      {
+        kind: "replace",
+        table: "characters",
+        id,
+        row,
+        apply: firstBoolean(args, ["apply"]) === true,
+        cascade: false,
+        reason: firstString(args, ["reason"]) ?? null,
+        cwd: context.cwd,
+      },
+      context.command,
+      context.sessionId,
+    );
+  }
+
+  /** A card for the item-by-item actions: a persona read as persona.get reads it, else a character row (#10212). */
+  private async cardForExtensionOps(id: string): Promise<{ row: Row; data: Row; persona: boolean }> {
+    const persona = await this.personaRawById(id);
+    if (persona) {
+      const stored = storedPersonaRow(persona);
+      return { row: stored, data: storedCardBase(stored.data) ?? { name: "", extensions: {} }, persona: true };
+    }
+    const existing = await this.getRawById(getMeta("characters"), id);
+    if (!existing) throw missingRecord("character", id, "character.search (or persona.search)");
+    const data = tryParseJsonColumn(existing, "data");
+    return { row: existing, data: isRecord(data) ? data : {}, persona: false };
+  }
+
+  /** Character-library cards only: persona cards share the table since storage format 12 (#10015). */
+  private async characterCardRows(): Promise<Row[]> {
+    return (await this.rawRows("characters")).filter((row) => row.library !== "persona");
+  }
+
+  /** A persona card's raw `characters` row, or null (also for a character card's id). */
+  private async personaRawById(id: string): Promise<Row | null> {
+    const row = await this.getRawById(getMeta("characters"), id);
+    return row && row.library === "persona" ? row : null;
+  }
+
+  private async personaViewById(id: string): Promise<PersonaStorageRow | null> {
+    const row = await this.personaRawById(id);
+    return row ? personaRowFromStored({ ...row, isActive: "false" } as unknown as StoredPersonaRow) : null;
+  }
+
+  /**
+   * Persona actions build flat-view rows and patches; the table stores the card in `data`. Fold the
+   * request into a stored row first. A patch becomes a replace: a deep-merged `data` patch would
+   * bring back fields the card leaves out when they are cleared.
+   */
+  private async executePersonaMutation(
+    request: ParsedMutationRequest,
+    command: string,
+    sessionId: string,
+  ): Promise<MariDbCommandResult> {
+    const id = request.id;
+    if (!id) throw new Error("persona mutation needs an id");
+    // One read gives both the flat view and the card base, so they come from the same stored row.
+    const storedRow = request.kind === "insert" ? null : await this.personaRawById(id);
+    const base: PersonaStorageRow | null = storedRow
+      ? personaRowFromStored({ ...storedRow, isActive: "false" } as unknown as StoredPersonaRow)
+      : null;
+    if (request.kind !== "insert" && !base) throw missingRecord("persona", id, "persona.search (or persona.list)");
+    const changes = serializePersonaView((request.kind === "patch" ? request.patch : request.row) ?? {});
+    const view = completePersonaRow({ ...(base ?? {}), ...changes, id } as PersonaStorageRow);
+    const { patch: _patch, ...rest } = request;
+    // Overlay the stored card so extensions the flat view does not carry survive the replace.
+    const cardBase = storedRow ? storedCardBase(storedRow.data) : undefined;
+    const { isActive: _isActive, ...card } = storedPersonaFromRow(view, cardBase);
+    const stored: ParsedMutationRequest = {
+      ...rest,
+      table: "characters",
+      kind: request.kind === "insert" ? "insert" : "replace",
+      row: { ...card, spriteFolderPath: storedRow?.spriteFolderPath ?? null, library: "persona" } as unknown as Row,
+    };
+    return this.executeMutation(stored, command, sessionId);
+  }
+
   private async rawRows(table: string): Promise<Row[]> {
     const meta = getMeta(table);
     const rows = (await this.db.select().from(meta.table as any)) as Row[];
@@ -10691,14 +11928,6 @@ export class MariDbService {
     return row;
   }
 
-  private journalDir() {
-    return join(getFileStorageDir(), "journal");
-  }
-
-  private historyPath() {
-    return join(this.journalDir(), "mari-db-history.jsonl");
-  }
-
   private topLevelHelpText() {
     return [
       "Usage: mari <group> <command>",
@@ -10720,12 +11949,12 @@ export class MariDbService {
   private charactersHelpText() {
     return [
       "Usage: mari characters <command>",
-      "Read:  list [--limit <n>] [--search <text>]",
+      "Read:  list [--limit <n>] [--offset <n>] [--search <text>]",
       "Read:  get <id>",
       "Read:  search <query> [--limit <n>]",
-      "Write: create (--name <name> [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--first-mes <text>] [--creator-notes <text>] [--backstory <text>] [--appearance <text>] [--about-me <text>] [--tags <t1,t2,...>] [--comment <text>] | --json '<data_json>' | --json-file <path>) [--apply] [--reason <text>]",
-      "       --backstory, --appearance, and --about-me write to matching data.extensions fields",
-      "Write: update <id> [--name <name>] [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--first-mes <text>] [--creator-notes <text>] [--backstory <text>] [--appearance <text>] [--about-me <text>] [--tags <t1,t2,...>] [--comment <text>] [--json '<data_json>' | --json-file <path>] [--apply] [--reason <text>]",
+      "Write: create (--name <name> [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--first-mes <text>] [--creator-notes <text>] [--backstory <text>] [--appearance <text>] [--about-me <text>] [--public-face <text>] [--tags <t1,t2,...>] [--comment <text>] | --json '<data_json>' | --json-file <path>) [--apply] [--reason <text>]",
+      "       --backstory, --appearance, --about-me and --public-face write to matching data.extensions fields",
+      "Write: update <id> [--name <name>] [--summary <text>] [--description <text>] [--personality <text>] [--scenario <text>] [--first-mes <text>] [--creator-notes <text>] [--backstory <text>] [--appearance <text>] [--about-me <text>] [--public-face <text>] [--tags <t1,t2,...>] [--comment <text>] [--json '<data_json>' | --json-file <path>] [--apply] [--reason <text>]",
       "Write: delete <id> [--apply] [--reason <text>]",
       "Writes dry-run by default; --apply saves reversible changes and shows a Keep/Restore review card.",
     ].join("\n");
@@ -10734,11 +11963,11 @@ export class MariDbService {
   private personasHelpText() {
     return [
       "Usage: mari personas <command>",
-      "Read:  list [--limit <n>]",
+      "Read:  list [--limit <n>] [--offset <n>]",
       "Read:  get <id>",
       "Read:  search <query> [--limit <n>]",
-      "Write: create --name <name> [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--convo-behavior <text-or-json>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
-      "Write: update <id> [--name <name>] [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--convo-behavior <text-or-json>] [--tags <t1,t2,...>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
+      "Write: create --name <name> [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--public-face <text>] [--convo-behavior <text-or-json>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
+      "Write: update <id> [--name <name>] [--description <text>] [--personality <text>] [--scenario <text>] [--backstory <text>] [--appearance <text>] [--phonetic-name <text>] [--convo-display-name <text>] [--about-me <text>] [--public-face <text>] [--convo-behavior <text-or-json>] [--tags <t1,t2,...>] [--comment <text>] [--creator <text>] [--creator-notes <text>] [--apply] [--reason <text>]",
       "Write: delete <id> [--apply] [--reason <text>]",
       "Writes dry-run by default; --apply saves reversible changes and shows a Keep/Restore review card.",
     ].join("\n");
@@ -10747,7 +11976,7 @@ export class MariDbService {
   private lorebooksHelpText() {
     return [
       "Usage: mari lorebooks <command>",
-      "Read:  list [--limit <n>] [--global] [--character <id>]",
+      "Read:  list [--limit <n>] [--offset <n>] [--global] [--character <id>]",
       "Read:  get <id>",
       "Read:  entries <lorebook-id> [--limit <n>] [--offset <n>] [--entry-id <entry-id>]",
       "Read:  get-entry <entry-id>",
@@ -10767,7 +11996,7 @@ export class MariDbService {
   private chatsHelpText() {
     return [
       "Usage: mari chats <command>",
-      "Read:  list [--limit <n>] [--character <id>]",
+      "Read:  list [--limit <n>] [--offset <n>] [--character <id>]",
       "Read:  get <id>",
       "Read:  messages <chat-id> [--last <n> | --after-post <n>] [--limit <n>] [--offset <n>] [--tail]",
       "       --last counts back from the newest post; --after-post uses the 1-indexed #post shown in chat.",
@@ -10824,7 +12053,7 @@ export class MariDbService {
       "Use -- before positional arguments that match option names, with options first: mari db get --parsed -- characters --apply",
       "Transform scripts use an OS sandbox where supported; on other systems, reviewed local scripts remain available only with MARI_DB_ALLOW_UNSAFE_TRANSFORMS=true.",
       `Known tables: ${FILE_BACKED_TABLES.slice(0, 8).join(", ")} ... (${FILE_BACKED_TABLES.length})`,
-      `Journal directory: ${this.journalDir()} (${basename(getFileStorageDir())})`,
+      `Journal directory: ${mariDbJournalDir()} (${mariDbStorageFolderName()})`,
     ].join("\n");
   }
 }

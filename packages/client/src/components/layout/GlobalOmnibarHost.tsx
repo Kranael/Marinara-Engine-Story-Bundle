@@ -1,5 +1,7 @@
-import { Component, Suspense, useEffect, type ErrorInfo, type ReactNode } from "react";
+import { Component, Suspense, useDeferredValue, useEffect, type ErrorInfo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import { professorMariChatsQuery } from "../../hooks/use-chats";
 
 import {
   DEFAULT_COMMAND_CENTER_SESSION_STATE,
@@ -8,9 +10,9 @@ import {
   readCommandCenterSessionState,
   writeCommandCenterSessionState,
 } from "../../lib/command-center";
-import { isShortcutsHelpKey, isTypingTarget } from "../../lib/keyboard-shortcuts";
+import { isShortcutsHelpKey, shortcutKeyTypesText, takesLetterKeys } from "../../lib/keyboard-shortcuts";
 import { captureMariFieldDraft } from "../../hooks/use-mari-editor-fields";
-import { isModalOverlayOpen } from "../../lib/modal-overlay-registry";
+import { isModalOverlayOpen } from "../../lib/layer-stack";
 import { parseOmnibarScope } from "../../lib/omnibar-scope";
 import {
   consumeProfessorMariOpenRequest,
@@ -23,6 +25,7 @@ import { useMariPresence } from "../../hooks/use-mari-presence";
 import { warmMariSprite } from "../../lib/mari-sprite-ready";
 import { mariAssetUrls } from "../../lib/mari-work-animations";
 import { preloadedLazy } from "../../lib/preloaded-lazy";
+import { isPullHandoffPending } from "../../lib/pull-to-open";
 import { useUIStore } from "../../stores/ui.store";
 
 // The dialog carries the whole Command Center (search, browse, Mari panes), so it
@@ -91,6 +94,12 @@ function OmnibarErrorPanel({ error, onClose }: { error: unknown; onClose: () => 
 export function GlobalOmnibar() {
   const open = useUIStore((state) => state.omnibarOpen);
   const setOpen = useUIStore((state) => state.setOmnibarOpen);
+  // #10090: a pull opens this inside its release's pointerup, and mounting the whole dialog there took a 60-100 ms
+  // frame (~250 ms in a dev build). Its circle waits for the dialog anyway (setPullHandoff), so a pulled open mounts in
+  // a background pass while the circle keeps moving. Every other door opens at once: ⌘K and ⌘J need focus in the
+  // field before the next key. Closing is never deferred.
+  const deferredOpen = useDeferredValue(open);
+  const rendered = open && (deferredOpen || !isPullHandoffPending());
   // This host is mounted for the whole session while the dialog below it is
   // not, so the heartbeat lives here. Without it Professor Mari's state dies
   // with the dialog and a task that finishes after a close is never noticed.
@@ -99,9 +108,13 @@ export function GlobalOmnibar() {
 
   // Fetch the dialog's code once the app is idle, so the first ⌘K opens without
   // waiting on the network. A failed preload is retried by the real open.
+  const queryClient = useQueryClient();
   useEffect(() => {
     const preload = () =>
       void GlobalOmnibarDialog.preload()
+        // Search's Continue row lists Professor Mari's last conversation; fetched now it is there on the first open
+        // instead of pushing the rows down once it arrives.
+        .then(() => queryClient.prefetchQuery(professorMariChatsQuery))
         .then(() => import("./GlobalOmnibar"))
         // Her pane's code too, so the first ⌘J does not fetch and run it before her chat can load.
         .then((module) => module.OmnibarMariPane.preload())
@@ -112,9 +125,9 @@ export function GlobalOmnibar() {
     }
     const timer = window.setTimeout(preload, 2_000);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [queryClient]);
 
-  // M16 tier 2: once the page has loaded, warm the selected pack's omnibar sprites at idle, so the
+  // Once the page has loaded, warm the selected pack's omnibar sprites at idle, so the
   // first ⌘K, ⌘J or pull shows Mari at once. Only this pack; a switch warms the new one (its tier 1
   // sprites come from the Home <img> tags themselves).
   const pack = useMariAppearancePack();
@@ -144,9 +157,9 @@ export function GlobalOmnibar() {
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       const ui = useUIStore.getState();
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (isOmnibarShortcut(event)) {
-        // L8: ⌘K opens on top of any dialog or the game setup wizard. While the
+        // ⌘K opens on top of any dialog or the game setup wizard. While the
         // omnibar is open, a dialog opened above it (a confirm from Mari, say)
         // keeps the keyboard: ⌘K there does not close the omnibar beneath it.
         const dialog = event.target instanceof Element ? event.target.closest('[aria-modal="true"]') : null;
@@ -154,8 +167,9 @@ export function GlobalOmnibar() {
         event.preventDefault();
         if (!ui.omnibarOpen) captureMariFieldDraft();
         setOpen(!ui.omnibarOpen);
-      } else if (isAskMariShortcut(event) && !ui.omnibarOpen) {
-        // M18: ⌘J opens Mari with this screen's context, over any dialog like ⌘K (L8).
+      } else if (isAskMariShortcut(event) && !ui.omnibarOpen && !shortcutKeyTypesText(event)) {
+        // ⌘J opens Mari with this screen's context, over any dialog like ⌘K. #9129: not while a
+        // field is being typed in - there Ctrl+J is the IME's own key (SKK's on switch), so the field keeps it.
         event.preventDefault();
         captureMariFieldDraft();
         requestProfessorMariOpen();
@@ -167,7 +181,7 @@ export function GlobalOmnibar() {
         !ui.modal &&
         !isModalOverlayOpen() &&
         // A package shadow root retargets the event to its host; the path retains its editor.
-        !event.composedPath().some(isTypingTarget)
+        !event.composedPath().some(takesLetterKeys)
       ) {
         event.preventDefault();
         ui.openModal("keyboard-shortcuts");
@@ -181,7 +195,7 @@ export function GlobalOmnibar() {
     const openProfessorMari = (event: Event) => {
       const request = (event as CustomEvent<ProfessorMariOpenDetail>).detail;
       if ((request.destination ?? "omnibar") !== "omnibar") return;
-      // M9: a request that brings nothing stays pending for the dialog, which arrives with the
+      // A request that brings nothing stays pending for the dialog, which arrives with the
       // context of the screen it opens over.
       if (request.context || request.draft) consumeProfessorMariOpenRequest("omnibar");
       if (!useUIStore.getState().omnibarOpen) {
@@ -207,7 +221,7 @@ export function GlobalOmnibar() {
     return () => window.removeEventListener(PROFESSOR_MARI_OPEN_EVENT, openProfessorMari);
   }, [setOpen]);
 
-  if (!open) return null;
+  if (!rendered) return null;
   return (
     <OmnibarErrorBoundary key="omnibar" onClose={() => setOpen(false)}>
       <Suspense fallback={null}>

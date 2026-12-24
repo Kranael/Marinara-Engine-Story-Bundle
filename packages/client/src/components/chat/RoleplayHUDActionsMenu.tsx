@@ -14,13 +14,17 @@ import {
 import { ContextInjectionPanel } from "../agents/ContextInjectionPanel";
 import { AgentTaskStatus } from "../agents/AgentTaskStatus";
 import { AgentOutputSpoiler } from "../agents/AgentOutputSpoiler";
-import { useAgentStore } from "../../stores/agent.store";
+import { selectPackageAlert, selectPackageBusy, useAgentStore } from "../../stores/agent.store";
+import { useUIStore } from "../../stores/ui.store";
+import { useInstalledCapabilityPackages } from "../../hooks/use-capability-packages";
+import { CapabilityElement } from "../capabilities/CapabilityElement";
 import { ContinuityIssueChecklist } from "../agents/ContinuityIssueChecklist";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { showConfirmDialog } from "../../lib/app-dialogs";
 import { cn } from "../../lib/utils";
 import { EmptySection } from "../../features/tracker-panel/components/controls/SectionControls";
 import { TRACKER_TEXT_ROW } from "../../features/tracker-panel/lib/tracker-panel.constants";
+import { formatClockTime } from "../../lib/format";
 
 const TRACKER_ACTIVITY_OUTPUT_CLASS = cn(
   TRACKER_TEXT_ROW,
@@ -127,7 +131,23 @@ export function RoleplayHUDActionsMenu({
     () => hasActiveCustomAgentType(agentConfigs ?? [], enabledAgentTypes),
     [agentConfigs, enabledAgentTypes],
   );
+  const { data: installedCapabilities = [] } = useInstalledCapabilityPackages();
+  // Packages the chat runs that draw a card here; the same filter as the Roleplay HUD's tracker slot.
+  const chatActivityPackages = useMemo(
+    () =>
+      installedCapabilities.filter(
+        (item) =>
+          item.status === "active" &&
+          enabledAgentTypes?.has(item.id) &&
+          item.manifest.entrypoints.client &&
+          item.manifest.contributions?.slots?.includes("chat-activity"),
+      ),
+    [installedCapabilities, enabledAgentTypes],
+  );
+  const packageSignalsActivity = useAgentStore((s) => selectPackageBusy(s, chatId) || selectPackageAlert(s, chatId));
   const hasAnyActivity =
+    chatActivityPackages.length > 0 ||
+    packageSignalsActivity ||
     advancedMemoryStatus ||
     isAgentProcessing ||
     hasTaskProgress ||
@@ -296,6 +316,22 @@ export function RoleplayHUDActionsMenu({
               )}
             </div>
           )}
+
+          {chatActivityPackages.map((item) => (
+            <CapabilityElement
+              key={item.id}
+              packageId={item.id}
+              view="activity"
+              capabilityProps={{
+                chatId,
+                onOpenAgentSettings: () => {
+                  useUIStore.getState().openAgentDetail(item.id);
+                  onClose();
+                },
+              }}
+              className="contents"
+            />
+          ))}
 
           {(unreportedCustomRuns.length > 0 || customAgentRunsLoading) && (
             <CustomAgentRunsSection
@@ -661,12 +697,6 @@ function getRunPreview(data: unknown): string {
   return data == null ? "" : String(data);
 }
 
-function formatRunTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
 function CustomAgentRunItem({ run, trackerPanel }: { run: AgentRunRow; trackerPanel?: boolean }) {
   return (
     <AgentOutputSpoiler hidden={run.hideOutput}>
@@ -682,7 +712,7 @@ function CustomAgentRunContent({ run, trackerPanel }: { run: AgentRunRow; tracke
   const record = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
   const contextKey = record && Object.hasOwn(record, "agent-context") ? "agent-context" : "agentContext";
   const hasContext = !!record && Object.hasOwn(record, contextKey);
-  const timestamp = formatRunTime(run.createdAt);
+  const timestamp = formatClockTime(run.createdAt);
   const save = async (resultData: unknown) => {
     await updateRun.mutateAsync({ id: run.id, chatId: run.chatId, resultData });
   };

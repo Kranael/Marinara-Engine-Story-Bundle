@@ -432,7 +432,7 @@ export function StoryBundleGalleryView() {
               data-testid="story-bundle-gallery-close-button"
               onClick={closeGallery}
               className="mari-chrome-control h-9 w-9 rounded-2xl p-0 md:h-10 md:w-10"
-              title={t("ui.characters.characterlibraryview.closeLibrary", "Close library")}
+              title={t("storyBundles.close", "Close")}
             >
               <ArrowLeft size="0.95rem" />
             </button>

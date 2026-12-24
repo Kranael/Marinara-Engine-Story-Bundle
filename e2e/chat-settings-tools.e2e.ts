@@ -10,6 +10,7 @@ import {
   openChatSettingsTool,
   type ChatSettingsTool,
 } from "./chat-settings-tools.js";
+import { createChat as createApiChat, activeGame } from "./chat-fixture.js";
 
 type ChatMode = "conversation" | "roleplay" | "game";
 
@@ -18,31 +19,13 @@ const APP_VERSION = (
 ).version;
 
 async function createChat(request: APIRequestContext, mode: ChatMode) {
-  const response = await request.post("/api/chats", {
-    data: { name: `${mode} Chat Settings tools`, mode, characterIds: [] },
+  const chat = await createApiChat(request, {
+    name: `${mode} Chat Settings tools`,
+    mode,
+    metadata:
+      mode === "game" ? activeGame("chat-settings-tools-game") : mode === "roleplay" ? { enableAgents: true } : {},
+    messages: mode === "game" ? [{ role: "assistant", content: "The tools test game begins." }] : [],
   });
-  expect(response.ok()).toBeTruthy();
-  const chat = (await response.json()) as { id: string };
-  const metadata =
-    mode === "game"
-      ? {
-          gameId: "chat-settings-tools-game",
-          gameSessionStatus: "active",
-          gameSessionNumber: 1,
-          gameIntroPresented: true,
-        }
-      : mode === "roleplay"
-        ? { enableAgents: true }
-        : null;
-  if (metadata) {
-    expect((await request.patch(`/api/chats/${chat.id}/metadata`, { data: metadata })).ok()).toBeTruthy();
-  }
-  if (mode === "game") {
-    const message = await request.post(`/api/chats/${chat.id}/messages`, {
-      data: { role: "assistant", content: "The tools test game begins." },
-    });
-    expect(message.ok()).toBeTruthy();
-  }
   return { id: chat.id, mode };
 }
 
@@ -151,10 +134,9 @@ test("chat tools live in Chat Settings in every mode and their top buttons are g
       const [nameTop, branchesTop] = await tops([chatName, branches]);
       expect(branchesTop, `${chat.mode}: Chat Branches under Chat Name`).toBeGreaterThan(nameTop!);
       const nextAfterName = await chatName.evaluate((element) => {
-        const parent = element.closest("[style*='order']") ?? element;
-        const siblings = Array.from(parent.parentElement!.children).filter((child) => child.getClientRects().length);
+        const siblings = Array.from(element.parentElement!.children).filter((child) => child.getClientRects().length);
         const sorted = siblings.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-        const next = sorted[sorted.indexOf(parent) + 1];
+        const next = sorted[sorted.indexOf(element) + 1];
         return next?.getAttribute("data-drawer") ?? next?.querySelector("[data-drawer]")?.getAttribute("data-drawer");
       });
       expect(nextAfterName).toBe(`${chat.mode}-chat-branches`);

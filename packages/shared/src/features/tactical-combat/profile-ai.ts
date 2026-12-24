@@ -41,7 +41,7 @@ export function pursueOpponent(
         if (length === 0 || length > radius) continue;
         const next = { x: tile.x + dx, y: tile.y + dy };
         if (!canTraverseTile(state, unit, next)) continue;
-        // A walker never takes a cliff (combat C6b), mindless or not; only the cost it plans by differs.
+        // A walker never takes a cliff, mindless or not; only the cost it plans by differs.
         const climb =
           unit.movementMode === "fly" || unit.movementMode === "teleport" ? 0 : climbCost(state.grid, tile, next);
         if (climb === null) continue;
@@ -184,7 +184,8 @@ export function decideProfileAction(
     for (const skill of unit.skills.filter((s) => !s.reaction && s.type !== "attack" && skillReady(unit, s))) {
       for (const target of skill.type === "debuff" ? opponents : allies) {
         const at = target.id === unit.id ? tile : target;
-        if (manhattan(tile, at) > (skill.range ?? 2) || !hasLineOfSight(state.grid, tile, at)) continue;
+        const reach = skill.range ?? (skill.type === "debuff" ? Math.max(unit.attackRange.max, 2) : 2);
+        if (manhattan(tile, at) > reach || !hasLineOfSight(state.grid, tile, at)) continue;
         const status = skill.statusEffect || skill.name;
         const active = target.statusEffects.some((s) => s.name === status && s.turnsLeft > 1);
         const healing =

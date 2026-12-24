@@ -1,12 +1,10 @@
-// ──────────────────────────────────────────────
-// A world for a game made without one (worldgen W12): the setup wizard's own kit and world choices, in
+// A world for a game made without one: the setup wizard's own kit and world choices, in
 // the journal, saved to the game only when the player asks. The world starts now; the game's past turns,
 // map and people are left as they are.
-// ──────────────────────────────────────────────
 import { useMemo, useState } from "react";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, Loader2, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { toast } from "sonner";
 import { parseWorldKit, type WorldKit, type WorldKitInput } from "@marinara-engine/shared";
 import { api } from "../../lib/api-client";
@@ -20,6 +18,7 @@ import {
   type WorldDraft,
   type WorldWriteRequest,
 } from "./GameSetupWorldChooser";
+import { Spinner } from "../ui/Spinner";
 
 export function GameMakeWorld({
   chatId,
@@ -131,7 +130,7 @@ export function GameMakeWorld({
           disabled={saving || !config?.ok}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] transition-opacity disabled:opacity-50"
         >
-          {saving ? <Loader2 size={13} className="motion-safe:animate-spin" /> : <Check size={13} />}
+          {saving ? <Spinner size="sm" /> : <Check size={13} />}
           {localizeUi("ui.game.makeworld.save")}
         </button>
       </div>

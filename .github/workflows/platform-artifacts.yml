@@ -2,8 +2,16 @@ name: Platform Artifact Checks
 
 # Branch/PR proof only. Release signing, tags, registries and uploads to releases
 # remain owned by the existing release workflows.
+# Pull requests run it only when they touch builds, dependencies, the launcher, shutdown, updates, Docker, Android or
+# the installer; every other code change is proven on each staging push. Linux runs the full Node lane on every PR and
+# windows-launcher-regressions (pull-request-checks.yml) the Windows restart and shutdown checks.
 on:
   workflow_dispatch:
+  push:
+    branches: [staging]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
@@ -17,8 +25,19 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "patches/**"
-      - "packages/**"
-      - "scripts/**"
+      - "packages/*/package.json"
+      - "packages/*/scripts/**"
+      - "packages/server/src/index.ts"
+      - "packages/server/src/lib/shutdown-*.ts"
+      - "packages/server/src/platform/shutdown-*.ts"
+      - "packages/server/src/platform/update-checkout.ts"
+      - "packages/server/src/routes/updates.routes.ts"
+      - "packages/server/src/services/updates/**"
+      - "scripts/*"
+      - "scripts/regressions/launcher/**"
+      - "scripts/regressions/fixtures/restart-*"
+      - "scripts/regressions/fixtures/*-shutdown.*"
+      - "scripts/regressions/server/server-signal-shutdown.regression.ts"
       - "start*"
       - "android/**"
       - "win/**"
@@ -49,10 +68,11 @@ jobs:
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
           run_install: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: pnpm
+          # Only Linux has a staging-saved pnpm cache to restore; the other runners would write PR-only entries (see #8950, #8967).
+          cache: ${{ matrix.os == 'ubuntu-latest' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Install NSIS for native prerequisite command proof
@@ -64,13 +84,13 @@ jobs:
         id: restart-source
         env:
           MARINARA_RESTART_DIAGNOSTICS_DIR: ${{ github.workspace }}/test-results/restart-diagnostics
-        run: node scripts/run-regressions.mjs --filter scripts/regressions/restart-supervisor.regression.ts
+        run: node scripts/run-regressions.mjs --filter scripts/regressions/launcher/restart-supervisor.regression.ts
       - name: Compare compiled-server restart ownership
         if: success() || steps.restart-source.outcome == 'failure'
         env:
           MARINARA_RESTART_COMPILED: "true"
           MARINARA_RESTART_DIAGNOSTICS_DIR: ${{ github.workspace }}/test-results/restart-diagnostics
-        run: node scripts/run-regressions.mjs --filter scripts/regressions/restart-supervisor.regression.ts
+        run: node scripts/run-regressions.mjs --filter scripts/regressions/launcher/restart-supervisor.regression.ts
       - name: Retain restart diagnostic evidence
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -83,9 +103,9 @@ jobs:
         # This file runs several separately bounded console/PTY scenarios; the
         # general regression runner's 30s whole-file cap cuts those short.
         timeout-minutes: 5
-        run: pnpm --filter @marinara-engine/server exec tsx ../../scripts/regressions/server-signal-shutdown.regression.ts
+        run: pnpm --filter @marinara-engine/server exec tsx ../../scripts/regressions/server/server-signal-shutdown.regression.ts
       - name: Exercise update apply policy
-        run: node scripts/run-regressions.mjs --filter scripts/regressions/update-apply-hardening.regression.ts
+        run: node scripts/run-regressions.mjs --filter scripts/regressions/launcher/update-apply-hardening.regression.ts
 
   container-runtime:
     name: Container runtime (${{ matrix.variant }}, ${{ matrix.arch }})
@@ -109,7 +129,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -125,8 +145,7 @@ jobs:
             BUILD_BRANCH=${{ github.head_ref || github.ref_name }}
           push: false
           load: true
-          cache-from: type=gha,scope=platform-${{ matrix.variant }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=platform-${{ matrix.variant }}-${{ matrix.arch }}
+          # This check does not use the Actions cache, to stay within its budget (see #8950, #8967).
       - name: Verify startup, native dependencies and data after replacement
         run: node scripts/smoke-container.mjs marinara-platform-proof:${{ matrix.variant }} ${{ matrix.variant }} ${{ matrix.arch }}
 
@@ -158,24 +177,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: "platform-tools platforms;android-34 build-tools;36.0.0"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: "9.8.2"
           cache-read-only: true
       - name: Bootstrap pinned Gradle wrapper
         working-directory: android
-        run: |
-          if [ ! -f ./gradlew ]; then
-            gradle wrapper --gradle-version 9.8.2 --gradle-distribution-sha256-sum 21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607
-          fi
-          chmod +x ./gradlew
+        run: ./bootstrap-gradle-wrapper.sh
       - name: Assemble debug APK through the documented build script
         working-directory: android
         run: ./build-apk.sh debug

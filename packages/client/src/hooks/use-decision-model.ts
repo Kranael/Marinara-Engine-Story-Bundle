@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// React Query: the Decision model setting
-// ──────────────────────────────────────────────
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   DecisionCalibration,
@@ -37,6 +34,14 @@ export function useDecisionOptions(enabled = true) {
 /** True once any decision model is chosen, which is what enables the editor fields. */
 export function useHasDecisionModel(): boolean {
   return !!useDecisionOptions().data?.selected;
+}
+
+/**
+ * True when the selected decision model reads pictures. Every setting that shows a
+ * decision model pictures is greyed out without one, with a note saying why.
+ */
+export function useDecisionReadsPictures(): boolean {
+  return useDecisionOptions().data?.reads?.includes("image") ?? false;
 }
 
 /**

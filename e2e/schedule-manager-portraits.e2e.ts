@@ -93,11 +93,31 @@ async function expectReachable(controls: Locator[]) {
 test("Character Schedule Manager keeps cropped portraits in their slots", async ({ page, request }, info) => {
   const prefix = `Schedule portrait ${info.project.name} ${Date.now().toString(36)}`;
   let ids: string[] = [];
+  let connectionId = "";
   try {
     ids = await seed(page, request, prefix);
+    // A language Model for the Schedules job, so the picker's default row names it. Neither Main nor the saved job
+    // changes: only this page reads the job as set, since other projects share the server.
+    const connection = await request.post("/api/connections", {
+      data: {
+        name: `${prefix} model`,
+        provider: "custom",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKey: "fixture",
+        model: "fixture",
+      },
+    });
+    expect(connection.ok(), await connection.text()).toBeTruthy();
+    connectionId = ((await connection.json()) as { id: string }).id;
+    await page.route("**/api/app-settings/feature-model-connections", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const settings = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...settings, scheduleConnectionId: connectionId } });
+    });
     await page.goto("/");
     await page.getByRole("button", { name: "Character Schedule Manager", exact: true }).click();
-    const manager = page.getByRole("dialog", { name: "Character Schedule Manager", exact: true });
+    const manager = page.getByRole("dialog", { name: "Character schedule manager", exact: true });
     const search = manager.getByPlaceholder("Search characters", { exact: true });
     await search.fill(prefix);
     const [cropped, zoomed] = seededCharacters.map((character) => `${prefix} ${character.suffix}`);
@@ -134,7 +154,7 @@ test("Character Schedule Manager keeps cropped portraits in their slots", async 
     const list = manager.getByRole("heading", { name: /^Characters with schedules/ }).locator("xpath=../..");
     await expectReachable([
       search,
-      manager.getByRole("button", { name: "Close Character Schedule Manager", exact: true }),
+      manager.getByRole("button", { name: "Close Character schedule manager", exact: true }),
       manager.getByRole("button", { name: "Select visible", exact: true }),
       manager.getByRole("button", { name: "Clear selection", exact: true }),
       manager.getByRole("button", { name: "Generate schedules", exact: true }),
@@ -147,10 +167,28 @@ test("Character Schedule Manager keeps cropped portraits in their slots", async 
     ]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     expect(await list.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    // The Model picker starts on the Schedules job, and a run's pick is never saved.
+    await expect(manager.getByText("Generation model", { exact: true })).toBeVisible();
+    await expect(manager.getByText(`Schedules job (→ ${prefix} model)`, { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath("schedule-manager-portraits.png"), animations: "disabled" });
 
     await manager.getByRole("button", { name: `Select ${cropped}`, exact: true }).click();
     await expect(manager.getByText("1 selected", { exact: true })).toBeVisible();
+    const remove = manager.getByRole("button", { name: "Remove schedules", exact: true });
+    for (const theme of ["dark", "light"] as const) {
+      await page.evaluate(async (mode) => {
+        const { useUIStore } = await import("/src/stores/ui.store.ts" as string);
+        useUIStore.getState().setTheme(mode);
+        useUIStore.getState().setAppAccentColor("#14b8a6");
+      }, theme);
+      await expect(remove).toHaveCSS("color", "rgb(20, 184, 166)");
+      await expect(remove.locator("svg")).toHaveCSS("stroke", "rgb(20, 184, 166)");
+    }
+    await remove.click();
+    const confirmation = page.getByRole("dialog", { name: "Remove schedules", exact: true });
+    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(confirmation).toBeHidden();
+    await expect(croppedRow.getByRole("checkbox", { name: "Renew weekly", exact: true })).toBeVisible();
     await manager.getByRole("button", { name: `Select ${zoomed}`, exact: true }).click();
     await expect(manager.getByText("2 selected", { exact: true })).toBeVisible();
 
@@ -158,13 +196,15 @@ test("Character Schedule Manager keeps cropped portraits in their slots", async 
     await manager.getByRole("button", { name: `Edit ${cropped} schedule`, exact: true }).click();
     const editor = page.getByRole("dialog", { name: `Edit ${cropped} Schedule`, exact: true });
     expectCroppedPlacement(await placement(editor.locator(`img[src$="${avatarPath}"]`)));
-    await editor.getByRole("button", { name: `Close Edit ${cropped} Schedule`, exact: true }).click();
+    // Phones hide the header Close; Cancel closes the editor the same way on every screen.
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(editor).toBeHidden();
     await expect(manager).toBeVisible();
     await manager.getByRole("button", { name: `Edit ${zoomed} schedule`, exact: true }).click();
     const zoomedEditor = page.getByRole("dialog", { name: `Edit ${zoomed} Schedule`, exact: true });
     expectZoomedPlacement(await placement(zoomedEditor.locator(`img[src$="${avatarPath}"]`)));
   } finally {
+    if (connectionId) await request.delete(`/api/connections/${connectionId}`);
     for (const id of ids) await request.delete(`/api/characters/${id}`);
   }
 });

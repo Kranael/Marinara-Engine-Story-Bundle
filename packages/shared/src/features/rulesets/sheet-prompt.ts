@@ -16,11 +16,19 @@ import {
   type RulesetListColumn,
   type RulesetSheetBuild,
 } from "../../schemas/ruleset.schema.js";
+import { rulesetDyingValue } from "../ruleset-combat/dying-value.js";
 import { rulesetCheckSources, rulesetHideLines } from "./check-effects.js";
 import { rulesetItemEffectFacts, rulesetItemEffectText } from "./item-book.js";
-import { readRulesetLive, rulesetKeptCalls, rulesetKeptForm } from "./live-state.js";
+import {
+  readRulesetLive,
+  rulesetConditionSaid,
+  rulesetKeptCalls,
+  rulesetKeptForm,
+  rulesetSkillKeepsPractice,
+} from "./live-state.js";
 import { rulesetCatalogEntriesByRef } from "./scaled-rows.js";
 import { rulesetItemAccess } from "./sheet-builder.js";
+import { readRulesetSheetDying } from "./sheet-dying.js";
 import {
   evaluateRulesetSheet,
   resolveRulesetAbilityValues,
@@ -127,12 +135,19 @@ export function renderRulesetSheetBlock(
   // "Trained" is whatever the ruleset's first tier is not: the first tier is the untrained default
   // every unmentioned skill takes, so listing it would list the whole sheet.
   const firstTier = definition.resolution.proficiencyTiers[0]!.id;
+  // Practice toward the next rank (1.829), as the keeper of the sheet reads it: every trained skill below the
+  // top rank shows its percent, 0 included, so a practice command has a number to add to.
+  const topTier = definition.resolution.proficiencyTiers.at(-1)!.id;
+  const practiceOf = (skillId: string) => {
+    if (!rulesetSkillKeepsPractice(definition, skillId) || evaluated.skillTiers[skillId] === topTier) return "";
+    return ` (${live.progress?.[skillId] ?? 0}%)`;
+  };
   const trained = [
     ...sheet.skills
       .filter((skill) => (evaluated.skillTiers[skill.id] ?? firstTier) !== firstTier)
       .map((skill) => ({
         section: skill.section,
-        text: `${skill.label} ${checkValue(evaluated.skillMods[skill.id] ?? 0)}`,
+        text: `${skill.label} ${checkValue(evaluated.skillMods[skill.id] ?? 0)}${practiceOf(skill.id)}`,
       })),
     ...sheet.saves
       .filter((save) => (evaluated.saveTiers[save.id] ?? firstTier) !== firstTier)
@@ -177,6 +192,8 @@ export function renderRulesetSheetBlock(
   // marked WOUND track says how far down it is, what that level is called and what it costs a roll,
   // because those three are exactly what the Game Master has to narrate honestly. A track the
   // ruleset marks `alwaysShow` is a rating that matters every turn, so it is said at its default too.
+  const dyingTrack = rulesetDyingValue(definition)?.track;
+  const dying = dyingTrack === undefined ? undefined : readRulesetSheetDying(definition, build, stored, items);
   const resolvedTracks = new Map(live.tracks.map((track) => [track.id, track]));
   push(
     sheet.live.tracks
@@ -193,6 +210,11 @@ export function renderRulesetSheetBlock(
             `${track.label} ${resolved.value}/${resolved.max}${level ? ` ${safeValue(level)}` : ""}${penalty}${over}`,
           ];
         }
+        // Dying kept as a value says how far it may go and what a recovery check is against: the dead, and those past saving, make none.
+        if (dying && track.id === dyingTrack && dying.value > 0)
+          return [
+            `${track.label} ${dying.value} of ${dying.limit}${dying.dead || dying.lost ? "" : ` (recovery DC ${dying.recoveryDc})`}`,
+          ];
         // The maximum is the character's own, which is what the resolved track already holds.
         const fallback = resolved.start ?? Math.min(Math.max(track.default ?? track.min, track.min), resolved.max);
         return resolved.value === fallback && !track.alwaysShow ? [] : [`${track.label} ${resolved.value}`];
@@ -216,7 +238,9 @@ export function renderRulesetSheetBlock(
     if (facts.length) push(`${safeValue(source.name)}: ${facts.map(rulesetItemEffectText).join("; ")}`);
   }
 
-  const conditions = live.conditions.flatMap((condition) => (condition.active ? [condition.label] : []));
+  const conditions = live.conditions.flatMap((condition) =>
+    condition.active ? [rulesetConditionSaid(condition)] : [],
+  );
   if (conditions.length > 0) push(`Conditions: ${conditions.join(", ")}`);
   // What a use outside a fight called and keeps (1.798), which comes into every fight with them.
   const kept = rulesetKeptCalls(stored).map((call) =>

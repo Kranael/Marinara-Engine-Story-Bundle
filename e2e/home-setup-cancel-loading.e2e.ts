@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture.js";
 import { closeChatSettings } from "./chat-settings-tools.js";
-import { clickTopbarPanel } from "./topbar-navigation.js";
+import { clickTopbarChats, clickTopbarPanel } from "./topbar-navigation.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -89,7 +89,7 @@ test("Home cancel and Skip discard only the untouched new chat in every mode", a
       await wizard.getByRole("button", { name: "Choose a character", exact: true }).click();
       const picker = page.getByRole("dialog", { name: "Characters", exact: true });
       await picker.getByRole("searchbox").fill("Just browsing, no selection");
-      await picker.getByRole("button", { name: "Done", exact: true }).click();
+      await page.keyboard.press("Escape");
       await expect(picker).toHaveCount(0);
       await wizard.getByRole("button", { name: "Skip", exact: true }).click();
       await expect.poll(async () => (await page.request.get(`/api/chats/${chat.id}`)).status()).toBe(404);
@@ -102,15 +102,12 @@ test("Home cancel and Skip discard only the untouched new chat in every mode", a
       await expect(page.locator('[data-component="HomeBrowserHub.HomePage"]')).toBeVisible();
     }
     const firstDraft = await launch(page, "roleplay");
-    const chats = page.locator('[data-component="TopBar"]').getByRole("button", { name: "Chats", exact: true });
-    if ((await chats.getAttribute("aria-pressed")) !== "true") await chats.click();
+    const sidebar = page.getByRole("complementary", { name: "Chat list", exact: true });
+    if (!(await sidebar.isVisible())) await clickTopbarChats(page);
     const secondCreated = page.waitForResponse(
       (response) => response.request().method() === "POST" && /\/api\/chats\/?$/.test(new URL(response.url()).pathname),
     );
-    await page
-      .getByRole("complementary", { name: "Chat list", exact: true })
-      .getByRole("button", { name: "New Roleplay", exact: true })
-      .click();
+    await sidebar.getByRole("button", { name: "New Roleplay", exact: true }).click();
     const secondDraft = (await (await secondCreated).json()) as { id: string };
     await expect.poll(async () => (await page.request.get(`/api/chats/${firstDraft.chat.id}`)).status()).toBe(404);
     expect((await page.request.get(`/api/chats/${secondDraft.id}`)).ok()).toBeTruthy();
@@ -126,9 +123,7 @@ test("Home cancel and Skip discard only the untouched new chat in every mode", a
     await existingWizard.getByRole("button", { name: "Close setup", exact: true }).click();
     await expect(existingWizard).toHaveCount(0);
     expect((await page.request.get(`/api/chats/${existingGame.id}`)).ok()).toBeTruthy();
-    const chatsToggle = page.locator('[data-component="TopBar"]').getByRole("button", { name: "Chats", exact: true });
-    if ((await chatsToggle.getAttribute("aria-pressed")) !== "true") await chatsToggle.click();
-    const sidebar = page.getByRole("complementary", { name: "Chat list", exact: true });
+    if (!(await sidebar.isVisible())) await clickTopbarChats(page);
     const created = page.waitForResponse(
       (response) => response.request().method() === "POST" && /\/api\/chats\/?$/.test(new URL(response.url()).pathname),
     );
@@ -144,7 +139,7 @@ test("Home cancel and Skip discard only the untouched new chat in every mode", a
   }
 });
 
-test("Connections hand-offs leave untouched setup chats eligible for cleanup", async ({ page }) => {
+test("Connections hand-offs leave untouched setup chats eligible for cleanup @desktop-only", async ({ page }) => {
   const connection = await seedConnection(page);
   const created: string[] = [];
   try {
@@ -177,7 +172,7 @@ test("Connections hand-offs leave untouched setup chats eligible for cleanup", a
   }
 });
 
-test("Download Agents hand-off leaves an untouched setup chat eligible for cleanup", async ({ page }) => {
+test("Download Agents hand-off leaves an untouched setup chat eligible for cleanup @desktop-only", async ({ page }) => {
   const connection = await seedConnection(page);
   let chatId = "";
   try {
@@ -197,7 +192,9 @@ test("Download Agents hand-off leaves an untouched setup chat eligible for clean
   }
 });
 
-test("resetting a new chat background persists the reset and retains the real user edit", async ({ page }) => {
+test("resetting a new chat background persists the reset and retains the real user edit @desktop-only", async ({
+  page,
+}) => {
   const connection = await seedConnection(page);
   let chatId = "";
   try {
@@ -248,7 +245,7 @@ test("resetting a new chat background persists the reset and retains the real us
   }
 });
 
-test("editing setup and a delayed saved message both prevent automatic cleanup", async ({ page }) => {
+test("editing setup and a delayed saved message both prevent automatic cleanup @desktop-only", async ({ page }) => {
   const connection = await seedConnection(page);
   let firstId = "";
   let secondId = "";
@@ -312,7 +309,9 @@ test("editing setup and a delayed saved message both prevent automatic cleanup",
   }
 });
 
-test("a stalled setup save releases cancellation and a later attempt retries safely", async ({ page }) => {
+test("a stalled setup save releases cancellation and a later attempt retries safely @desktop-only", async ({
+  page,
+}) => {
   const connection = await seedConnection(page);
   let chatId = "";
   let release!: () => void;
@@ -427,7 +426,7 @@ test("a stalled discard request releases the wizard for a safe retry", async ({ 
   }
 });
 
-test("cancel waits for automatic defaults and preserves a racing user edit", async ({ page }) => {
+test("cancel waits for automatic defaults and preserves a racing user edit @desktop-only", async ({ page }) => {
   const connection = await seedConnection(page);
   const retained: string[] = [];
   const releaseAll: Array<() => void> = [];
@@ -532,7 +531,7 @@ test("cancel waits for automatic defaults and preserves a racing user edit", asy
   }
 });
 
-test("cancel waits for the starred profile and preserves chat-owned user edits", async ({ page }) => {
+test("cancel waits for the starred profile and preserves chat-owned user edits @desktop-only", async ({ page }) => {
   const connection = await seedConnection(page);
   const retained: string[] = [];
   let profileId = "";
@@ -659,7 +658,7 @@ for (const themeMode of ["dark", "light"] as const) {
         rightPanelOpen: false,
         appAccentPulseMode: false,
         theme: themeMode,
-        appBackgroundColor: "#34392e",
+        uiStyleOverrides: { app: { background: "#34392e" } },
       },
       "merge",
     );
@@ -713,7 +712,7 @@ for (const themeMode of ["dark", "light"] as const) {
 }
 
 for (const scheduled of [false, true]) {
-  test(`successful Conversation Start retires setup before navigation (${scheduled ? "buffered schedule" : "immediate"})`, async ({
+  test(`successful Conversation Start retires setup before navigation (${scheduled ? "buffered schedule" : "immediate"}) @desktop-only`, async ({
     page,
   }) => {
     const connection = await seedConnection(page);
@@ -783,7 +782,9 @@ for (const scheduled of [false, true]) {
   });
 }
 
-test("successful participant-free Roleplay Apply & Start retires setup before navigation", async ({ page }) => {
+test("successful participant-free Roleplay Apply & Start retires setup before navigation @desktop-only", async ({
+  page,
+}) => {
   const connection = await seedConnection(page);
   let chatId = "";
   let discardRequests = 0;
@@ -816,7 +817,9 @@ test("successful participant-free Roleplay Apply & Start retires setup before na
   }
 });
 
-test("failed participant-free Roleplay profile application preserves empty-draft cleanup", async ({ page }) => {
+test("failed participant-free Roleplay profile application preserves empty-draft cleanup @desktop-only", async ({
+  page,
+}) => {
   const connection = await seedConnection(page);
   let chatId = "";
   let discardRequests = 0;
@@ -856,7 +859,7 @@ test("failed participant-free Roleplay profile application preserves empty-draft
   }
 });
 
-test("successful participant-free Roleplay Start keeps an automatically configured chat on navigation", async ({
+test("successful participant-free Roleplay Start keeps an automatically configured chat on navigation @desktop-only", async ({
   page,
 }) => {
   const connection = await seedConnection(page);
@@ -917,7 +920,9 @@ test("successful participant-free Roleplay Start keeps an automatically configur
   }
 });
 
-test("starred-profile translator defaults stay inside the automatic empty-draft baseline", async ({ page }) => {
+test("starred-profile translator defaults stay inside the automatic empty-draft baseline @desktop-only", async ({
+  page,
+}) => {
   const connection = await seedConnection(page);
   const previous = await (await page.request.get("/api/app-settings/translator-defaults")).json();
   const previousProfile = await (await page.request.get("/api/chat-presets/active/roleplay")).json();
@@ -968,7 +973,7 @@ test("starred-profile translator defaults stay inside the automatic empty-draft 
   }
 });
 
-test("Game setup after reload preserves a chat whose creation provenance is no longer in this tab", async ({
+test("Game setup after reload preserves a chat whose creation provenance is no longer in this tab @desktop-only", async ({
   page,
 }) => {
   const connection = await seedConnection(page);

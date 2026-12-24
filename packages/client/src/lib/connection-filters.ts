@@ -2,6 +2,7 @@ import {
   LOCAL_SIDECAR_CONNECTION_ID,
   hasPlanUsageWindows,
   isChatProvider,
+  isTrueFlag,
   supportsSubscriptionUsageWidget,
 } from "@marinara-engine/shared";
 
@@ -28,16 +29,14 @@ export type LocalSidecarConnectionOption = {
 };
 
 /** Storage returns connection flags as "true"/"false" strings; client payloads use booleans. */
-export function isConnectionFlagTrue(value: unknown): boolean {
-  return value === true || value === "true";
-}
+export { isTrueFlag as isConnectionFlagTrue } from "@marinara-engine/shared";
 
 /** The starred/default connection if one is set, else the first in the list, else null. */
 export function getPreferredConnectionId<T extends { id?: string | null; isDefault?: boolean | string | null }>(
   connections: readonly T[] | null | undefined,
 ): string | null {
   const list = connections ?? [];
-  return list.find((connection) => isConnectionFlagTrue(connection.isDefault))?.id ?? list[0]?.id ?? null;
+  return list.find((connection) => isTrueFlag(connection.isDefault))?.id ?? list[0]?.id ?? null;
 }
 
 /** For flags that default to on: only an explicit false, in either stored or client form, is off. */
@@ -69,7 +68,7 @@ export function resolveUsageConnection<
   }
   // The stored flag is a "true"/"false" string, so a strict boolean check
   // would always be false and silently hide the meter.
-  return isConnectionFlagTrue(connection.showUsageWidget) ? connection : null;
+  return isTrueFlag(connection.showUsageWidget) ? connection : null;
 }
 
 export function isLanguageGenerationConnection(connection: ConnectionProviderLike): boolean {
@@ -92,7 +91,7 @@ export function filterTTSConnections<T extends { provider?: unknown; profileImpo
   connections: readonly T[] | null | undefined,
 ): T[] {
   return (connections ?? []).filter(
-    (connection) => connection.provider === "audio" && !isConnectionFlagTrue(connection.profileImportReviewRequired),
+    (connection) => connection.provider === "audio" && !isTrueFlag(connection.profileImportReviewRequired),
   );
 }
 
@@ -101,8 +100,7 @@ export function filterAudioGenerationConnections<
   T extends { provider?: unknown; profileImportReviewRequired?: unknown },
 >(connections: readonly T[] | null | undefined): T[] {
   return (connections ?? []).filter(
-    (connection) =>
-      connection.provider === "audio_generation" && !isConnectionFlagTrue(connection.profileImportReviewRequired),
+    (connection) => connection.provider === "audio_generation" && !isTrueFlag(connection.profileImportReviewRequired),
   );
 }
 
@@ -125,10 +123,6 @@ export function createLocalSidecarConnectionOption(modelDisplayName?: string | n
     isDefault: false,
     useForRandom: "false",
   };
-}
-
-export function isLocalSidecarConnectionOption(connection: ConnectionProviderLike): boolean {
-  return connection.id === LOCAL_SIDECAR_CONNECTION_ID || connection.isLocalSidecar === true;
 }
 
 export function appendLocalSidecarConnectionOption<T extends ConnectionProviderLike>(

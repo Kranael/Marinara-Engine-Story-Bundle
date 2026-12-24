@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Schema: Custom Stickers (global pool, managed in the sticker selector)
-// ──────────────────────────────────────────────
 import { fileTable, text, integer } from "../file-schema.js";
 
 export const customStickers = fileTable(
@@ -14,6 +12,8 @@ export const customStickers = fileTable(
     /** Pixel dimensions recorded on upload (null if unknown) */
     width: integer("width"),
     height: integer("height"),
+    /** What it shows and the feeling it gives, used to pick and explain it in Conversation. Null when none. */
+    description: text("description"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },

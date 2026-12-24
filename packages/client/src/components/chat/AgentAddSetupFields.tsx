@@ -1,21 +1,36 @@
-import { useRef, type ReactNode } from "react";
-import { Check, FolderOpen, Loader2, Upload } from "lucide-react";
+import type { ReactNode } from "react";
+import { SPOTIFY_SOURCE_OPTIONS } from "../../lib/spotify-source-options";
+import { LorebookListField } from "../ui/LibraryPickers";
+import { Check, FolderOpen, Upload } from "lucide-react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
+  isJsonRecord,
   DEFAULT_AGENT_PROMPT_TEMPLATE_ID,
   getDefaultBuiltInAgentSettings,
+  musicDjFolderCharacterId,
   normalizeAgentPromptTemplateSelectionMap,
   normalizeSpotifySourceType,
+  readMusicDjCharacterFolders,
   resolveDefaultAgentPromptTemplateId,
+  resolveMusicDjExternalFolder,
+  withMusicDjCharacterFolder,
   type AgentPromptTemplateOption,
   type HapticFeedbackSensitivity,
   type KnowledgeAgentSourceSettings,
   type Lorebook,
+  type MusicDjFolderResolution,
+  type MusicDjFolderSource,
   type SpotifySourceType,
+  trimmedStringOrEmpty as normalizeCustomMusicExternalFolder,
 } from "@marinara-engine/shared";
-import { useKnowledgeSources, useUploadKnowledgeSource } from "../../hooks/use-knowledge-sources";
+import {
+  useKnowledgePageStatus,
+  useKnowledgeSources,
+  useUploadKnowledgeSource,
+} from "../../hooks/use-knowledge-sources";
 import { api } from "../../lib/api-client";
 import { showAlertDialog } from "../../lib/app-dialogs";
+import { getPackageMusicSource } from "../../lib/music-sources";
 import { cn } from "../../lib/utils";
 import {
   DEFAULT_SPRITE_DISPLAY_MODES,
@@ -27,16 +42,34 @@ import {
   SPRITE_DISPLAY_SCALE_MIN,
   SPRITE_DISPLAY_SCALE_PERCENT_MAX,
   SPRITE_DISPLAY_SCALE_PERCENT_MIN,
-  hasSpriteDisplayMode,
   normalizeSpriteDisplayModes,
+  normalizeSpriteDisplayValue,
   type SpriteDisplayMode,
 } from "./sprite-display-modes";
 import { HAPTIC_SENSITIVITY_OPTIONS } from "./haptic-sensitivity-options";
-import { SettingsSwitch } from "../panels/settings/SettingControls";
+import { AgentSettingsToggle, SpriteRangeSlider } from "./AgentSettingsControls";
+import {
+  normalizeKnowledgeAgentSourceSettings,
+  type KnowledgeAgentType,
+} from "../../features/chat-settings/agents/knowledge-agent-settings";
+import { SpriteDisplayModeToggle } from "../../features/chat-settings/agents/ExpressionSpriteSettings";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import {
+  isBuiltInMusicPlayerSource,
+  isPackageMusicPlayerSource,
+  musicPlayerSourceForPackage,
+  musicProviderForPlayerSource,
+  type MusicPlayerSource,
+} from "@marinara-engine/shared";
+import { Select } from "../ui/Select";
+import { Spinner } from "../ui/Spinner";
+import { DraftNumberInput } from "../ui/DraftNumberInput";
+import { pickFiles } from "../../lib/pick-files";
+import { spotifyKeys } from "../../lib/query-keys";
+import { spriteKeys } from "../../hooks/use-characters";
+import { describedSelectOptions } from "../../lib/select-options";
 
-export type KnowledgeAgentType = "knowledge-retrieval" | "knowledge-router";
-export type MusicProvider = "spotify" | "youtube" | "custom";
+export type MusicProvider = MusicPlayerSource;
 export type CustomMusicSource = "game-assets" | "folder";
 
 export type AgentAddSetupState = {
@@ -68,8 +101,19 @@ export type AgentAddSetupState = {
   spotifyArtist: string;
   musicProvider: MusicProvider;
   customMusicSource: CustomMusicSource;
+  /** The default Game Assets music subfolder for all chats. */
   customMusicFolder: string;
+  /** This chat's own Game Assets music subfolder (#8916); empty uses the default. */
+  customMusicChatGameAssetsFolder: string;
+  /** The default device folder for all chats. */
   customMusicExternalFolder: string;
+  /** Which device folder the fields edit (#8901): this chat's, its one character's, or the default. */
+  customMusicFolderTarget: MusicDjFolderSource;
+  /** This chat's own folder; empty follows the character, then the default. */
+  customMusicChatFolder: string;
+  customMusicCharacterFolder: string;
+  /** The chat's only character, who can have a folder of their own. Null in a group chat. */
+  customMusicCharacter: { id: string; name: string } | null;
   hapticFeedbackEnabled: boolean;
   hapticSensitivity: HapticFeedbackSensitivity;
   hapticIncidentalContact: boolean;
@@ -86,21 +130,6 @@ export type AgentAddSpriteSubject = {
 export const DEFAULT_PROSE_GUARDIAN_BANNED_WORDS = "ozone";
 export const DEFAULT_PROSE_GUARDIAN_AVOID =
   "no repetition of any phrases or sentence structure from the last messages, if the last output started with dialogue line, this one needs to start with narration, no purple prose";
-
-const SPOTIFY_SOURCE_OPTIONS: Array<{ id: SpotifySourceType; label: string; description: string }> = [
-  { id: "liked", label: "Liked Songs", description: "Pick from the user's saved tracks first." },
-  { id: "playlist", label: "Playlist", description: "Keep choices inside one Spotify playlist." },
-  { id: "artist", label: "Artist", description: "Search only around a named artist, like HOYO-MiX." },
-  { id: "any", label: "Any Spotify", description: "Let the DJ use Spotify search when it fits." },
-];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function hasOwn(source: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(source, key);
-}
 
 function normalizeStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -121,10 +150,11 @@ function readString(value: unknown, fallback = ""): string {
 }
 
 function normalizeMusicProvider(value: unknown, fallback: MusicProvider): MusicProvider {
-  return value === "spotify" || value === "youtube" || value === "custom" ? value : fallback;
+  if (isBuiltInMusicPlayerSource(value) || isPackageMusicPlayerSource(value)) return value;
+  return musicPlayerSourceForPackage(value) ?? fallback;
 }
 
-function normalizeCustomMusicFolder(value: unknown): string {
+export function normalizeCustomMusicFolder(value: unknown): string {
   const raw = typeof value === "string" ? value.trim().replace(/\\/g, "/") : "";
   let start = 0;
   let end = raw.length;
@@ -135,14 +165,17 @@ function normalizeCustomMusicFolder(value: unknown): string {
   return normalized.startsWith("music") ? normalized : `music/${normalized}`;
 }
 
+/** A chat's own Game Assets music subfolder (#8916). Empty means the chat uses the default for all chats. */
+export function normalizeChatCustomMusicFolder(value: unknown): string {
+  return typeof value === "string" && value.trim() ? normalizeCustomMusicFolder(value) : "";
+}
+
 export function normalizeCustomMusicSource(settings: Record<string, unknown>): CustomMusicSource {
   const source = settings.customMusicSource ?? settings.localMusicSource;
   return source === "folder" ? "folder" : "game-assets";
 }
 
-export function normalizeCustomMusicExternalFolder(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
+export { normalizeCustomMusicExternalFolder };
 
 function normalizeHapticSensitivity(value: unknown): HapticFeedbackSensitivity {
   return value === "subtle" || value === "intense" ? value : "standard";
@@ -160,55 +193,12 @@ function normalizePositiveInteger(value: unknown, fallback: number, max: number)
   return Math.max(1, Math.min(max, Math.trunc(numeric)));
 }
 
-function normalizeSpriteDisplayValue(value: unknown, fallback: number, min: number, max: number): number {
-  const numeric = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numeric)) return fallback;
-  return Math.max(min, Math.min(max, numeric));
-}
-
 function clampSpriteDisplayPercent(value: number): number {
   return Math.max(SPRITE_DISPLAY_SCALE_PERCENT_MIN, Math.min(SPRITE_DISPLAY_SCALE_PERCENT_MAX, value));
 }
 
 function clampSpriteOpacityPercent(value: number): number {
   return Math.max(SPRITE_DISPLAY_OPACITY_PERCENT_MIN, Math.min(SPRITE_DISPLAY_OPACITY_PERCENT_MAX, value));
-}
-
-function readKnowledgeOverride(sources: unknown, agentType: KnowledgeAgentType): Record<string, unknown> | null {
-  if (!isRecord(sources)) return null;
-  const entry = sources[agentType];
-  return isRecord(entry) ? entry : null;
-}
-
-function normalizeKnowledgeAgentSourceSettings(
-  agentType: KnowledgeAgentType,
-  baseSettings: Record<string, unknown>,
-  metadataSources: unknown,
-): KnowledgeAgentSourceSettings {
-  const defaultSettings = getDefaultBuiltInAgentSettings(agentType);
-  const override = readKnowledgeOverride(metadataSources, agentType);
-  const useChatActiveLorebooks =
-    typeof override?.useChatActiveLorebooks === "boolean"
-      ? override.useChatActiveLorebooks
-      : typeof baseSettings.useChatActiveLorebooks === "boolean"
-        ? baseSettings.useChatActiveLorebooks
-        : defaultSettings.useChatActiveLorebooks === true;
-  const sourceLorebookIds =
-    override && hasOwn(override, "sourceLorebookIds")
-      ? normalizeStringArray(override.sourceLorebookIds)
-      : normalizeStringArray(baseSettings.sourceLorebookIds);
-  const sourceFileIds =
-    agentType === "knowledge-retrieval"
-      ? override && hasOwn(override, "sourceFileIds")
-        ? normalizeStringArray(override.sourceFileIds)
-        : normalizeStringArray(baseSettings.sourceFileIds)
-      : [];
-
-  return {
-    useChatActiveLorebooks,
-    sourceLorebookIds,
-    ...(agentType === "knowledge-retrieval" ? { sourceFileIds } : {}),
-  };
 }
 
 function readPromptTemplateId(
@@ -227,6 +217,7 @@ export function buildInitialAgentAddSetupState({
   musicPlayerSource,
   roleplaySpriteScale,
   allowSecretPlot = true,
+  chatCharacters = [],
 }: {
   agentId: string;
   settings: Record<string, unknown>;
@@ -234,6 +225,8 @@ export function buildInitialAgentAddSetupState({
   musicPlayerSource: MusicProvider;
   roleplaySpriteScale: number;
   allowSecretPlot?: boolean;
+  /** The chat's whole roster, with display names. */
+  chatCharacters?: Array<{ id: string; name: string }>;
 }): AgentAddSetupState {
   const proseBanned = readString(settings.banned, DEFAULT_PROSE_GUARDIAN_BANNED_WORDS);
   const proseAvoid = readString(settings.avoid, DEFAULT_PROSE_GUARDIAN_AVOID);
@@ -251,6 +244,11 @@ export function buildInitialAgentAddSetupState({
     SPRITE_DISPLAY_OPACITY_MIN,
     SPRITE_DISPLAY_OPACITY_MAX,
   );
+  const chatCharacterIds = chatCharacters.map((character) => character.id);
+  const musicCharacterId = musicDjFolderCharacterId(chatCharacterIds);
+  const musicCharacter = chatCharacters.find((character) => character.id === musicCharacterId) ?? null;
+  const customMusicSource = normalizeCustomMusicSource(settings);
+  const customMusicChatGameAssetsFolder = normalizeChatCustomMusicFolder(metadata.customMusicGameAssetsFolder);
 
   return {
     secretPlotEnabled:
@@ -325,11 +323,20 @@ export function buildInitialAgentAddSetupState({
     spotifyPlaylistName: readString(metadata.spotifyPlaylistName) || null,
     spotifyArtist: readString(metadata.spotifyArtist),
     musicProvider,
-    customMusicSource: normalizeCustomMusicSource(settings),
-    customMusicFolder: normalizeCustomMusicFolder(settings.customMusicFolder ?? metadata.customMusicFolder),
+    customMusicSource,
+    customMusicFolder: normalizeCustomMusicFolder(settings.customMusicFolder),
+    customMusicChatGameAssetsFolder,
     customMusicExternalFolder: normalizeCustomMusicExternalFolder(
       settings.customMusicExternalFolder ?? settings.localMusicExternalFolder,
     ),
+    customMusicFolderTarget: initialMusicFolderTarget(
+      resolveMusicDjExternalFolder({ settings, chatMetadata: metadata, chatCharacterIds }),
+      customMusicSource,
+      customMusicChatGameAssetsFolder,
+    ),
+    customMusicChatFolder: normalizeCustomMusicExternalFolder(metadata.customMusicExternalFolder),
+    customMusicCharacterFolder: musicCharacter ? (readMusicDjCharacterFolders(settings)[musicCharacter.id] ?? "") : "",
+    customMusicCharacter: musicCharacter,
     hapticFeedbackEnabled: metadata.enableHapticFeedback === true,
     hapticSensitivity: normalizeHapticSensitivity(metadata.hapticSensitivity),
     hapticIncidentalContact: metadata.hapticIncidentalContact === true,
@@ -363,15 +370,32 @@ export function applyAgentAddSetupToAgentSettings(
     next.sourceLorebookIds = setup.knowledgeSources[agentId]?.sourceLorebookIds ?? [];
     if (agentId === "knowledge-retrieval") {
       next.sourceFileIds = setup.knowledgeSources[agentId]?.sourceFileIds ?? [];
+      next.searchFilesByPage = setup.knowledgeSources[agentId]?.searchFilesByPage === true;
     } else {
       delete next.sourceFileIds;
+      delete next.searchFilesByPage;
     }
   }
   if (agentId === "spotify") {
-    next.musicProvider = setup.musicProvider;
-    next.customMusicSource = setup.customMusicSource;
+    next.musicProvider = musicProviderForPlayerSource(setup.musicProvider);
     next.customMusicFolder = normalizeCustomMusicFolder(setup.customMusicFolder);
+    // Every folder edited here is saved to its own place, whichever "Apply to" is showing on Add, so the save
+    // matches "In use" (#8901). The default and source start from these settings, so unedited they stay as they are.
+    // This chat's folders, on the device and in Game Assets, go to the chat (buildAgentAddMetadataPatch).
+    next.customMusicSource = setup.customMusicSource;
     next.customMusicExternalFolder = normalizeCustomMusicExternalFolder(setup.customMusicExternalFolder);
+    const character = setup.customMusicCharacter;
+    if (
+      character &&
+      normalizeCustomMusicExternalFolder(setup.customMusicCharacterFolder) !==
+        (readMusicDjCharacterFolders(settings)[character.id] ?? "")
+    ) {
+      next.customMusicCharacterFolders = withMusicDjCharacterFolder(
+        settings,
+        character.id,
+        setup.customMusicCharacterFolder,
+      );
+    }
     next.enabledTools = setup.musicProvider === "spotify" ? next.enabledTools : [];
   }
   if (agentId === "illustrator") {
@@ -423,7 +447,7 @@ export function buildAgentAddMetadataPatch(
   }
   if (agentId === "continuity" || agentId === "html") patch.proseGuardianHoldForRewrite = setup.holdForRewrite;
   if (agentId === "knowledge-retrieval" || agentId === "knowledge-router") {
-    const currentSources = isRecord(metadata.knowledgeAgentSources) ? metadata.knowledgeAgentSources : {};
+    const currentSources = isJsonRecord(metadata.knowledgeAgentSources) ? metadata.knowledgeAgentSources : {};
     patch.knowledgeAgentSources = {
       ...currentSources,
       [agentId]: setup.knowledgeSources[agentId],
@@ -434,7 +458,14 @@ export function buildAgentAddMetadataPatch(
     patch.lorebookKeeperReadBehindMessages = setup.lorebookKeeperReadBehindMessages;
   }
   if (agentId === "spotify") {
-    patch.customMusicFolder = normalizeCustomMusicFolder(setup.customMusicFolder);
+    const gameAssetsFolder = normalizeChatCustomMusicFolder(setup.customMusicChatGameAssetsFolder);
+    if (gameAssetsFolder !== normalizeChatCustomMusicFolder(metadata.customMusicGameAssetsFolder)) {
+      patch.customMusicGameAssetsFolder = gameAssetsFolder || null;
+    }
+    const chatFolder = normalizeCustomMusicExternalFolder(setup.customMusicChatFolder);
+    if (chatFolder !== normalizeCustomMusicExternalFolder(metadata.customMusicExternalFolder)) {
+      patch.customMusicExternalFolder = chatFolder || null;
+    }
   }
   if (agentId === "expression") {
     patch.spriteDisplayModes = setup.spriteDisplayModes;
@@ -462,7 +493,7 @@ export function buildAgentAddMetadataPatch(
       defaultValue: boolean | number | undefined,
     ) => {
       if (defaultValue === undefined || value !== defaultValue) patch[key] = value;
-      else if (hasOwn(metadata, key)) patch[key] = null;
+      else if (Object.hasOwn(metadata, key)) patch[key] = null;
     };
     applyIllustratorDefault(
       "illustratorIncludeCharacterAppearance",
@@ -486,6 +517,125 @@ export function buildAgentAddMetadataPatch(
 
 function SetupLabel({ children }: { children: ReactNode }) {
   return <span className="text-[0.625rem] font-medium text-[var(--foreground)]">{children}</span>;
+}
+
+const MUSIC_FOLDER_SELECT_CLASS =
+  "w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-60";
+const MUSIC_FOLDER_BUTTON_CLASS =
+  "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--muted)] px-3 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60";
+
+/** Where the Music DJ's device folder is saved ("Apply to"), and which folder this chat uses and why (#8901). */
+export function MusicFolderScope({
+  target,
+  character,
+  inUse,
+  showInUse,
+  canUseDefault,
+  canUnlink,
+  disabled,
+  onTargetChange,
+  onUseDefault,
+  onUnlink,
+}: {
+  target: MusicDjFolderSource;
+  character: { id: string; name: string } | null;
+  inUse: MusicDjFolderResolution;
+  showInUse: boolean;
+  canUseDefault: boolean;
+  canUnlink: boolean;
+  disabled?: boolean;
+  onTargetChange: (target: MusicDjFolderSource) => void;
+  onUseDefault: () => void;
+  onUnlink: () => void;
+}) {
+  const { t: localizeUi } = useUiTranslation();
+  const sourceLabel =
+    inUse.source === "chat"
+      ? localizeUi("ui.chat.musicdjsetupfields.thisChat")
+      : inUse.source === "character"
+        ? localizeUi("ui.chat.musicdjsetupfields.folderFromCharacter", { name: character?.name ?? "" })
+        : localizeUi("ui.chat.musicdjsetupfields.defaultFolder");
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-col gap-1">
+        <SetupLabel>{localizeUi("ui.chat.musicdjsetupfields.applyTo")}</SetupLabel>
+        <Select<MusicDjFolderSource>
+          label={localizeUi("ui.chat.musicdjsetupfields.applyTo")}
+          value={target}
+          disabled={disabled}
+          options={[
+            { value: "chat", label: localizeUi("ui.chat.musicdjsetupfields.thisChat") },
+            ...(character ? [{ value: "character" as const, label: character.name }] : []),
+            { value: "default", label: localizeUi("ui.chat.musicdjsetupfields.allChatsDefault") },
+          ]}
+          onChange={onTargetChange}
+          className={MUSIC_FOLDER_SELECT_CLASS}
+        />
+      </div>
+      {showInUse && (
+        <p className="flex flex-wrap items-center gap-1.5 text-[0.5625rem] text-[var(--muted-foreground)]">
+          {localizeUi("ui.chat.musicdjsetupfields.folderInUse")}
+          <code className="break-all text-[var(--foreground)]">
+            {inUse.folder || localizeUi("ui.agents.agenteditor.noFolderSelected")}
+          </code>
+          <span className="rounded-full bg-[var(--primary)]/10 px-1.5 py-0.5 font-medium text-[var(--primary)]">
+            {sourceLabel}
+          </span>
+        </p>
+      )}
+      {(canUseDefault || (canUnlink && character)) && (
+        <div className="flex flex-wrap gap-1.5">
+          {canUseDefault && (
+            <button type="button" disabled={disabled} onClick={onUseDefault} className={MUSIC_FOLDER_BUTTON_CLASS}>
+              {localizeUi("ui.chat.musicdjsetupfields.useDefaultFolder")}
+            </button>
+          )}
+          {canUnlink && character && (
+            <button type="button" disabled={disabled} onClick={onUnlink} className={MUSIC_FOLDER_BUTTON_CLASS}>
+              {localizeUi("ui.chat.musicdjsetupfields.unlinkFolderFromCharacter", { name: character.name })}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function musicFolderForTarget(value: AgentAddSetupState): string {
+  if (value.customMusicFolderTarget === "chat") return value.customMusicChatFolder;
+  if (value.customMusicFolderTarget === "character") return value.customMusicCharacterFolder;
+  return value.customMusicExternalFolder;
+}
+
+function musicFolderPatch(target: MusicDjFolderSource, folder: string): Partial<AgentAddSetupState> {
+  if (target === "chat") return { customMusicChatFolder: folder };
+  if (target === "character") return { customMusicCharacterFolder: folder };
+  return { customMusicExternalFolder: folder };
+}
+
+/**
+ * Which "Apply to" a chat opens on: where its device folder comes from (#8901), or this chat when it plays its own
+ * Game Assets subfolder (#8916), so the fields show the subfolder the chat uses.
+ */
+export function initialMusicFolderTarget(
+  inUse: MusicDjFolderResolution,
+  source: CustomMusicSource,
+  chatGameAssetsFolder: string,
+): MusicDjFolderSource {
+  return inUse.source === "default" && source === "game-assets" && chatGameAssetsFolder ? "chat" : inUse.source;
+}
+
+/** The "In use" folder from every folder edited in the add window, which is what Add saves. */
+export function musicFolderInUse(value: AgentAddSetupState): MusicDjFolderResolution {
+  const character = value.customMusicCharacter;
+  return resolveMusicDjExternalFolder({
+    settings: {
+      customMusicExternalFolder: value.customMusicExternalFolder,
+      customMusicCharacterFolders: character ? { [character.id]: value.customMusicCharacterFolder } : {},
+    },
+    chatMetadata: { customMusicExternalFolder: value.customMusicChatFolder },
+    chatCharacterIds: character ? [character.id] : [],
+  });
 }
 
 function SetupTextarea({
@@ -518,38 +668,6 @@ function SetupTextarea({
   );
 }
 
-function SetupToggle({
-  label,
-  description,
-  enabled,
-  disabled,
-  onToggle,
-}: {
-  label: string;
-  description: string;
-  enabled: boolean;
-  disabled?: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <SettingsSwitch
-      label={label}
-      description={description}
-      checked={enabled}
-      onChange={onToggle}
-      disabled={disabled}
-      labelPosition="start"
-      className={cn(
-        "w-full justify-between rounded-md px-3 py-2.5 text-left",
-        enabled
-          ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
-          : "bg-[var(--background)]/75 ring-1 ring-[var(--border)] hover:bg-[var(--accent)]",
-      )}
-      labelClassName="text-[0.6875rem] font-medium"
-    />
-  );
-}
-
 function PromptTemplateSelect({
   options,
   value,
@@ -566,21 +684,17 @@ function PromptTemplateSelect({
   const activeOption = options.find((option) => option.id === value) ?? options[0];
   return (
     <div className="rounded-lg bg-[var(--background)]/75 px-3 py-2 ring-1 ring-[var(--border)]">
-      <label className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-1.5">
         <SetupLabel>{localizeUi("ui.chat.prompttemplateselect.promptMode")}</SetupLabel>
-        <select
+        <Select
+          label={localizeUi("ui.chat.prompttemplateselect.promptMode")}
           value={activeOption?.id ?? DEFAULT_AGENT_PROMPT_TEMPLATE_ID}
           disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
+          options={describedSelectOptions(options)}
+          onChange={onChange}
           className="w-full rounded-md bg-[var(--secondary)] px-2 py-1.5 text-[0.6875rem] text-[var(--foreground)] ring-1 ring-[var(--border)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)] disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {options.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.name}
-            </option>
-          ))}
-        </select>
-      </label>
+        />
+      </div>
       {activeOption?.description ? (
         <p className="mt-1.5 text-[0.5625rem] leading-snug text-[var(--muted-foreground)]">
           {activeOption.description}
@@ -604,16 +718,18 @@ function KnowledgeSourceFields({
   onChange: (patch: Partial<KnowledgeAgentSourceSettings>) => void;
 }) {
   const { t: localizeUi } = useUiTranslation();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const knowledgeSourcesQuery = useKnowledgeSources();
   const uploadSource = useUploadKnowledgeSource();
   const sourceLorebookIds = settings.sourceLorebookIds ?? [];
   const sourceFileIds = settings.sourceFileIds ?? [];
   const isRetrieval = agentType === "knowledge-retrieval";
+  const searchByPage = isRetrieval && settings.searchFilesByPage === true;
+  // Asking for the status starts getting the chosen files ready, so they are searchable by the first reply.
+  const pageStatus = useKnowledgePageStatus(sourceFileIds, searchByPage);
 
   return (
     <div className="space-y-2.5 rounded-lg bg-[var(--background)]/65 px-3 py-2.5 ring-1 ring-[var(--border)]">
-      <SetupToggle
+      <AgentSettingsToggle
         label={localizeUi("ui.chat.knowledgesourcefields.useChatActiveLorebooks")}
         description={
           sourceLorebookIds.length > 0
@@ -628,51 +744,26 @@ function KnowledgeSourceFields({
       <div className="space-y-1.5">
         <SetupLabel>{localizeUi("ui.chat.knowledgesourcefields.fixedSourceLorebooks")}</SetupLabel>
         {lorebooks.length > 0 ? (
-          <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--background)]/75 p-2">
-            {lorebooks.map((lorebook) => {
-              const selected = sourceLorebookIds.includes(lorebook.id);
-              return (
-                <button
-                  key={lorebook.id}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    onChange({
-                      sourceLorebookIds: selected
-                        ? sourceLorebookIds.filter((id) => id !== lorebook.id)
-                        : [...sourceLorebookIds, lorebook.id],
-                    })
-                  }
-                  className={cn(
-                    "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs transition-all disabled:cursor-not-allowed disabled:opacity-60",
-                    selected
-                      ? "bg-[var(--primary)]/10 text-[var(--foreground)] ring-1 ring-[var(--primary)]/30"
-                      : "bg-[var(--secondary)] text-[var(--foreground)] ring-1 ring-transparent hover:bg-[var(--accent)]",
-                  )}
-                  aria-pressed={selected}
-                >
-                  <span
-                    className={cn(
-                      "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all",
-                      selected
-                        ? "border-[var(--primary)]/60 bg-[var(--primary)]/20"
-                        : "border-[var(--border)] bg-[var(--background)]",
-                    )}
-                  >
-                    {selected && <Check size="0.625rem" />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{lorebook.name}</span>
-                    {lorebook.description ? (
-                      <span className="block truncate text-[0.625rem] text-[var(--muted-foreground)]">
-                        {lorebook.description}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          <LorebookListField
+            lorebooks={lorebooks}
+            selectedIds={sourceLorebookIds}
+            onToggle={(id) =>
+              onChange({
+                sourceLorebookIds: sourceLorebookIds.includes(id)
+                  ? sourceLorebookIds.filter((other) => other !== id)
+                  : [...sourceLorebookIds, id],
+              })
+            }
+            onAdd={(ids) =>
+              onChange({
+                sourceLorebookIds: [...sourceLorebookIds, ...ids.filter((id) => !sourceLorebookIds.includes(id))],
+              })
+            }
+            onApplySet={(ids) => onChange({ sourceLorebookIds: ids })}
+            ariaLabel={localizeUi("ui.chat.knowledgesourcefields.fixedSourceLorebooks")}
+            disabled={disabled}
+            triggerClassName="mari-chrome-field min-h-10 w-full min-w-0 rounded-lg px-3 py-2 text-base md:text-xs disabled:cursor-not-allowed disabled:opacity-60"
+          />
         ) : (
           <p className="rounded-lg bg-[var(--background)]/75 px-3 py-2 text-[0.625rem] text-[var(--muted-foreground)] ring-1 ring-[var(--border)]">
             {localizeUi("ui.agents.agenteditor.noLorebooksAvailable")}
@@ -732,31 +823,30 @@ function KnowledgeSourceFields({
               {localizeUi("ui.chat.knowledgesourcefields.noUploadedKnowledgeFilesYet")}
             </p>
           )}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".txt,.md,.csv,.json,.xml,.html,.htm,.log,.yaml,.yml,.tsv,.pdf"
-            className="hidden"
-            onChange={async (event) => {
-              const file = event.target.files?.[0];
-              if (!file) return;
-              try {
-                const uploaded = await uploadSource.mutateAsync(file);
-                onChange({ sourceFileIds: Array.from(new Set([...sourceFileIds, uploaded.id])) });
-              } catch (error) {
-                await showAlertDialog({
-                  title: "Couldn't Upload File",
-                  message: error instanceof Error ? error.message : "The file could not be uploaded.",
-                });
-              } finally {
-                event.target.value = "";
-              }
-            }}
-          />
           <button
             type="button"
             disabled={disabled || uploadSource.isPending}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() =>
+              pickFiles({
+                accept: ".txt,.md,.csv,.json,.xml,.html,.htm,.log,.yaml,.yml,.tsv,.pdf",
+                onSelect: async (files) => {
+                  const file = files[0];
+                  if (!file) return;
+                  try {
+                    const uploaded = await uploadSource.mutateAsync(file);
+                    onChange({ sourceFileIds: Array.from(new Set([...sourceFileIds, uploaded.id])) });
+                  } catch (error) {
+                    await showAlertDialog({
+                      title: localizeUi("ui.chat.knowledgesourcefields.uploadFailedTitle"),
+                      message:
+                        error instanceof Error
+                          ? error.message
+                          : localizeUi("ui.chat.knowledgesourcefields.uploadFailedMessage"),
+                    });
+                  }
+                },
+              })
+            }
             className={cn(
               "flex w-full items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-medium transition-all",
               uploadSource.isPending
@@ -766,7 +856,7 @@ function KnowledgeSourceFields({
           >
             {uploadSource.isPending ? (
               <>
-                <Loader2 size="0.8125rem" className="animate-spin" />
+                <Spinner size="sm" />
                 {localizeUi("ui.noodle.noodleprofilesurface.uploading")}
               </>
             ) : (
@@ -776,103 +866,23 @@ function KnowledgeSourceFields({
               </>
             )}
           </button>
+          <AgentSettingsToggle
+            label={localizeUi("ui.chat.knowledgeagentsettingscard.searchFilesByPage")}
+            description={[
+              localizeUi("ui.chat.knowledgeagentsettingscard.searchFilesByPageHint"),
+              searchByPage && pageStatus.data?.readsPictures
+                ? localizeUi("ui.chat.knowledgeagentsettingscard.searchFilesByPagePictures")
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            enabled={searchByPage}
+            disabled={disabled}
+            onToggle={() => onChange({ searchFilesByPage: !searchByPage })}
+          />
         </div>
       )}
     </div>
-  );
-}
-
-function SpriteDisplayModeToggle({
-  modes,
-  disabled,
-  onToggle,
-}: {
-  modes: readonly SpriteDisplayMode[];
-  disabled?: boolean;
-  onToggle: (mode: SpriteDisplayMode) => void;
-}) {
-  const { t: localizeUi } = useUiTranslation();
-  const options: Array<{ id: SpriteDisplayMode; label: string }> = [
-    { id: "expressions", label: "Expressions" },
-    { id: "full-body", label: "Full-body" },
-  ];
-
-  return (
-    <div className="space-y-1.5 rounded-lg bg-[var(--background)]/75 px-3 py-2 ring-1 ring-[var(--border)]">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[0.6875rem] font-medium text-[var(--foreground)]">
-          {localizeUi("ui.chat.spritedisplaymodetoggle.spriteSource")}
-        </span>
-        <span className="text-[0.5625rem] text-[var(--muted-foreground)]">
-          {localizeUi("ui.chat.spritedisplaymodetoggle.chooseOneOrBoth")}
-        </span>
-      </div>
-      <div className="grid grid-cols-2 overflow-hidden rounded-md ring-1 ring-[var(--border)]">
-        {options.map((option, index) => {
-          const active = hasSpriteDisplayMode(modes, option.id);
-          const isLastActive = active && modes.length === 1;
-          return (
-            <button
-              key={option.id}
-              type="button"
-              onClick={() => onToggle(option.id)}
-              disabled={disabled || isLastActive}
-              className={cn(
-                "min-w-0 px-2.5 py-1.5 text-[0.625rem] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-                index > 0 && "border-l border-[var(--border)]",
-                active
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]",
-              )}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function SpriteRangeSlider({
-  label,
-  value,
-  min,
-  max,
-  step,
-  suffix,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  suffix: string;
-  disabled?: boolean;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="flex min-w-0 flex-col gap-1.5 rounded-lg bg-[var(--secondary)]/50 px-2.5 py-2 text-[0.625rem] text-[var(--muted-foreground)]">
-      <span className="flex items-center justify-between gap-2">
-        <span className="font-medium text-[var(--foreground)]">{label}</span>
-        <span className="rounded-full bg-[var(--background)] px-2 py-0.5 text-[0.5625rem] tabular-nums text-[var(--muted-foreground)] ring-1 ring-[var(--border)]">
-          {value}
-          {suffix}
-        </span>
-      </span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(Number(event.target.value))}
-        className="h-8 w-full cursor-pointer accent-[var(--primary)] disabled:cursor-not-allowed disabled:opacity-60"
-      />
-    </label>
   );
 }
 
@@ -890,7 +900,7 @@ function ExpressionSetupFields({
   const { t: localizeUi } = useUiTranslation();
   const spriteQueries = useQueries({
     queries: spriteSubjects.map((subject) => ({
-      queryKey: ["sprites", subject.id],
+      queryKey: spriteKeys.list(subject.id),
       queryFn: () => api.get<Array<{ expression: string; filename: string; url: string }>>(`/sprites/${subject.id}`),
       enabled: !!subject.id,
       staleTime: 5 * 60_000,
@@ -921,8 +931,13 @@ function ExpressionSetupFields({
 
   return (
     <div className="space-y-2.5 rounded-lg bg-[var(--background)]/65 px-3 py-2.5 ring-1 ring-[var(--border)]">
-      <SpriteDisplayModeToggle modes={value.spriteDisplayModes} disabled={disabled} onToggle={toggleDisplayMode} />
-      <SetupToggle
+      <SpriteDisplayModeToggle
+        modes={value.spriteDisplayModes}
+        disabled={disabled}
+        variant="setup"
+        onToggle={toggleDisplayMode}
+      />
+      <AgentSettingsToggle
         label={localizeUi("ui.chat.expressionsetupfields.expressionAvatars")}
         description={localizeUi("ui.chat.expressionsetupfields.replaceMessageAvatarsWithTheSelectedExpressionSprite")}
         enabled={value.expressionAvatarsEnabled}
@@ -1076,7 +1091,7 @@ function MusicDjSetupFields({
 }) {
   const { t: localizeUi } = useUiTranslation();
   const spotifyPlaylistsQuery = useQuery({
-    queryKey: ["spotify", "playlists", 50],
+    queryKey: spotifyKeys.playlists(50),
     queryFn: () =>
       api.get<{
         playlists: Array<{
@@ -1092,11 +1107,19 @@ function MusicDjSetupFields({
     retry: false,
   });
 
+  const folderTarget = value.customMusicFolderTarget;
+  const folderValue = musicFolderForTarget(value);
+  const musicCharacter = value.customMusicCharacter;
+  const folderInUse = musicFolderInUse(value);
+
   const selectCustomMusicFolder = async () => {
     try {
       const data = await api.post<{ success: boolean; path: string }>("/game-assets/pick-local-music-folder");
       if (data.success !== true || !data.path) throw new Error("No folder selected.");
-      onChange({ customMusicSource: "folder", customMusicExternalFolder: data.path });
+      onChange({
+        ...musicFolderPatch(folderTarget, data.path),
+        ...(folderTarget === "default" ? { customMusicSource: "folder" as const } : {}),
+      });
     } catch (error) {
       await showAlertDialog({
         title: "Couldn't Select Music Folder",
@@ -1113,18 +1136,22 @@ function MusicDjSetupFields({
           ? localizeUi("ui.agents.agenteditor.spotify")
           : value.musicProvider === "youtube"
             ? localizeUi("ui.chat.youtubeplayer.youtube")
-            : localizeUi("settings.notifications.customSound.status.custom")}
+            : value.musicProvider === "custom"
+              ? localizeUi("settings.notifications.customSound.status.custom")
+              : (getPackageMusicSource(value.musicProvider)?.label ?? value.musicProvider.replace(/^package:/, ""))}
         .
       </p>
       {value.musicProvider === "spotify" ? (
         <>
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <SetupLabel>{localizeUi("ui.chat.musicdjsetupfields.spotifySource")}</SetupLabel>
-            <select
+            <Select
+              label={localizeUi("ui.chat.musicdjsetupfields.spotifySource")}
               value={value.spotifySourceType}
               disabled={disabled}
-              onChange={(event) => {
-                const next = normalizeSpotifySourceType(event.target.value);
+              options={SPOTIFY_SOURCE_OPTIONS.map((option) => ({ value: option.id, label: option.label }))}
+              onChange={(picked) => {
+                const next = normalizeSpotifySourceType(picked);
                 onChange({
                   spotifySourceType: next,
                   spotifyPlaylistId: next === "playlist" ? value.spotifyPlaylistId : "",
@@ -1133,52 +1160,41 @@ function MusicDjSetupFields({
                 });
               }}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {SPOTIFY_SOURCE_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            />
             <span className="text-[0.5625rem] text-[var(--muted-foreground)]">
               {SPOTIFY_SOURCE_OPTIONS.find((option) => option.id === value.spotifySourceType)?.description ?? ""}
             </span>
-          </label>
+          </div>
 
           {value.spotifySourceType === "playlist" && (
-            <label className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <SetupLabel>{localizeUi("ui.chat.musicdjsetupfields.playlist")}</SetupLabel>
               {spotifyPlaylistsQuery.data?.playlists.length ? (
-                <select
+                <Select
+                  label={localizeUi("ui.chat.musicdjsetupfields.playlist")}
                   value={value.spotifyPlaylistId}
                   disabled={disabled}
-                  onChange={(event) => {
-                    const playlist = spotifyPlaylistsQuery.data?.playlists.find(
-                      (entry) => entry.id === event.target.value,
-                    );
+                  options={[
+                    { value: "", label: localizeUi("ui.chat.musicdjsetupfields.choosePlaylist") },
+                    ...spotifyPlaylistsQuery.data.playlists.map((playlist) => {
+                      const suffix =
+                        typeof playlist.trackCount === "number"
+                          ? ` (${playlist.trackCount})`
+                          : playlist.owned === false
+                            ? " (followed, unavailable)"
+                            : "";
+                      return { value: playlist.id, label: `${playlist.name}${suffix}` };
+                    }),
+                  ]}
+                  onChange={(picked) => {
+                    const playlist = spotifyPlaylistsQuery.data?.playlists.find((entry) => entry.id === picked);
                     onChange({
-                      spotifyPlaylistId: event.target.value || "",
+                      spotifyPlaylistId: picked || "",
                       spotifyPlaylistName: playlist?.name ?? null,
                     });
                   }}
                   className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <option value="">{localizeUi("ui.chat.musicdjsetupfields.choosePlaylist")}</option>
-                  {spotifyPlaylistsQuery.data.playlists.map((playlist) => {
-                    const suffix =
-                      typeof playlist.trackCount === "number"
-                        ? ` (${playlist.trackCount})`
-                        : playlist.owned === false
-                          ? " (followed, unavailable)"
-                          : "";
-                    return (
-                      <option key={playlist.id} value={playlist.id}>
-                        {playlist.name}
-                        {suffix}
-                      </option>
-                    );
-                  })}
-                </select>
+                />
               ) : (
                 <input
                   value={value.spotifyPlaylistId}
@@ -1197,7 +1213,7 @@ function MusicDjSetupFields({
                   {localizeUi("ui.chat.musicdjsetupfields.connectSpotifyInTheMusicDjAgentToLoad")}
                 </span>
               )}
-            </label>
+            </div>
           )}
 
           {value.spotifySourceType === "artist" && (
@@ -1217,33 +1233,51 @@ function MusicDjSetupFields({
         <p className="rounded-lg bg-[var(--background)]/75 px-3 py-2 text-[0.625rem] text-[var(--muted-foreground)] ring-1 ring-[var(--border)]">
           {localizeUi("ui.chat.musicdjsetupfields.youtubeModeUsesTheMusicDjAgentSSaved")}
         </p>
+      ) : value.musicProvider !== "custom" ? (
+        <p className="rounded-lg bg-[var(--background)]/75 px-3 py-2 text-[0.625rem] text-[var(--muted-foreground)] ring-1 ring-[var(--border)]">
+          {localizeUi("ui.chat.chatsettingsdrawer.packageMusicModePlaysFromTheActivePackage")}
+        </p>
       ) : (
         <div className="space-y-2 rounded-lg bg-[var(--background)]/75 px-3 py-2 ring-1 ring-[var(--border)]">
-          <label className="flex flex-col gap-1">
-            <SetupLabel>{localizeUi("ui.chat.musicdjsetupfields.customMusicSource")}</SetupLabel>
-            <select
-              value={value.customMusicSource}
-              disabled={disabled}
-              onChange={(event) => onChange({ customMusicSource: event.target.value as CustomMusicSource })}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="game-assets">{localizeUi("game.toolbar.assets")}</option>
-              <option value="folder">{localizeUi("ui.chat.musicdjsetupfields.folderOnThisDevice")}</option>
-            </select>
-          </label>
+          <MusicFolderScope
+            target={folderTarget}
+            character={musicCharacter}
+            inUse={folderInUse}
+            showInUse={folderInUse.source !== "default" || value.customMusicSource === "folder"}
+            canUseDefault={!!value.customMusicChatFolder.trim()}
+            canUnlink={!!value.customMusicCharacterFolder.trim()}
+            disabled={disabled}
+            onTargetChange={(customMusicFolderTarget) => onChange({ customMusicFolderTarget })}
+            onUseDefault={() => onChange({ customMusicFolderTarget: "chat", customMusicChatFolder: "" })}
+            onUnlink={() => onChange({ customMusicFolderTarget: "character", customMusicCharacterFolder: "" })}
+          />
+          {folderTarget === "default" && (
+            <div className="flex flex-col gap-1">
+              <SetupLabel>{localizeUi("ui.chat.musicdjsetupfields.customMusicSource")}</SetupLabel>
+              <Select<CustomMusicSource>
+                label={localizeUi("ui.chat.musicdjsetupfields.customMusicSource")}
+                value={value.customMusicSource}
+                disabled={disabled}
+                options={[
+                  { value: "game-assets", label: localizeUi("game.toolbar.assets") },
+                  { value: "folder", label: localizeUi("ui.chat.musicdjsetupfields.folderOnThisDevice") },
+                ]}
+                onChange={(customMusicSource) => onChange({ customMusicSource })}
+                className={MUSIC_FOLDER_SELECT_CLASS}
+              />
+            </div>
+          )}
 
-          {value.customMusicSource === "folder" ? (
+          {folderTarget !== "default" || value.customMusicSource === "folder" ? (
             <div className="flex flex-col gap-1">
               <SetupLabel>{localizeUi("ui.chat.musicdjsetupfields.musicFolderOnThisDevice")}</SetupLabel>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
-                  value={value.customMusicExternalFolder}
+                  value={folderValue}
                   disabled={disabled}
-                  onChange={(event) => onChange({ customMusicExternalFolder: event.target.value })}
+                  onChange={(event) => onChange(musicFolderPatch(folderTarget, event.target.value))}
                   onBlur={() =>
-                    onChange({
-                      customMusicExternalFolder: normalizeCustomMusicExternalFolder(value.customMusicExternalFolder),
-                    })
+                    onChange(musicFolderPatch(folderTarget, normalizeCustomMusicExternalFolder(folderValue)))
                   }
                   placeholder={localizeUi("ui.agents.agenteditor.noFolderSelected")}
                   className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/50 disabled:cursor-not-allowed disabled:opacity-60"
@@ -1252,7 +1286,7 @@ function MusicDjSetupFields({
                   type="button"
                   disabled={disabled}
                   onClick={() => void selectCustomMusicFolder()}
-                  className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--muted)] px-3 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+                  className={MUSIC_FOLDER_BUTTON_CLASS}
                 >
                   <FolderOpen size="0.75rem" />
                   {localizeUi("ui.chat.musicdjsetupfields.chooseFolder")}
@@ -1279,6 +1313,29 @@ function MusicDjSetupFields({
               </span>
             </label>
           )}
+          {/* This chat's own Game Assets subfolder (#8916), while the chat plays Game Assets. */}
+          {folderTarget === "chat" && folderInUse.source === "default" && value.customMusicSource === "game-assets" && (
+            <label className="flex flex-col gap-1">
+              <SetupLabel>{localizeUi("ui.chat.musicdjsetupfields.gameAssetsMusicFolder")}</SetupLabel>
+              <input
+                value={value.customMusicChatGameAssetsFolder}
+                disabled={disabled}
+                onChange={(event) => onChange({ customMusicChatGameAssetsFolder: event.target.value })}
+                onBlur={() =>
+                  onChange({
+                    customMusicChatGameAssetsFolder: normalizeChatCustomMusicFolder(
+                      value.customMusicChatGameAssetsFolder,
+                    ),
+                  })
+                }
+                placeholder={normalizeCustomMusicFolder(value.customMusicFolder)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/50 disabled:cursor-not-allowed disabled:opacity-60"
+              />
+              <span className="text-[0.5625rem] text-[var(--muted-foreground)]">
+                {localizeUi("ui.chat.musicdjsetupfields.gameAssetsMusicFolderForThisChatOnly")}
+              </span>
+            </label>
+          )}
         </div>
       )}
     </div>
@@ -1297,7 +1354,7 @@ function HapticSetupFields({
   const { t: localizeUi } = useUiTranslation();
   return (
     <div className="space-y-2.5 rounded-lg bg-[var(--background)]/65 px-3 py-2.5 ring-1 ring-[var(--border)]">
-      <SetupToggle
+      <AgentSettingsToggle
         label={localizeUi("ui.chat.hapticsetupfields.hapticFeedback")}
         description={
           value.hapticFeedbackEnabled
@@ -1332,7 +1389,7 @@ function HapticSetupFields({
               ))}
             </div>
           </div>
-          <SetupToggle
+          <AgentSettingsToggle
             label={localizeUi("ui.chat.hapticsetupfields.incidentalContact")}
             description={localizeUi("ui.chat.hapticsetupfields.tinyTapsForAccidentalBrushesAndBumps")}
             enabled={value.hapticIncidentalContact}
@@ -1403,7 +1460,7 @@ export function AgentAddSetupFields({
 
       {agentId === "illustrator" && (
         <div className="space-y-2">
-          <SetupToggle
+          <AgentSettingsToggle
             label={localizeUi("ui.chat.agentaddsetupfields.attachCardAppearance")}
             description={localizeUi(
               "ui.chat.agentaddsetupfields.appendMatchedCharacterAppearanceLinesToImagePromptsUsing",
@@ -1412,7 +1469,7 @@ export function AgentAddSetupFields({
             disabled={disabled}
             onToggle={() => onChange({ includeCharacterAppearance: !value.includeCharacterAppearance })}
           />
-          <SetupToggle
+          <AgentSettingsToggle
             label={localizeUi("ui.chat.agentaddsetupfields.sendAvatarReferences")}
             description={localizeUi("ui.chat.agentaddsetupfields.sendMatchingCharacterAndPersonaAvatarsOrSpritesAs")}
             enabled={value.useAvatarReferences}
@@ -1428,7 +1485,7 @@ export function AgentAddSetupFields({
             {localizeUi("ui.chat.agentaddsetupfields.chooseBetweenANaturalOrRandomPushEachTime")}
           </p>
           {allowSecretPlotControls && (
-            <SetupToggle
+            <AgentSettingsToggle
               label={localizeUi("ui.agents.agenteditor.secretPlot")}
               description={localizeUi("ui.chat.agentaddsetupfields.maintainAHiddenLongTermArcForRoleplayPrompts")}
               enabled={value.secretPlotEnabled}
@@ -1440,21 +1497,14 @@ export function AgentAddSetupFields({
             <label className="flex flex-col gap-1 rounded-lg bg-[var(--background)]/65 px-3 py-2 ring-1 ring-[var(--border)]">
               <SetupLabel>{localizeUi("ui.agents.agenteditor.runInterval")}</SetupLabel>
               <div className="flex items-center gap-2">
-                <input
-                  type="number"
+                <DraftNumberInput
                   min={1}
                   max={100}
                   value={value.secretPlotRunInterval}
                   disabled={disabled}
-                  onChange={(event) =>
-                    onChange({
-                      secretPlotRunInterval: normalizePositiveInteger(
-                        event.target.value,
-                        value.secretPlotRunInterval,
-                        100,
-                      ),
-                    })
-                  }
+                  allowEmpty
+                  commitOnValidChange
+                  onCommit={(next) => onChange({ secretPlotRunInterval: next ?? 1 })}
                   className="w-24 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs tabular-nums text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-60"
                 />
                 <span className="text-[0.625rem] text-[var(--muted-foreground)]">
@@ -1498,7 +1548,7 @@ export function AgentAddSetupFields({
       )}
 
       {(agentId === "prose-guardian" || agentId === "continuity" || agentId === "html") && (
-        <SetupToggle
+        <AgentSettingsToggle
           label={localizeUi("ui.chat.agentaddsetupfields.holdMessageUntilRewrite")}
           description={
             value.holdForRewrite
@@ -1513,36 +1563,30 @@ export function AgentAddSetupFields({
 
       {agentId === "lorebook-keeper" && (
         <div className="grid gap-2 rounded-lg bg-[var(--background)]/65 px-3 py-2.5 ring-1 ring-[var(--border)] sm:grid-cols-2">
-          <label className="flex min-w-0 flex-col gap-1 text-[0.625rem] text-[var(--muted-foreground)]">
+          <div className="flex min-w-0 flex-col gap-1 text-[0.625rem] text-[var(--muted-foreground)]">
             <SetupLabel>{localizeUi("ui.chat.agentaddsetupfields.targetLorebook")}</SetupLabel>
-            <select
+            <Select
+              label={localizeUi("ui.chat.agentaddsetupfields.targetLorebook")}
               value={value.lorebookKeeperTargetLorebookId}
               disabled={disabled}
-              onChange={(event) => onChange({ lorebookKeeperTargetLorebookId: event.target.value })}
+              options={[
+                { value: "", label: localizeUi("ui.chat.agentaddsetupfields.autoSelectFirstWritableLorebook") },
+                ...lorebooks.map((lorebook) => ({ value: lorebook.id, label: lorebook.name })),
+              ]}
+              onChange={(lorebookKeeperTargetLorebookId) => onChange({ lorebookKeeperTargetLorebookId })}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">{localizeUi("ui.chat.agentaddsetupfields.autoSelectFirstWritableLorebook")}</option>
-              {lorebooks.map((lorebook) => (
-                <option key={lorebook.id} value={lorebook.id}>
-                  {lorebook.name}
-                </option>
-              ))}
-            </select>
-          </label>
+            />
+          </div>
           <label className="flex min-w-0 flex-col gap-1 text-[0.625rem] text-[var(--muted-foreground)]">
             <SetupLabel>{localizeUi("ui.chat.agentaddsetupfields.readBehind")}</SetupLabel>
-            <input
-              type="number"
+            <DraftNumberInput
               min={0}
               max={100}
-              step={1}
               value={value.lorebookKeeperReadBehindMessages}
               disabled={disabled}
-              onChange={(event) =>
-                onChange({
-                  lorebookKeeperReadBehindMessages: normalizeNonNegativeInteger(event.target.value, 0, 100),
-                })
-              }
+              allowEmpty
+              commitOnValidChange
+              onCommit={(next) => onChange({ lorebookKeeperReadBehindMessages: next ?? 0 })}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-60"
             />
           </label>

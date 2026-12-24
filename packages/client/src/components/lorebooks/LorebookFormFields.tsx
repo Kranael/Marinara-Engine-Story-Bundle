@@ -1,9 +1,7 @@
-// ──────────────────────────────────────────────
 // Lorebook Form Fields
 // Shared sub-components used by both LorebookEditor (overview tab)
 // and LorebookEntryRow (the per-entry inline drawer).
 // Extracted from LorebookEditor.tsx so styling stays consistent.
-// ──────────────────────────────────────────────
 import { useId, useState } from "react";
 import { ChevronDown, FileText } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -13,7 +11,6 @@ import { DraftNumberInput } from "../ui/DraftNumberInput";
 import { SettingsSwitch } from "../panels/settings/SettingControls";
 import { appendLorebookActivationKeys } from "../../lib/lorebook-keys";
 import { useTranslation as useUiTranslation } from "react-i18next";
-import { estimateTextTokens } from "@marinara-engine/shared";
 
 export function FieldGroup({
   label,
@@ -222,8 +219,4 @@ export function ExpandableTextarea({
       testId={testId}
     />
   );
-}
-
-export function estimateTokens(text: string): number {
-  return estimateTextTokens(text);
 }

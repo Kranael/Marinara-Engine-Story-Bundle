@@ -1,6 +1,6 @@
-import { Fragment, type ChangeEvent, type RefObject, useEffect, useMemo, useRef } from "react";
+import { Fragment, useEffect, useMemo, useRef } from "react";
 import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
-import { ChevronRight, FileUp, Loader2, Plus, Save, Trash2 } from "lucide-react";
+import { ChevronRight, FileUp, Plus, Save, Trash2 } from "lucide-react";
 import type { MariWorkspaceSkillDetail } from "@marinara-engine/shared";
 
 import { useUIStore } from "../../stores/ui.store";
@@ -13,6 +13,7 @@ import {
   compareMariPanelItems,
   type SkillDraftState,
 } from "./MariPanelControls";
+import { Spinner } from "../ui/Spinner";
 
 export function ProfessorMariSkillsMenu({
   skills,
@@ -22,11 +23,9 @@ export function ProfessorMariSkillsMenu({
   loading,
   saving,
   diagnostics,
-  fileInputRef,
   onClose,
   onNew,
   onUploadClick,
-  onFileChange,
   onSelect,
   onDraftChange,
   onSave,
@@ -42,11 +41,9 @@ export function ProfessorMariSkillsMenu({
   loading: boolean;
   saving: boolean;
   diagnostics: string[];
-  fileInputRef: RefObject<HTMLInputElement | null>;
   onClose: () => void;
   onNew: () => void;
   onUploadClick: () => void;
-  onFileChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onSelect: (id: string | null) => void;
   onDraftChange: (draft: SkillDraftState) => void;
   onSave: () => void;
@@ -123,13 +120,6 @@ export function ProfessorMariSkillsMenu({
           <FileUp size="0.78rem" />
           {localizeUi("ui.characters.characterclipcard.upload")}
         </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".md,.txt,text/markdown,text/plain"
-          className="hidden"
-          onChange={onFileChange}
-        />
       </div>
 
       {hasSkills && !selectedSkill && (
@@ -289,7 +279,7 @@ export function ProfessorMariSkillsMenu({
                               disabled={saving}
                               className="mari-btn mari-btn--solid"
                             >
-                              {saving ? <Loader2 size="0.75rem" className="animate-spin" /> : <Save size="0.75rem" />}
+                              {saving ? <Spinner size="sm" /> : <Save size="0.75rem" />}
                               {localizeUi("ui.noodle.noodlehome.save")}
                             </button>
                           </div>

@@ -95,7 +95,9 @@ try {
   const assertOk = (result: { ok: boolean; error?: string }) => assert.equal(result.ok, true, JSON.stringify(result));
   const findId = async (action: string, name: string) => {
     const result = await mari.executeAction({ action });
-    const id = (result.output as Array<{ id: string; name: string }>).find((row) => row.name === name)?.id;
+    // The paged lists (#9323, agent.list since #10220) wrap their rows in items.
+    const { items } = result.output as { items: Array<{ id: string; name: string }> };
+    const id = items.find((row) => row.name === name)?.id;
     assert.ok(id, `${action}: ${name}`);
     return id;
   };
@@ -137,7 +139,7 @@ try {
   assertOk(preview);
   assert.equal(preview.mode, "dry-run", "preparing a reviewable plan does not require permission to persist it");
   assert.equal(
-    ((await mari.executeAction({ action: "character.list" })).output as Array<{ name: string }>).some(
+    ((await mari.executeAction({ action: "character.list" })).output as { items: Array<{ name: string }> }).items.some(
       (row) => row.name === "Decision preview",
     ),
     false,

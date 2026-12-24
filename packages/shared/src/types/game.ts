@@ -1,8 +1,5 @@
 import type { CombatAttackTraits } from "../features/combat-conditions.js";
 import type { CombatAiHints, CombatController, CombatOrders, CombatTactics } from "../features/combat-ai.js";
-// ──────────────────────────────────────────────
-// Game Mode Types
-// ──────────────────────────────────────────────
 import type { GenerationParameters } from "./prompt.js";
 import type {
   CombatItemEffect,
@@ -88,7 +85,7 @@ export function resolveGameSpatialMapDraftOptions(
 /** Spotify source constraints for Game Mode DJ selection. */
 export type GameSpotifySourceType = SpotifySourceType;
 
-// ── Maps ──
+// Maps
 
 /** A cell in the overworld grid map. */
 export interface GridCell {
@@ -146,7 +143,7 @@ export interface GameMap {
   partyPosition: { x: number; y: number } | string;
 }
 
-// ── Party Arcs ──
+// Party Arcs
 
 /** A personal side-quest / character arc for a party member. */
 export interface PartyArc {
@@ -162,7 +159,7 @@ export interface PartyArc {
   resolution?: string;
 }
 
-// ── Character Cards (tabletop-style) ──
+// Character Cards (tabletop-style)
 
 /** A character card generated at game setup with game-specific info + stats. */
 export interface GameCharacterCard {
@@ -182,9 +179,12 @@ export interface GameCharacterCard {
   /** This game's copy of the character's sheet for the pinned ruleset (`chat.metadata.gameRuleset`).
    *  Edited in the game, never written back to the library card or persona. */
   rulesetSheet?: import("../schemas/ruleset.schema.js").RulesetSheetEnvelope;
+  /** Classic Marinara (Marinara's own classes): this game's progression for the character, never
+   *  the library card's: class, levels, stats, hidden aptitudes, carried skills and equipment. */
+  marinara?: import("../features/marinara-party.js").MarinaraCardProgression;
 }
 
-// ── NPCs ──
+// NPCs
 
 /** A tracked NPC in the game world. */
 export interface GameNpc {
@@ -193,7 +193,7 @@ export interface GameNpc {
   emoji: string;
   description: string;
   /** Origin of the description. "model", "library", "user" and "world" descriptions are canonical profile
-   *  text; "world" is a person the game's world drew (worldgen W2), described by their sheet. */
+   *  text; "world" is a person the game's world drew, described by their sheet. */
   descriptionSource?: "model" | "library" | "narration" | "user" | "world";
   /** Optional presentation hint used for systems like NPC voice matching. */
   gender?: string | null;
@@ -215,13 +215,25 @@ export interface GameNpc {
   characterId?: string | null;
   /** "library" when `characterId` is set and the full card should be used; omitted/"generated" for GM-invented NPCs. */
   cardSource?: "generated" | "library";
-  /** The world's id for this person, when the game's world drew them (worldgen W2). */
+  /** The player's own look for this NPC, set in the Journal. Portraits and scene illustrations use it in place of
+   *  the description, as a card's Image Appearance replaces its appearance. Nothing automatic writes it; absent or
+   *  empty means the description is used. */
+  imageAppearance?: string;
+  /** The world's id for this person, when the game's world drew them. */
   worldId?: string;
   /** What they do, for a person the world drew. */
   role?: string;
+  /** The voice the player picked for this NPC in the Adventure Journal (#10907). Absent is the automatic voice. */
+  ttsVoice?: GameNpcVoice | null;
 }
 
-// ── Sessions ──
+/** A text to speech voice picked for one NPC or the GM, and the voice source it belongs to (`getTTSVoiceSourceKey`). */
+export interface GameNpcVoice {
+  id: string;
+  source: string;
+}
+
+// Sessions
 
 /** Summary of a completed game session, carried forward to future sessions. */
 export interface SessionSummary {
@@ -249,7 +261,7 @@ export interface SessionSummary {
   timestamp: string;
 }
 
-// ── Setup ──
+// Setup
 
 /** User preferences for creating a new game. */
 export interface GameSetupConfig {
@@ -261,6 +273,18 @@ export interface GameSetupConfig {
   gmMode: GameGmMode;
   /** Content rating: sfw or nsfw */
   rating: "sfw" | "nsfw";
+  /** The player's own rating guidelines, used instead of the built-in text for `rating` in the setup
+   *  and GM prompts. Absent or empty is the built-in text. */
+  ratingGuidelines?: string | null;
+  /** Gentle storytelling (constants/game-story-style.ts): "gentle" softens the Game Master's own rules
+   *  toward lower-stress stories. Absent is "standard", the Game Master as it has always been. */
+  storyStyle?: import("../constants/game-story-style.js").GameStoryStyle;
+  /** How violence is shown, read apart from `rating` (which then decides sexual content only). Absent is
+   *  what the rating has always meant: graphic for NSFW, serious for SFW. */
+  violence?: import("../constants/game-story-style.js").GameViolenceLevel;
+  /** Subjects the player never wants in the story, one per line: hard limits in every prompt that
+   *  writes story, whatever the style and rating text. */
+  contentBoundaries?: string | null;
   /** Classic Game Mode or the Overworld RPG (see `GameStyle`), stored as `chat.metadata.gameStyle`.
    *  Absent in setups made before the choice: read as Overworld with a world, Classic without. */
   gameStyle?: GameStyle;
@@ -274,17 +298,22 @@ export interface GameSetupConfig {
   combatDirector?: boolean;
   gmBossControl?: boolean;
   /** With `gmBossControl`, the Game Master also plays every named opponent and every one with a
-   *  genius's mind (combat AI P9). Absent is bosses only, as every game before it. */
+   *  genius's mind. Absent is bosses only, as every game before it. */
   gmNamedControl?: boolean;
-  /** A cruel opponent (a `cruel` temperament, combat AI T3) may strike those already down. Absent is
+  /** A cruel opponent (a `cruel` temperament) may strike those already down. Absent is
    *  never: off unless the game asks for it. */
   cruelOpponents?: boolean;
+  /** Classic Marinara classes (combat overhaul): party members fight with the class progression kept
+   *  on their card and opponents by tier and archetype, in Classic fights. Absent is off. */
+  marinaraClasses?: boolean;
+  /** With `marinaraClasses`, a party member who falls in a fight is gone for good. Absent is off. */
+  permadeath?: boolean;
   /** The player plays every companion in a fight themselves. Absent, each companion fights on its
-   *  own (the Engine plays it) until the player takes it (Alyssa 2026-10-26). */
+   *  own (the Engine plays it) until the player takes it. */
   playerRunsCompanions?: boolean;
   /** Optional tactical battlefield preferences used for newly-created encounters. */
   tacticalBattlefield?: TacticalBattlefieldSetup;
-  /** Who acts when in a new tactical fight (combat C6c): one unit at a time in a rolled order, or the
+  /** Who acts when in a new tactical fight: one unit at a time in a rolled order, or the
    *  party's phase then the enemies'. Absent means by side, as every game before it was. */
   tacticalTurnOrder?: "side" | "initiative";
   /** Optional user prompt used to create the initial hierarchical world map draft. */
@@ -299,6 +328,8 @@ export interface GameSetupConfig {
   spatialMapGroundingMode?: SpatialMapGroundingMode;
   /** Character ID to use as GM (only when gmMode is "character") */
   gmCharacterId?: string | null;
+  /** A voice chosen for narration in this campaign. Absent follows the global narrator. */
+  gmVoice?: GameNpcVoice;
   /** Party member IDs; library character IDs or `npc:<slug>` tracked-NPC IDs. */
   partyCharacterIds: string[];
   /** User's persona ID */
@@ -313,17 +344,17 @@ export interface GameSetupConfig {
   /** The Game Mode ruleset chosen for a NEW game. The server pins it as `chat.metadata.gameRuleset`
    *  from its own registry, so only `id` is trusted. Absent means Marinara's own rules. */
   ruleset?: import("../schemas/ruleset.schema.js").RulesetRef;
-  /** The setting kit chosen or written for a NEW game (worldgen W0): the world's own words and the
+  /** The setting kit chosen or written for a NEW game: the world's own words and the
    *  kinds of change it allows. The server stores it as `chat.metadata.gameWorldKit`. Absent means
    *  no kit: the Game Master works from genre, setting and tone alone, as before. */
   worldKit?: import("../schemas/world-kit.schema.js").WorldKit;
-  /** The generated world for a NEW game (worldgen W1): its seed, generator version, grounding and
+  /** The generated world for a NEW game: its seed, generator version, grounding and
    *  brief, stored as `chat.metadata.gameWorld`. Needs `worldKit`; absent means no world. */
   world?: import("../features/world/game-world.js").GameWorldInput;
-  /** A world another generator made, as it was made (W11): sent to create a game from it and in a setup
+  /** A world another generator made, as it was made: sent to create a game from it and in a setup
    *  file, never kept in a game's metadata. */
   worldSnapshot?: import("../features/world/snapshot.js").WorldSnapshot;
-  /** The world's story script (worldgen W10), checked against the world and stored as
+  /** The world's story script, checked against the world and stored as
    *  `chat.metadata.gameStory`. Needs `world`. */
   story?: import("../features/world/story.js").StoryScript;
   /** Whatever the experience's own setup collected, stored verbatim and never interpreted by the host, so
@@ -464,7 +495,7 @@ export interface GameInitialSetupSnapshot {
   createdAt: string;
 }
 
-// ── Dice ──
+// Dice
 
 /** Result of a dice roll. */
 export interface DiceRollResult {
@@ -639,6 +670,26 @@ export interface SkillCheckResult {
   /** Independent setback dice and own upgrades actually applied (1.150). */
   setback?: number;
   upgradeOwn?: number;
+  /** Two named dice (1.821): the label of the one that showed more, or "tie". */
+  duality?: string;
+  /** The plot die (1.822): its face, its symbol, what it added (inside `modifier` too) and its name.
+   *  It is not one of `rolls`. */
+  plotFace?: number;
+  plotSymbol?: "complication" | "opportunity";
+  plotBonus?: number;
+  plotLabel?: string;
+  /** Bands the Game Master moved the outcome by (1.823), signed. */
+  shift?: number;
+  /** Special dice (1.824): how many of `rolls`, first, they were, their name, and a messy critical or
+   *  a bestial failure they made. */
+  hunger?: number;
+  hungerLabel?: string;
+  messy?: boolean;
+  bestial?: boolean;
+  /** Dice groups (1.826), in the order their dice lie in `rolls`, with each one's counted 1s; and how
+   *  many dice a push threw again. `pushed` is set, 0 included, on every pushed roll. */
+  groups?: { label: string; dice: number; banes?: number }[];
+  pushed?: number;
   /** Narrative dice (1.141): net symbols, die ids beside their 1-based rolls, and the face symbols
    *  with the ruleset's labels, so a saved check needs no installed ruleset to display. */
   symbols?: Record<string, number>;
@@ -647,7 +698,7 @@ export interface SkillCheckResult {
   symbolFaces?: string[][];
 }
 
-// ── The sighted dice pool (opt-in, last) ──
+// The sighted dice pool (opt-in, last)
 
 /** The seven sizes the engine pre-throws. Anything else is an overflow, not a pool miss. */
 export type GameDicePoolSize = "d4" | "d6" | "d8" | "d10" | "d12" | "d20" | "d100";
@@ -720,7 +771,7 @@ export interface GameDicePoolSlotName {
   slots: number[];
 }
 
-// ── Combat ──
+// Combat
 
 /** A combatant (player or enemy) in the battle system. */
 /** The ruleset terms (`creature`, `tier`, `proposed`) ride along for a fight the game's ruleset
@@ -760,6 +811,8 @@ export interface Combatant extends CombatAttackTraits, RulesetEncounterBlueprint
   combatClass?: string;
   /** Tactical traversal rule. Classic combat ignores this; missing means walk. */
   movementMode?: TacticalMovementMode;
+  /** A Classic Marinara fighter (Marinara's own classes): what the screen shows of it. */
+  marinara?: import("../features/marinara-combat.js").MarinaraCombatantView;
 }
 
 export interface CombatStatusEffect {
@@ -789,6 +842,19 @@ export interface CombatSkill extends CombatAttackTraits {
   cooldown?: number;
   element?: string;
   statusEffect?: string;
+  /** A Classic Marinara skill that spends stamina rather than MP. */
+  staminaCost?: number;
+  /** Whom a Classic Marinara skill is aimed at; an area or a party skill strikes the rest itself. */
+  aims?: import("../features/marinara-combat.js").MarinaraEffectTarget;
+  /** Turns until it can be used again (Classic Marinara). */
+  readyIn?: number;
+  /** Can't be used now (Classic Marinara): not enough MP or stamina, cooling down, or used up. */
+  unavailable?: "cost" | "cooldown" | "used" | "row" | "immune" | "companion" | "unchanneled";
+  /** A bonus-action skill offered on the extra action a bonus already gave (Classic Marinara): using it
+   *  takes that action rather than giving another (Mark Prey then Sic lost the shot). */
+  takesAction?: boolean;
+  /** What one use would do now (Classic Marinara): damage per foe or healing per ally, from the user's stats. */
+  estimate?: import("../features/marinara-combat.js").MarinaraSkillEstimate;
 }
 
 /** Lightweight element info for the client */
@@ -901,23 +967,26 @@ export interface CombatSummary {
     defeated: boolean;
     hp: number;
     maxHp: number;
-    /** Out of the fight alive, its heart gone: run off, or given up to the party. */
-    left?: "fled" | "surrendered";
+    /** Out of the fight alive, its heart gone: run off, or given up to the party; or tamed by a
+     *  party member (Classic Tame), now their companion. */
+    left?: "fled" | "surrendered" | "tamed";
   }>;
-  /** The party gave itself up to honourable opponents (combat AI T6), who take it alive. */
+  /** The party gave itself up to honourable opponents, who take it alive. */
   yielded?: true;
-  /** The fight broke off with both sides standing, after rounds in which nothing changed (K8). */
+  /** The fight broke off with both sides standing, after rounds in which nothing changed. */
   stalled?: true;
   /** Resolved tactical terrain retained after the live combat snapshot is cleared. */
   battlefieldSummary?: string;
   /** What the win dropped into the party's bags, and how many of each nobody could carry. */
   loot?: Array<{ name: string; quantity?: number; left?: number }>;
+  /** Classic Marinara: XP each party member earned, their level-ups and stat gains. */
+  marinara?: import("../features/marinara-combat.js").MarinaraFightGrowth[];
   /** What a ruleset fight really ended on, in the ruleset's own numbers. Present only for a fight
    *  the ruleset resolved, and the recap is written from it instead of the shares above. */
   ruleset?: import("../features/ruleset-combat/types.js").RulesetEncounterSummary;
 }
 
-// ── Cinematic Direction ──
+// Cinematic Direction
 
 /** Visual effect types the GM can trigger via [direction: ...] commands. */
 export type DirectionEffect =
@@ -953,7 +1022,7 @@ export interface DirectionCommand {
   params?: Record<string, string>;
 }
 
-// ── HUD Widgets ──
+// HUD Widgets
 
 /** Available widget types the model can use for custom HUD elements. */
 export type HudWidgetType =
@@ -1021,7 +1090,7 @@ export interface WidgetUpdate {
   };
 }
 
-// ── Game Blueprint ──
+// Game Blueprint
 
 /** Visual theme preferences designed by the GM during setup. */
 export interface BlueprintVisualTheme {
@@ -1061,7 +1130,7 @@ export interface GameBlueprint {
   campaignPlan?: GameCampaignPlan;
 }
 
-// ── Party Dialogue ──
+// Party Dialogue
 
 /** The type of dialogue a party member can produce. */
 export type PartyDialogueType = "main" | "side" | "extra" | "action" | "thought" | "whisper";
@@ -1080,7 +1149,7 @@ export interface PartyDialogueLine {
   expression?: string;
 }
 
-// ── Checkpoints ──
+// Checkpoints
 
 export type CheckpointTrigger =
   | "manual"

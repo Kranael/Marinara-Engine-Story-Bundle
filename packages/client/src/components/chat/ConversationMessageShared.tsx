@@ -1,7 +1,5 @@
-// ──────────────────────────────────────────────
 // Shared utilities, helpers, and types used across
 // the ConversationMessage* family of components.
-// ──────────────────────────────────────────────
 import { Fragment, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { ChevronRight, EyeOff, FileText, X } from "lucide-react";
 import {
@@ -11,7 +9,7 @@ import {
   type QuoteFormat,
 } from "@marinara-engine/shared";
 import { cn } from "../../lib/utils";
-import { useBackdropDismiss } from "../../hooks/use-backdrop-dismiss";
+import { nameColorStyle } from "../../lib/inline-name-colors";
 import type { ReactionSegmentTarget } from "../../lib/reactions";
 import { applyInlineMarkdown, renderMarkdownBlocks } from "../../lib/markdown";
 import { RemoteImageGate } from "../../lib/remote-image-placeholder";
@@ -19,6 +17,7 @@ import { resolveSelfCardAssets, type ChatGalleryIndex } from "../../lib/card-ass
 import { renderInlineWithCustomEmojis } from "../../lib/custom-emoji-render";
 import { renderWithStickerBlocks } from "../../lib/sticker-render";
 import { applyTextareaQuoteFormat } from "../../lib/textarea-quotes";
+import { ImageViewer } from "../ui/ImageViewer";
 import { ImagePromptPanel } from "./ImagePromptPanel";
 import { ChatImagePreview } from "./ChatImagePreview";
 import { ChatVideoAttachment, isAttachmentHiddenByImageText, isVideoAttachment } from "./ChatVideoAttachment";
@@ -29,10 +28,11 @@ import { AnimatedDiceRoll, shouldAnimateDiceRollMessage } from "../dice/Animated
 import { isDiceRollResult } from "../../lib/dice-roll-result";
 import type { CharacterMap } from "./chat-area.types";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { uiLocale } from "../../lib/format";
 
 const EMPTY_INLINE_EMOJI_MAP = new Map<string, string>();
 
-// ── Types ────────────────────────────────────────
+// Types
 
 export type CharInfo = NonNullable<ReturnType<CharacterMap["get"]>>;
 
@@ -120,7 +120,6 @@ export interface MessageRenderContext {
   groupedSegments: GroupedSegment[] | null;
   visibleSegments: number;
   streamingBubbleDraftContent: string | null;
-  // streaming
   isStreaming?: boolean;
   // edit state (owned by shell)
   editing: boolean;
@@ -129,7 +128,6 @@ export interface MessageRenderContext {
   onEditValueChange: (v: string) => void;
   onSaveEdit: () => void;
   onCancelEdit: () => void;
-  // hidden-from-AI
   isHiddenFromAI: boolean;
   isHiddenCollapsed: boolean;
   hiddenFromAIHeader: ReactNode;
@@ -157,10 +155,8 @@ export interface MessageRenderContext {
   translatedText?: string | null;
   isTranslating: boolean;
   showTranslationOnly: boolean;
-  // swipes
   hasSwipes: boolean;
   swipeCount: number;
-  // multi-select
   multiSelectMode?: boolean;
   isSelected?: boolean;
   onToggleSelect?: () => void;
@@ -173,6 +169,8 @@ export interface MessageRenderContext {
   onImageOpen: (url: string, prompt?: string | null, galleryId?: string | null) => void;
   /** Open the Convo about-me profile popout, anchored to the clicked avatar (undefined when unresolvable). */
   onOpenAboutMe?: (anchor: DOMRect) => void;
+  /** Desktop right-click context menu handler for the message avatar. */
+  onAvatarContextMenu?: (event: React.MouseEvent<HTMLElement>) => void;
   onRemoveAttachment: (index: number) => void;
   onSetActiveSwipe?: (id: string, index: number) => void;
   onRegenerate?: (id: string) => void;
@@ -194,7 +192,6 @@ export interface MessageRenderContext {
   onToggleReactionEntry: (reaction: MessageReaction) => void;
   /** Remove character membership from an existing reaction entry. */
   onRemoveCharacterReaction: (reaction: MessageReaction) => void;
-  // style
   messageTextStyle: CSSProperties;
   // bubble-specific (ignored by Line/Grouped)
   isBubbleStyle: boolean;
@@ -203,24 +200,7 @@ export interface MessageRenderContext {
   shouldHideUserAvatar: boolean;
 }
 
-// ── Pure helpers ─────────────────────────────────
-
-export function nameColorStyle(color?: string): CSSProperties | undefined {
-  if (!color) return undefined;
-  if (color.includes("gradient(")) {
-    return {
-      backgroundImage: color,
-      backgroundRepeat: "no-repeat",
-      backgroundSize: "100% 100%",
-      WebkitBackgroundClip: "text",
-      WebkitTextFillColor: "transparent",
-      backgroundClip: "text",
-      color: "transparent",
-      display: "inline-block",
-    };
-  }
-  return { color };
-}
+// Pure helpers
 
 export function formatTimestamp(dateStr: string): string {
   try {
@@ -228,12 +208,12 @@ export function formatTimestamp(dateStr: string): string {
     const now = new Date();
     const diffMs = now.getTime() - date.getTime();
     const diffDays = Math.floor(diffMs / 86_400_000);
-    const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const time = date.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" });
     if (diffDays === 0 && date.getDate() === now.getDate()) return `Today at ${time}`;
     const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
     if (diffDays <= 1 && date.getDate() === yesterday.getDate()) return `Yesterday at ${time}`;
-    return `${date.toLocaleDateString()} ${time}`;
+    return `${date.toLocaleDateString(uiLocale())} ${time}`;
   } catch {
     return "";
   }
@@ -278,7 +258,7 @@ export function highlightMentions(nodes: ReactNode[], names: string[], keyPrefix
 // @marinara-engine/shared (utils/speaker-segments.ts): the server derives
 // reaction-attribution segment indexes with the same code.
 
-// ── Small shared components ───────────────────────
+// Small shared components
 
 /**
  * Message sender name. When `onOpenAboutMe` is provided (Convo, with a resolvable
@@ -476,6 +456,7 @@ export function MsgAction({
   className,
   tabIndex,
   buttonRef,
+  disabled,
 }: {
   icon: React.ReactNode;
   onClick: () => void;
@@ -483,10 +464,12 @@ export function MsgAction({
   className?: string;
   tabIndex?: number;
   buttonRef?: RefObject<HTMLButtonElement | null>;
+  disabled?: boolean;
 }) {
   return (
     <MessageActionButton
       buttonRef={buttonRef}
+      disabled={disabled}
       icon={icon}
       onClick={onClick}
       title={title}
@@ -529,7 +512,7 @@ export function ConversationMessageEditForm({
           el.style.height = "auto";
           el.style.height = `${Math.min(el.scrollHeight, 300)}px`;
         }}
-        className="w-full resize-none rounded-lg border border-[var(--border)] bg-[var(--secondary)] p-2.5 text-[0.9375rem] leading-relaxed outline-none"
+        className="w-full resize-none rounded-lg border border-[var(--border)] bg-[var(--secondary)] p-2.5 text-[0.9375rem] leading-relaxed outline-none focus-visible:border-[var(--primary)]/40 focus-visible:ring-1 focus-visible:ring-[var(--primary)]/20"
         rows={1}
         style={{ overflow: "auto", ...messageTextStyle }}
         onKeyDown={(e) => {
@@ -693,7 +676,7 @@ export function ConversationMessageSwipes({ ctx }: { ctx: MessageRenderContext }
   );
 }
 
-/** Image lightbox portal content. */
+/** Image lightbox: the shared viewer, with the prompt under the picture. */
 export function ConversationMessageLightbox({
   url,
   prompt,
@@ -704,34 +687,14 @@ export function ConversationMessageLightbox({
   onClose: () => void;
 }) {
   const { t: localizeUi } = useUiTranslation();
-  const backdropDismiss = useBackdropDismiss(onClose);
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm max-md:pt-[env(safe-area-inset-top)]"
-      {...backdropDismiss}
+    <ImageViewer
+      title={localizeUi("ui.chat.chatimagelightbox.imagePreview")}
+      src={url}
+      alt={localizeUi("ui.chat.conversationmessagelightbox.expandedImage")}
+      onClose={onClose}
     >
-      <div
-        className="flex max-h-[90vh] w-[min(90vw,64rem)] max-w-[90vw] flex-col items-center gap-2"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <img
-          src={url}
-          alt={localizeUi("ui.chat.conversationmessagelightbox.expandedImage")}
-          className={
-            prompt?.trim()
-              ? "max-h-[calc(90vh-9rem)] max-w-full rounded-lg object-contain shadow-2xl"
-              : "max-h-[90vh] max-w-full rounded-lg object-contain shadow-2xl"
-          }
-        />
-        <ImagePromptPanel prompt={prompt} className="w-full max-w-3xl" />
-      </div>
-      <button
-        onClick={onClose}
-        className="absolute right-[max(1rem,var(--mari-safe-area-inset-right))] top-4 rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
-        aria-label={localizeUi("ui.chat.chatimagelightbox.closeImage")}
-      >
-        <X size="1.125rem" />
-      </button>
-    </div>
+      <ImagePromptPanel prompt={prompt?.trim() ?? ""} className="w-full max-w-3xl" />
+    </ImageViewer>
   );
 }

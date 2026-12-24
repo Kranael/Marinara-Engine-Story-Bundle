@@ -3,6 +3,7 @@ import {
   matchesAllCardSearchTags,
   normalizeTextForMatch,
   parseCardTagSearchTerms,
+  trimmedStringOrEmpty,
 } from "@marinara-engine/shared";
 
 export type CardLibrarySearchQuery = {
@@ -12,6 +13,8 @@ export type CardLibrarySearchQuery = {
 
 export type CardLibrarySearchDocument = {
   name?: unknown;
+  /** Other names (`nameAliases`), matched like the name. */
+  aliases?: readonly string[];
   title?: unknown;
   meta?: unknown;
   summary?: unknown;
@@ -19,10 +22,6 @@ export type CardLibrarySearchDocument = {
   tags?: readonly string[];
   sections?: readonly { content?: unknown }[];
 };
-
-function getText(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 export function parseCardLibrarySearchQuery(value: string): CardLibrarySearchQuery {
   const excludedTags: string[] = [];
@@ -43,15 +42,15 @@ export function parseCardLibrarySearchQuery(value: string): CardLibrarySearchQue
 
 export function formatCardLibraryMeta(creator: unknown, version: unknown): string | null {
   const parts: string[] = [];
-  const creatorText = getText(creator);
-  const versionText = getText(version);
+  const creatorText = trimmedStringOrEmpty(creator);
+  const versionText = trimmedStringOrEmpty(version);
   if (creatorText) parts.push(creatorText);
   if (versionText) parts.push(`v${versionText}`);
   return parts.join(" · ") || null;
 }
 
 export function getCardLibrarySummary(values: readonly unknown[]): string {
-  return values.map(getText).find(Boolean) ?? "No creator notes yet.";
+  return values.map(trimmedStringOrEmpty).find(Boolean) ?? "No creator notes yet.";
 }
 
 export function matchesCardLibrarySearch(document: CardLibrarySearchDocument, query: CardLibrarySearchQuery): boolean {
@@ -63,6 +62,7 @@ export function matchesCardLibrarySearch(document: CardLibrarySearchDocument, qu
 
   return [
     document.name,
+    ...(document.aliases ?? []),
     document.title,
     document.meta,
     document.summary,

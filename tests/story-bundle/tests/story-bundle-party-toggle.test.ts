@@ -70,9 +70,7 @@ test.describe("Story Bundle Party Toggle — Positive", () => {
     }
   });
 
-  test("clicking the toggle marks a character as a party member, clicking again reverts to NPC", async ({
-    page,
-  }) => {
+  test("clicking the toggle marks a character as a party member, clicking again reverts to NPC", async ({ page }) => {
     const suffix = entitySuffix(test.info().title);
     const seeded: EntityRef[] = [];
     let bundleId: string | null = null;

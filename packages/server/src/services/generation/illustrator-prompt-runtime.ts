@@ -1,11 +1,22 @@
 import { allowsDefaultChatModel } from "../llm/local-context-limit.js";
-import { LOCAL_SIDECAR_CONNECTION_ID } from "@marinara-engine/shared";
-import type { BaseLLMProvider } from "../llm/base-provider.js";
+import {
+  LOCAL_SIDECAR_CONNECTION_ID,
+  UTILITY_SIDECAR_CONNECTION_ID,
+  isTrueFlag,
+  type ChatOptions,
+} from "@marinara-engine/shared";
+import { gateAgentTemperature, resolveAgentCallMaxTokens } from "../agents/agent-executor.js";
+import type { BaseLLMProvider, ChatMessage } from "../llm/base-provider.js";
 import { withConnectionFallbackProvider, type FallbackConnection } from "../llm/connection-fallback-provider.js";
 import { getLocalSidecarProvider, LOCAL_SIDECAR_MODEL } from "../llm/local-sidecar.js";
 import { createLLMProvider } from "../llm/provider-registry.js";
+import { localModels } from "../sidecar/local-models.js";
+import { buildUtilitySidecarEntry } from "../utility-sidecar/utility-sidecar.provider.js";
+import { trimmedStringOrNull } from "../../utils/large-json.js";
+import { resolveAgentConnectionParameters } from "./agent-generation-parameters.js";
 import type { GenerationFallbackNotifier } from "./fallback-notification.js";
 import { resolveModelAccessPolicy } from "./model-access-policy.js";
+import { resolveKnownMaxOutputTokens } from "./output-token-limits.js";
 
 export type IllustratorPromptConnection = FallbackConnection & {
   defaultParameters?: string | Record<string, unknown> | null;
@@ -29,17 +40,14 @@ export type IllustratorPromptRuntime = {
   model: string;
   connectionId: string;
   suppressModelParameters: boolean;
+  resolveAgentPromptOptions(
+    visibleMaxTokens: number,
+    messages: ChatMessage[],
+    defaultTemperature: number,
+  ): Pick<ChatOptions, "maxTokens" | "temperature" | "enabledParameters">;
   enableCaching: boolean;
   anthropicExtendedCacheTtl: boolean;
 };
-
-function readConnectionId(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function isEnabled(value: unknown): boolean {
-  return value === true || value === "true";
-}
 
 /**
  * Resolve the text-generation runtime that writes Illustrator prompts.
@@ -54,13 +62,35 @@ export async function resolveIllustratorPromptRuntime(args: {
   resolveBaseUrl(connection: Pick<IllustratorPromptConnection, "baseUrl" | "provider">): string;
   onFallback?: GenerationFallbackNotifier;
 }): Promise<IllustratorPromptRuntime> {
-  const overrideConnectionId = readConnectionId(args.chatMetadata.illustratorPromptConnectionId);
-  const defaultConnectionId = readConnectionId(args.defaultConnectionId);
+  const overrideConnectionId = trimmedStringOrNull(args.chatMetadata.illustratorPromptConnectionId);
+  const defaultConnectionId = trimmedStringOrNull(args.defaultConnectionId);
   // A chat that follows Main has no connection of its own: Main writes the prompt.
   const connectionId =
     overrideConnectionId ?? defaultConnectionId ?? (await args.connections.getDefault?.())?.id ?? null;
   if (!connectionId) {
     throw new Error("No text connection is configured for selfie prompt generation.");
+  }
+
+  // A local pick must not reach the remote Agents fallback: without a local model it fails here instead.
+  if (connectionId === LOCAL_SIDECAR_CONNECTION_ID && localModels.chat.getConfiguredModelRef() === null) {
+    throw new Error("Local Model writes Illustrator prompts, but no local model is set up.");
+  }
+  if (connectionId === UTILITY_SIDECAR_CONNECTION_ID) {
+    const entry = await buildUtilitySidecarEntry("illustrator");
+    if (!entry) throw new Error("The local utility model is not set to serve the Illustrator.");
+    return {
+      provider: entry.provider,
+      model: entry.model,
+      connectionId: entry.connectionId,
+      suppressModelParameters: entry.suppressModelParameters,
+      resolveAgentPromptOptions: (visibleMaxTokens, messages) => ({
+        maxTokens: resolveAgentCallMaxTokens(entry.provider, {}, visibleMaxTokens, { messages }),
+        temperature: entry.temperature,
+        enabledParameters: entry.enabledParameters,
+      }),
+      enableCaching: entry.enableCaching,
+      anthropicExtendedCacheTtl: entry.anthropicExtendedCacheTtl,
+    };
   }
 
   const fallbackConnection = await args.connections.getFallbackForAgents();
@@ -75,11 +105,16 @@ export async function resolveIllustratorPromptRuntime(args: {
     });
 
   if (connectionId === LOCAL_SIDECAR_CONNECTION_ID) {
+    const provider = wrapWithFallback(getLocalSidecarProvider());
     return {
-      provider: wrapWithFallback(getLocalSidecarProvider()),
+      provider,
       model: LOCAL_SIDECAR_MODEL,
       connectionId,
       suppressModelParameters: false,
+      resolveAgentPromptOptions: (visibleMaxTokens, messages, temperature) => ({
+        maxTokens: resolveAgentCallMaxTokens(provider, {}, visibleMaxTokens, { messages }),
+        temperature,
+      }),
       enableCaching: false,
       anthropicExtendedCacheTtl: false,
     };
@@ -111,24 +146,45 @@ export async function resolveIllustratorPromptRuntime(args: {
     model,
     maxContext: connection.maxContext,
   });
-  return {
-    provider: wrapWithFallback(
-      createLLMProvider(
-        connection.provider,
-        baseUrl,
-        connection.apiKey,
-        connection.maxContext,
-        connection.openrouterProvider,
-        connection.maxTokensOverride,
-        isEnabled(connection.claudeFastMode),
-        isEnabled(connection.treatAsLocalEndpoint),
-        connection.defaultParameters,
-      ),
+  const provider = wrapWithFallback(
+    createLLMProvider(
+      connection.provider,
+      baseUrl,
+      connection.apiKey,
+      connection.maxContext,
+      connection.openrouterProvider,
+      connection.maxTokensOverride,
+      isTrueFlag(connection.claudeFastMode),
+      isTrueFlag(connection.treatAsLocalEndpoint),
+      connection.defaultParameters,
     ),
+  );
+  return {
+    provider,
     model,
     connectionId,
     suppressModelParameters: modelAccessPolicy.suppressModelParameters,
-    enableCaching: isEnabled(connection.enableCaching),
-    anthropicExtendedCacheTtl: isEnabled(connection.anthropicExtendedCacheTtl),
+    resolveAgentPromptOptions: (visibleMaxTokens, messages, defaultTemperature) => {
+      const parameters = resolveAgentConnectionParameters({
+        ...connection,
+        model,
+        defaultParameters: connection.defaultParameters,
+      });
+      const temperature = gateAgentTemperature(
+        { ...parameters, suppressModelParameters: modelAccessPolicy.suppressModelParameters },
+        parameters.temperature ?? defaultTemperature,
+      );
+      return {
+        maxTokens: resolveAgentCallMaxTokens(
+          provider,
+          { ...parameters, maxOutputTokens: resolveKnownMaxOutputTokens(connection.provider, model) },
+          visibleMaxTokens,
+          { messages },
+        ),
+        ...(temperature === undefined ? { enabledParameters: { temperature: false } } : { temperature }),
+      };
+    },
+    enableCaching: isTrueFlag(connection.enableCaching),
+    anthropicExtendedCacheTtl: isTrueFlag(connection.anthropicExtendedCacheTtl),
   };
 }

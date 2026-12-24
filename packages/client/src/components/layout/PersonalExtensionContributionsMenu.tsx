@@ -4,6 +4,7 @@ import { ChevronRight, Puzzle } from "lucide-react";
 import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
 import type { PersonalExtensionHostContribution } from "@marinara-engine/shared";
 import { useUIStore } from "../../stores/ui.store";
+import { useDismiss } from "../../hooks/use-dismiss";
 import {
   activatePersonalExtensionContribution,
   openPersonalExtensionPanel,
@@ -89,33 +90,32 @@ export function PersonalExtensionContributionsMenu() {
   const { t } = useTranslation();
   const { contributions } = usePersonalExtensionContributions();
   const [open, setOpen] = useState(false);
+  // The menu hangs under its trigger's end of the bar: the right edge, or the left when Sidebar side is Left (the panel
+  // buttons are then on the left, on every device).
+  const [menuLeft, setMenuLeft] = useState<number | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const toggleMenu = () => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    setMenuLeft(rect && rect.left + rect.width / 2 < window.innerWidth / 2 ? Math.max(8, rect.left) : null);
+    setOpen((current) => !current);
+  };
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const menuItems = contributions.filter((contribution) => contribution.kind === "menu-item");
   const panels = contributions.filter((contribution) => contribution.kind === "panel");
   const menuContributionCount = menuItems.length + panels.length;
 
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutsidePress = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+  // Escape and a press outside close it and focus the button; a press moves focus on to what it pressed. The button
+  // toggles the menu itself.
+  useDismiss(
+    menuRef,
+    open,
+    () => {
       setOpen(false);
       triggerRef.current?.focus();
-    };
-    document.addEventListener("pointerdown", closeOnOutsidePress);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePress);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [open]);
+    },
+    { openerRef: triggerRef, openerInside: true, back: false },
+  );
 
   useEffect(() => {
     if (menuContributionCount === 0) setOpen(false);
@@ -138,7 +138,11 @@ export function PersonalExtensionContributionsMenu() {
       ref={menuRef}
       role="menu"
       aria-label={t("extensions.contributions.menuLabel")}
-      className="mari-chrome-token-scope fixed right-[max(0.5rem,var(--mari-safe-area-inset-right))] top-[calc(env(safe-area-inset-top)+var(--mari-topbar-height,3rem))] z-[2147482000] max-h-[70vh] w-[min(20rem,calc(100vw-1rem))] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--popover)] p-2 text-[var(--popover-foreground)] shadow-2xl"
+      className={cn(
+        "mari-menu mari-chrome-token-scope fixed top-[calc(env(safe-area-inset-top)+var(--mari-topbar-height,3rem))] z-(--mari-layer-extension-menu) max-h-[70vh] w-[min(20rem,calc(100vw-1rem))] overflow-y-auto p-2",
+        menuLeft === null && "right-[max(0.5rem,var(--mari-safe-area-inset-right))]",
+      )}
+      style={menuLeft === null ? undefined : { left: menuLeft }}
     >
       <div className="flex items-center gap-2 px-2.5 pb-2 pt-1">
         <Puzzle aria-hidden="true" className="text-[var(--primary)]" size={15} />
@@ -189,7 +193,7 @@ export function PersonalExtensionContributionsMenu() {
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((current) => !current)}
+        onClick={toggleMenu}
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={t("extensions.contributions.openMenu")}

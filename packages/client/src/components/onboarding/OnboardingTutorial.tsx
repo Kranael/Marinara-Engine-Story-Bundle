@@ -1,10 +1,14 @@
-// ──────────────────────────────────────────────
-// Onboarding Tutorial — first-time guided tour
-// ──────────────────────────────────────────────
 import { useState, useEffect, useCallback, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { APP_VERSION } from "@marinara-engine/shared";
-import { MOBILE_SHELL_MEDIA_QUERY, useUIStore, type ChatModeShortcut } from "../../stores/ui.store";
+import {
+  isMobileShellViewport,
+  MOBILE_SHELL_MEDIA_QUERY,
+  selectPanelFloat,
+  selectSharedSidebarWidth,
+  useUIStore,
+  type ChatModeShortcut,
+  type SidebarSide,
+} from "../../stores/ui.store";
 import { useChatStore } from "../../stores/chat.store";
 import { useTrackAchievement } from "../../hooks/use-achievements";
 import { docsLanguageKeys, useDocsLanguage, type DocsLanguageStatus } from "../../hooks/use-docs-language";
@@ -19,10 +23,12 @@ import { useMatchMedia } from "../../hooks/use-match-media";
 import { useMariAppearancePack } from "../../hooks/use-mari-appearance-pack";
 import { MARI_ASSET_TIER, mariImgLoading, type MariPose } from "../../lib/mari-work-animations";
 import { formatShortcutKey } from "../../lib/keyboard-shortcuts";
-import { WHATS_NEW_SEEN_VERSION_KEY } from "../modals/WhatsNewModal";
+import { rememberAnnouncementWasShown } from "../modals/WhatsNewModal";
 import { LanguagePicker } from "../ui/LanguagePicker";
+import { usePanelFloatAvailable } from "../layout/PanelFloatHost";
+import { docsKeys } from "../../hooks/use-docs";
 
-// ─── Step definitions ─────────────────────────
+// Step definitions
 
 type TourPanel = "characters" | "lorebooks" | "presets" | "connections" | "agents" | "personas" | "settings";
 
@@ -54,7 +60,7 @@ interface TourStep {
   docsLanguagePicker?: boolean;
   /** Professor Mari sprite to display */
   sprite?: { pose: MariPose; flip?: boolean };
-  /** Body used instead of bodyKey on a phone-width screen, where this step's control is not on screen */
+  /** Body used instead of bodyKey when this step's control is not on screen (a phone-width screen; for Float, also a narrow window or Chats already floating) */
   phoneBodyKey?: string;
 }
 
@@ -68,6 +74,48 @@ const STEPS: TourStep[] = [
     title: "Welcome to Marinara Engine!",
     body: "Hi! I'm Professor Mari, your assistant and guide! First time around? Allow me to show you around. This is a quick orientation tour, so you can skip it if you already know your way around, but skipping will make me sad a little.",
     sprite: { pose: "wave" },
+  },
+  {
+    target: "sidebar-toggle",
+    title: "Chats",
+    body: "Let's start with Chats. This is where your Conversations, Roleplays, and Games live. You can create new chats, switch between them, and manage them here. Chats and the panels I'll show you next all open in the same sidebar, and on a computer you can dock it on the left in Settings, under Appearance.",
+    side: "bottom",
+    openSidebar: true,
+    sprite: { pose: "point-up", flip: true },
+  },
+  {
+    target: "chat-mode-conversation",
+    title: "Conversation Mode",
+    body: "Conversation mode is like chatting via DMs or groups on Discord. Use it for general texting with your characters. Mind that they have their lives, can trade selfies with you and even message you on their own!",
+    side: "right",
+    chatMode: "conversation",
+    sprite: { pose: "point-middle" },
+  },
+  {
+    target: "chat-mode-roleplay",
+    title: "Roleplay Mode",
+    body: "Roleplay mode is for roleplaying scenes and immersive stories. It supports richer narration, lorebooks, agents, long-time memory systems, author's notes, trackers, and co-writing controls.",
+    side: "right",
+    chatMode: "roleplay",
+    sprite: { pose: "point-middle" },
+  },
+  {
+    target: "chat-mode-game",
+    title: "Game Mode",
+    body: "Game mode turns the chat into a cinematic RPG-style adventure with an AI Game Master. Sit back and enjoy the game, having party members, goals, maps, dice rolls, session history, journals, combat, and custom HUD widgets.",
+    side: "right",
+    chatMode: "game",
+    sprite: { pose: "point-middle" },
+  },
+  {
+    // #10224: on a computer, Chats and the panels float in their own windows. The button is not on a phone or tablet.
+    target: "sidebar-float",
+    titleKey: "onboarding.floatPanels.title",
+    bodyKey: "onboarding.floatPanels.body",
+    phoneBodyKey: "onboarding.floatPanels.phoneBody",
+    side: "right",
+    openSidebar: true,
+    sprite: { pose: "point-middle" },
   },
   {
     target: "panel-characters",
@@ -127,38 +175,6 @@ const STEPS: TourStep[] = [
     sprite: { pose: "point-up", flip: true },
   },
   {
-    target: "sidebar-toggle",
-    title: "Chats",
-    body: "Now let's open the Chats tab. This is where your Conversations, Roleplays, and Games live. You can create new chats, switch between them, and manage them here.",
-    side: "right",
-    openSidebar: true,
-    sprite: { pose: "point-middle" },
-  },
-  {
-    target: "chat-mode-conversation",
-    title: "Conversation Mode",
-    body: "Conversation mode is like chatting via DMs or groups on Discord. Use it for general texting with your characters. Mind that they have their lives, can trade selfies with you and even message you on their own!",
-    side: "right",
-    chatMode: "conversation",
-    sprite: { pose: "point-middle" },
-  },
-  {
-    target: "chat-mode-roleplay",
-    title: "Roleplay Mode",
-    body: "Roleplay mode is for roleplaying scenes and immersive stories. It supports richer narration, lorebooks, agents, long-time memory systems, author's notes, trackers, and co-writing controls.",
-    side: "right",
-    chatMode: "roleplay",
-    sprite: { pose: "point-middle" },
-  },
-  {
-    target: "chat-mode-game",
-    title: "Game Mode",
-    body: "Game mode turns the chat into a cinematic RPG-style adventure with an AI Game Master. Sit back and enjoy the game, having party members, goals, maps, dice rolls, session history, journals, combat, and custom HUD widgets.",
-    side: "right",
-    chatMode: "game",
-    sprite: { pose: "point-middle" },
-  },
-  {
     target: "home-hub",
     titleKey: "onboarding.homeHub.title",
     bodyKey: "onboarding.homeHub.body",
@@ -212,7 +228,7 @@ const STEPS: TourStep[] = [
   },
 ];
 
-// ─── Spotlight overlay helpers ────────────────
+// Spotlight overlay helpers
 
 interface Rect {
   top: number;
@@ -292,13 +308,39 @@ function isTopbarTourTarget(target: string | null): boolean {
   return target === "sidebar-toggle" || isPanelTourTarget(target);
 }
 
-function isChatModeTourTarget(target: string | null): boolean {
-  return target?.startsWith("chat-mode-") ?? false;
+/** Inside Chats in the sidebar: its mode tabs and its header's Float button (#10224). */
+function isInChatsTourTarget(target: string | null): boolean {
+  return target === "sidebar-float" || (target?.startsWith("chat-mode-") ?? false);
 }
 
-// ─── Tooltip position ─────────────────────────
+// Tooltip position
 
-function computeTooltipStyle(rect: Rect, step: TourStep): React.CSSProperties {
+/** The docked desktop sidebar the card stays clear of: its side and width (none on a phone or tablet sheet). */
+interface TourSidebar {
+  side: "left" | "right";
+  width: number;
+}
+
+/**
+ * Mari points toward what the step shows. Point-up unflipped points up-left and point-middle left. The top-bar buttons
+ * are on the side Sidebar side names (`barSide`), on every device, and the card hangs from them toward the chat; Chats'
+ * mode tabs and Float button are inside the docked sidebar and the card sits beside it. Without a docked sidebar (a
+ * tablet's sheet) the other steps keep their own flip.
+ */
+function spriteFlipFor(step: TourStep, sidebar: TourSidebar | null, barSide: SidebarSide): boolean {
+  if (isTopbarTourTarget(step.target)) return barSide !== "left";
+  const flip = step.sprite?.flip ?? false;
+  if (!sidebar) return flip;
+  if (isInChatsTourTarget(step.target)) return sidebar.side === "right";
+  return flip;
+}
+
+function computeTooltipStyle(
+  rect: Rect,
+  step: TourStep,
+  sidebar: TourSidebar | null,
+  barSide: SidebarSide,
+): React.CSSProperties {
   const vw = getViewportWidth();
   const vh = getViewportHeight();
   const isMobile = vw < MOBILE_BREAKPOINT;
@@ -331,9 +373,15 @@ function computeTooltipStyle(rect: Rect, step: TourStep): React.CSSProperties {
     };
   }
 
-  if (isPanelTourTarget(step.target)) {
+  // Chats and the panel buttons sit on the sidebar's side of the top bar, on a tablet too: the card hangs under the
+  // button toward the chat, so it never covers the sidebar the step opens.
+  if (isTopbarTourTarget(step.target)) {
     const top = Math.max(topOffset, rect.top + rect.height + GAP);
-    const left = clampNumber(rect.left + rect.width - TOOLTIP_W, VIEWPORT_MARGIN, vw - TOOLTIP_W - VIEWPORT_MARGIN);
+    const left = clampNumber(
+      barSide === "left" ? rect.left : rect.left + rect.width - TOOLTIP_W,
+      VIEWPORT_MARGIN,
+      vw - TOOLTIP_W - VIEWPORT_MARGIN,
+    );
     return {
       position: "fixed",
       top,
@@ -346,24 +394,15 @@ function computeTooltipStyle(rect: Rect, step: TourStep): React.CSSProperties {
     };
   }
 
-  if (isTopbarTourTarget(step.target)) {
-    const top = topOffset;
-    const left = clampNumber(rect.left + rect.width + GAP, VIEWPORT_MARGIN, vw - TOOLTIP_W - VIEWPORT_MARGIN);
-    return {
-      position: "fixed",
-      top,
-      left,
-      width: TOOLTIP_W,
-      maxHeight: `${availableViewportHeight}px`,
-      overflowY: "auto",
-      overflowX: "hidden",
-      overscrollBehavior: "contain",
-    };
-  }
-
-  if (isChatModeTourTarget(step.target)) {
+  // The mode tabs and the Float button are inside Chats: the card sits beside the docked sidebar, on the chat's side.
+  if (isInChatsTourTarget(step.target)) {
     const top = Math.max(topOffset, rect.top);
-    const left = clampNumber(rect.left + rect.width + GAP, VIEWPORT_MARGIN, vw - TOOLTIP_W - VIEWPORT_MARGIN);
+    const besideSidebar = !sidebar
+      ? rect.left + rect.width + GAP
+      : sidebar.side === "left"
+        ? sidebar.width + GAP
+        : vw - sidebar.width - GAP - TOOLTIP_W;
+    const left = clampNumber(besideSidebar, VIEWPORT_MARGIN, vw - TOOLTIP_W - VIEWPORT_MARGIN);
     return {
       position: "fixed",
       top,
@@ -452,21 +491,28 @@ function TourCardContent({
   onNext,
   onSkip,
   pickerSlot,
+  flipSprite,
 }: {
   step: number;
   currentStep: TourStep;
   isLast: boolean;
   onNext: () => void;
   onSkip: () => void;
+  /** Mari faces what the step shows (spriteFlipFor). */
+  flipSprite: boolean;
   /** Extra interactive content rendered between the body and the progress dots */
   pickerSlot?: React.ReactNode;
 }) {
   const { t: localizeUi } = useUiTranslation();
   const localize = useLocalizedUiText();
   const { poses } = useMariAppearancePack();
-  // UX-06: the phone shell (landscape too) has no search field to point at; the same step tells the user about the pull-down.
+  // The phone shell (landscape too) has no search field to point at; the same step tells the user about the pull-down.
   const mobileShell = useMatchMedia(MOBILE_SHELL_MEDIA_QUERY);
-  const bodyKey = currentStep.phoneBodyKey && mobileShell ? currentStep.phoneBodyKey : currentStep.bodyKey;
+  // #10224: the Float button is only in the docked Chats header, on a screen where panels can float.
+  const floatAvailable = usePanelFloatAvailable();
+  const chatsFloating = useUIStore((s) => selectPanelFloat(s, "chats").presentation === "float");
+  const controlMissing = mobileShell || (currentStep.target === "sidebar-float" && (!floatAvailable || chatsFloating));
+  const bodyKey = currentStep.phoneBodyKey && controlMissing ? currentStep.phoneBodyKey : currentStep.bodyKey;
   const localizedBody = bodyKey
     ? localizeUi(bodyKey, { mod: formatShortcutKey("Mod") })
     : localize(currentStep.body ?? "");
@@ -481,7 +527,7 @@ function TourCardContent({
             {...mariImgLoading(MARI_ASSET_TIER.poses[currentStep.sprite.pose])}
             alt={localizeUi("ui.onboarding.tourcardcontent.professorMari")}
             className="h-32 max-h-[15vh] w-auto object-contain drop-shadow-lg [image-rendering:pixelated]"
-            style={currentStep.sprite.flip ? { transform: "scaleX(-1)" } : undefined}
+            style={flipSprite ? { transform: "scaleX(-1)" } : undefined}
             draggable={false}
           />
         </div>
@@ -542,7 +588,7 @@ function TourCardContent({
   );
 }
 
-// ─── Main component ───────────────────────────
+// Main component
 
 export function OnboardingTutorial() {
   const hasCompleted = useUIStore((s) => s.hasCompletedOnboarding);
@@ -573,9 +619,14 @@ function OnboardingTutorialInner() {
 
   const currentStep = STEPS[step];
   const isLast = step === STEPS.length - 1;
+  const sidebarSide = useUIStore((s) => s.sidebarSide);
+  const sharedSidebarWidth = useUIStore(selectSharedSidebarWidth);
+  const tourSidebar: TourSidebar | null = isMobileShellViewport()
+    ? null
+    : { side: sidebarSide, width: sharedSidebarWidth };
   const targetRect = spotlightRects.find((rect) => rect.target === currentStep.target) ?? null;
 
-  // ── Documentation-language picker (final step) ──
+  // Documentation-language picker (final step)
   const { data: docsLanguageStatus } = useDocsLanguage();
   const queryClient = useQueryClient();
   const [docsLanguagePick, setDocsLanguagePick] = useState<string | null>(null);
@@ -595,7 +646,7 @@ function OnboardingTutorialInner() {
     docsLanguageStatus?.configured || !uiMatchedDocsLanguage ? activeDocsLanguage : uiMatchedDocsLanguage;
   const effectiveDocsLanguagePick = docsLanguagePick ?? suggestedDocsLanguage;
 
-  useDialogFocusScope(!modal, cardRef, undefined, undefined, "[data-language-picker-portal]");
+  useDialogFocusScope(!modal, cardRef, undefined, undefined, "[data-chat-floating-panel]");
 
   /**
    * Commit the picked docs language when the tour completes via "Get Started".
@@ -619,7 +670,7 @@ function OnboardingTutorialInner() {
       .then((status) => {
         queryClient.setQueryData(docsLanguageKeys.status(), status);
         // "docs" mirrors docsKeys.all in use-docs.ts — every docs query refetches.
-        void queryClient.invalidateQueries({ queryKey: ["docs"] });
+        void queryClient.invalidateQueries({ queryKey: docsKeys.all });
         toast.success(localizeUi("settings.application.docsLanguage.switched", { language: label }));
       })
       .catch((err: unknown) => {
@@ -638,7 +689,7 @@ function OnboardingTutorialInner() {
     return () => window.removeEventListener("resize", updateViewportMode);
   }, []);
 
-  // ── Side-effects when step changes ──
+  // Side-effects when step changes
   useEffect(() => {
     if (currentStep.openHome) {
       closeAllDetails();
@@ -705,11 +756,7 @@ function OnboardingTutorialInner() {
 
   const finish = useCallback(() => {
     // A new user has just met this release in the tour, so What's New must not open right after it.
-    try {
-      window.localStorage.setItem(WHATS_NEW_SEEN_VERSION_KEY, APP_VERSION);
-    } catch {
-      // Storage may be unavailable in private or restricted browser contexts.
-    }
+    rememberAnnouncementWasShown();
     setCompleted(true);
     trackAchievement.mutate("tutorial_completed");
   }, [setCompleted, trackAchievement]);
@@ -717,6 +764,9 @@ function OnboardingTutorialInner() {
   const handleTutorialKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
       if (event.key !== "Escape" || event.defaultPrevented || useUIStore.getState().modal) return;
+      // A picker window opened from the card is portaled out of it (a phone sheet closes itself on Escape);
+      // its key must not end the tour.
+      if (event.target instanceof Node && !event.currentTarget.contains(event.target)) return;
       finish();
     },
     [finish],
@@ -765,7 +815,7 @@ function OnboardingTutorialInner() {
   ) : undefined;
 
   return (
-    <div className="mari-chrome-token-scope pointer-events-none fixed inset-0 z-[9999]">
+    <div className="mari-chrome-token-scope pointer-events-none fixed inset-0 z-(--mari-layer-popup)">
       {/* Pulsing highlight rings around the current target elements */}
       {!isMobileViewport &&
         spotlightRects.map((rect) => (
@@ -813,6 +863,7 @@ function OnboardingTutorialInner() {
                 onNext={next}
                 onSkip={finish}
                 pickerSlot={pickerSlot}
+                flipSprite={spriteFlipFor(currentStep, tourSidebar, sidebarSide)}
               />
             </motion.div>
           </AnimatePresence>
@@ -831,7 +882,7 @@ function OnboardingTutorialInner() {
             onKeyDown={handleTutorialKeyDown}
             aria-label={dialogLabel}
             data-component="OnboardingTutorial.Card"
-            style={computeTooltipStyle(targetRect!, currentStep)}
+            style={computeTooltipStyle(targetRect!, currentStep, tourSidebar, sidebarSide)}
           >
             <TourCardContent
               step={step}
@@ -840,6 +891,7 @@ function OnboardingTutorialInner() {
               onNext={next}
               onSkip={finish}
               pickerSlot={pickerSlot}
+              flipSprite={spriteFlipFor(currentStep, tourSidebar, sidebarSide)}
             />
           </motion.div>
         </AnimatePresence>

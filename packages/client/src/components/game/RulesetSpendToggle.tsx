@@ -1,24 +1,19 @@
 import { useTranslation } from "react-i18next";
+import { readStoredText, removeStoredValue, writeStoredText } from "../../lib/stored-settings";
 import { cn } from "../../lib/utils";
+import { Checkbox } from "../ui/Checkbox";
 
 const SPEND_CHOICE_KEY = "marinara.combat.chooseSpends";
 
 /** Whether this browser's player last chose to pick their own symbol spends (1.382). */
 export function readSpendChoice(): boolean {
-  try {
-    return window.localStorage.getItem(SPEND_CHOICE_KEY) === "1";
-  } catch {
-    return false;
-  }
+  return readStoredText(SPEND_CHOICE_KEY) === "1";
 }
 
+/** A browser that keeps nothing asks again next fight. */
 export function writeSpendChoice(choose: boolean): void {
-  try {
-    if (choose) window.localStorage.setItem(SPEND_CHOICE_KEY, "1");
-    else window.localStorage.removeItem(SPEND_CHOICE_KEY);
-  } catch {
-    // A browser that keeps nothing asks again next fight.
-  }
+  if (choose) writeStoredText(SPEND_CHOICE_KEY, "1");
+  else removeStoredValue(SPEND_CHOICE_KEY);
 }
 
 /** The player picks what their own symbol throws buy (1.382), or leaves it to the Engine, which
@@ -43,8 +38,7 @@ export function RulesetSpendToggle({
         className,
       )}
     >
-      <input
-        type="checkbox"
+      <Checkbox
         checked={choose}
         disabled={locked}
         onChange={(event) => onChange(event.target.checked)}

@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
-import { randomUUID } from "crypto";
-import { join } from "path";
+import { isRecord } from "../utils/large-json.js";
+import { readBackgroundLibraryOrganizationFile } from "../platform/background-library-organization-file.js";
+
+export { writeBackgroundLibraryOrganization } from "../platform/background-library-organization-file.js";
 
 export type BackgroundLibraryFolder = {
   id: string;
@@ -15,10 +16,6 @@ export type BackgroundLibraryOrganization = {
   /** Background ids the user starred. Independent of the Roleplay default background. */
   favorites: string[];
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
 
 function normalizedTimestamp(value: unknown, fallback: string): string {
   if (typeof value !== "string") return fallback;
@@ -72,31 +69,8 @@ export function normalizeBackgroundLibraryOrganization(value: unknown): Backgrou
   return { folders, assignments, favorites };
 }
 
-const organizationPath = (backgroundsDir: string) => join(backgroundsDir, "organization.json");
-
 export function readBackgroundLibraryOrganization(backgroundsDir: string): BackgroundLibraryOrganization {
-  const path = organizationPath(backgroundsDir);
-  if (!existsSync(path)) return normalizeBackgroundLibraryOrganization(undefined);
-  try {
-    return normalizeBackgroundLibraryOrganization(JSON.parse(readFileSync(path, "utf-8")));
-  } catch {
-    return normalizeBackgroundLibraryOrganization(undefined);
-  }
-}
-
-export function writeBackgroundLibraryOrganization(
-  backgroundsDir: string,
-  organization: BackgroundLibraryOrganization,
-): void {
-  mkdirSync(backgroundsDir, { recursive: true });
-  const path = organizationPath(backgroundsDir);
-  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporaryPath, JSON.stringify(organization, null, 2), "utf-8");
-    renameSync(temporaryPath, path);
-  } finally {
-    if (existsSync(temporaryPath)) unlinkSync(temporaryPath);
-  }
+  return normalizeBackgroundLibraryOrganization(readBackgroundLibraryOrganizationFile(backgroundsDir));
 }
 
 export function removeBackgroundFolder(

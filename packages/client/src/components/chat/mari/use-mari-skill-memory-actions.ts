@@ -4,13 +4,15 @@ import {
   MariWorkspaceSkillDetail,
   MariInstructionMutationResponse,
 } from "@marinara-engine/shared";
-import { RefObject, Dispatch, SetStateAction, useCallback, ChangeEvent } from "react";
+import { Dispatch, SetStateAction, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "../../../lib/api-client";
 import { ProfessorMariWorkspaceDestination } from "../../../lib/professor-mari-workspace-navigation";
 import { MemoryDraftState, SkillDraftState } from "../MariPanelControls";
 import { WorkspaceSkillMutationResponse, NEW_SKILL_CONTENT } from "./mari-chat-helpers";
+import { showConfirmDialog } from "../../../lib/app-dialogs";
+import { pickFiles } from "../../../lib/pick-files";
 
 /** The Skills and Memories panels' actions: create, upload, save, toggle and delete (#4851 for memories). */
 type MariSkillMemoryActionsInput = {
@@ -18,7 +20,6 @@ type MariSkillMemoryActionsInput = {
   loadSkills: () => Promise<void>;
   memories: MariInstructionDetail[];
   memoryDraft: MemoryDraftState;
-  memoryFileInputRef: RefObject<HTMLInputElement | null>;
   refreshWorkspaceStatus: (shouldApply?: () => boolean) => Promise<MariWorkspaceStatus>;
   selectedMemory: MariInstructionDetail | null;
   selectedSkill: MariWorkspaceSkillDetail | null;
@@ -28,7 +29,6 @@ type MariSkillMemoryActionsInput = {
   setSkillsSaving: Dispatch<SetStateAction<boolean>>;
   setWorkspaceDestination: Dispatch<SetStateAction<ProfessorMariWorkspaceDestination>>;
   skillDraft: SkillDraftState;
-  skillFileInputRef: RefObject<HTMLInputElement | null>;
   skills: MariWorkspaceSkillDetail[];
 };
 
@@ -37,7 +37,6 @@ export function useMariSkillMemoryActions({
   loadSkills,
   memories,
   memoryDraft,
-  memoryFileInputRef,
   refreshWorkspaceStatus,
   selectedMemory,
   selectedSkill,
@@ -47,7 +46,6 @@ export function useMariSkillMemoryActions({
   setSkillsSaving,
   setWorkspaceDestination,
   skillDraft,
-  skillFileInputRef,
   skills,
 }: MariSkillMemoryActionsInput) {
   const { t: localizeUi } = useTranslation();
@@ -82,14 +80,9 @@ export function useMariSkillMemoryActions({
     });
   }, [createSkillFromContent, localizeUi]);
 
-  const handleSkillUploadClick = useCallback(() => {
-    skillFileInputRef.current?.click();
-  }, [skillFileInputRef]);
-
-  const handleSkillFileChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.currentTarget.files?.[0] ?? null;
-      event.currentTarget.value = "";
+  const handleSkillFile = useCallback(
+    (files: FileList) => {
+      const file = files[0];
       if (!file) return;
       void file
         .text()
@@ -101,6 +94,10 @@ export function useMariSkillMemoryActions({
     },
     [createSkillFromContent, localizeUi],
   );
+
+  const handleSkillUploadClick = useCallback(() => {
+    pickFiles({ accept: ".md,.txt,text/markdown,text/plain", onSelect: handleSkillFile });
+  }, [handleSkillFile]);
 
   const handleSaveSkill = useCallback(async () => {
     // A built-in skill ships with the app; its panel hides the save control and the server refuses
@@ -162,7 +159,12 @@ export function useMariSkillMemoryActions({
     async (id: string) => {
       const skill = skills.find((entry) => entry.id === id);
       if (!skill || skill.origin === "builtin") return;
-      if (!window.confirm(localizeUi("ui.chat.homeprofessormarichat.deleteValue1", { value1: skill.name }))) return;
+      if (
+        !(await showConfirmDialog({
+          message: localizeUi("ui.chat.homeprofessormarichat.deleteValue1", { value1: skill.name }),
+        }))
+      )
+        return;
       setSkillsSaving(true);
       try {
         await api.delete(`/professor-mari/workspace/skills/${id}`);
@@ -212,14 +214,9 @@ export function useMariSkillMemoryActions({
     });
   }, [createMemory, localizeUi]);
 
-  const handleMemoryUploadClick = useCallback(() => {
-    memoryFileInputRef.current?.click();
-  }, [memoryFileInputRef]);
-
-  const handleMemoryFileChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.currentTarget.files?.[0] ?? null;
-      event.currentTarget.value = "";
+  const handleMemoryFile = useCallback(
+    (files: FileList) => {
+      const file = files[0];
       if (!file) return;
       // A memory's content is capped server-side at 20k CHARS. UTF-8 chars are up to 4 bytes, so use a
       // generous byte ceiling just to avoid reading a huge file, then validate the exact character
@@ -249,6 +246,10 @@ export function useMariSkillMemoryActions({
     },
     [createMemory, localizeUi],
   );
+
+  const handleMemoryUploadClick = useCallback(() => {
+    pickFiles({ accept: ".md,.txt,text/markdown,text/plain", onSelect: handleMemoryFile });
+  }, [handleMemoryFile]);
 
   const handleSaveMemory = useCallback(async () => {
     if (!selectedMemory) return;
@@ -308,7 +309,12 @@ export function useMariSkillMemoryActions({
     async (id: string) => {
       const memory = memories.find((entry) => entry.id === id);
       if (!memory) return;
-      if (!window.confirm(localizeUi("ui.chat.homeprofessormarichat.deleteValue1", { value1: memory.name }))) return;
+      if (
+        !(await showConfirmDialog({
+          message: localizeUi("ui.chat.homeprofessormarichat.deleteValue1", { value1: memory.name }),
+        }))
+      )
+        return;
       setMemoriesSaving(true);
       try {
         await api.delete(`/professor-mari/workspace/instructions/${id}`);
@@ -327,13 +333,11 @@ export function useMariSkillMemoryActions({
   return {
     handleNewSkill,
     handleSkillUploadClick,
-    handleSkillFileChange,
     handleSaveSkill,
     handleToggleSkill,
     handleDeleteSkill,
     handleNewMemory,
     handleMemoryUploadClick,
-    handleMemoryFileChange,
     handleSaveMemory,
     handleToggleMemoryEnabled,
     handleToggleMemoryPersistent,

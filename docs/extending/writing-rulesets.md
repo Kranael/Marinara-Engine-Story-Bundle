@@ -39,7 +39,7 @@ All five are described in full under [Resolution kinds](ruleset-checks.md#resolu
 
 A mechanic that does not fit these shapes, such as opposed pools, cannot be written in a ruleset file. It needs a new resolution kind inside the Engine, which is a code contribution with tests. If your system needs one, open a feature request on the Engine repository and describe the mechanic with a few worked rolls. Those rolls become the tests.
 
-Game Mode resolves a fight with either Marinara's own combat or your ruleset's rules. An optional `battle` block lends Marinara's combat the numbers on your character sheets: see [Battles](ruleset-combat.md#battles-lending-the-sheet-to-marinaras-combat). An optional `combat` block defines how the ruleset resolves the fight itself: see [Combat](ruleset-combat.md#combat-a-fight-your-own-rules-resolve). The game's Combat Preference selects the Classic presentation or, when the ruleset defines distance, a Tactical battlefield. A ruleset can limit which of these its games use with `combat.styles` (see [Which styles a game may play](ruleset-combat.md#combat-a-fight-your-own-rules-resolve)).
+Game Mode resolves a fight with either Marinara's own combat or your ruleset's rules. An optional `battle` block lends Marinara's combat the numbers on your character sheets: see [Battles](ruleset-combat.md#battles-lending-the-sheet-to-marinaras-combat). An optional `combat` block defines how the ruleset resolves the fight itself: see [Combat](ruleset-combat.md#combat-a-fight-your-own-rules-resolve). The game's Combat Preference selects the Turn-Based presentation or, when the ruleset defines distance, a Tactical battlefield. A ruleset can limit which of these its games use with `combat.styles` (see [Which styles a game may play](ruleset-combat.md#combat-a-fight-your-own-rules-resolve)).
 
 ## Parts of the file
 
@@ -80,7 +80,7 @@ This page covers starting, trying and sharing a ruleset. The other pages cover o
 
 ## Try your ruleset
 
-Before you start, turn on **Allow custom Agent imports** under **Settings → Advanced → Danger Zone**. Imported rulesets use the same safety switch as imported agents, so it is off until you turn it on. Importing also needs localhost access or the admin secret (**Settings → Advanced → Admin Access**).
+Before you start, turn on **Allow custom Agent imports** under **Settings → Advanced → Danger Zone**. Imported rulesets use the same safety switch as imported agents, so it is off until you turn it on. Importing also needs localhost access or the admin secret (**Settings → Advanced → Server & Updates → Admin Access**).
 
 1. Open the **Agents** panel and choose the **Import agents** button (the download icon in the row of buttons at the top of the panel).
 2. Pick **Game Mode ruleset** and choose your JSON file, or a ruleset package file ending in `.ruleset.json` (see [Sharing your ruleset](#sharing-your-ruleset)).

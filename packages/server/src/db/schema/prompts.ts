@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Schema: Prompt Presets, Groups, Sections & Choices
-// ──────────────────────────────────────────────
 import { fileTable, text, integer } from "../file-schema.js";
 
 export const promptPresets = fileTable("prompt_presets", {
@@ -12,6 +9,8 @@ export const promptPresets = fileTable("prompt_presets", {
   conversationPrompt: text("conversation_prompt").notNull().default(""),
   /** Game-mode GM prompt template */
   gamePrompt: text("game_prompt").notNull().default(""),
+  /** JSON of the Game Mode story settings this preset carries (GamePresetStorySettings); empty = none */
+  gameStorySettings: text("game_story_settings").notNull().default(""),
   /** JSON array of section IDs in order */
   sectionOrder: text("section_order").notNull().default("[]"),
   /** JSON array of group IDs in order */
@@ -30,7 +29,6 @@ export const promptPresets = fileTable("prompt_presets", {
   defaultChoices: text("default_choices").notNull().default("{}"),
   /** Whether this is the built-in default preset */
   isDefault: text("is_default").notNull().default("false"),
-  /** Author of this preset */
   author: text("author").notNull().default(""),
   /** Reserved identifier for Engine-owned presets; never accepted from user input. */
   systemKey: text("system_key").notNull().default(""),
@@ -66,7 +64,6 @@ export const promptSections = fileTable("prompt_sections", {
     .default("system"),
   enabled: text("enabled").notNull().default("true"),
   isMarker: text("is_marker").notNull().default("false"),
-  /** Group this section belongs to */
   groupId: text("group_id"),
   /** JSON MarkerConfig for marker sections */
   markerConfig: text("marker_config"),

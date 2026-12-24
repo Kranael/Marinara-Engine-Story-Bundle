@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { startFakeProvider } from "./fixtures/fake-provider.js";
 
 const dataDir = mkdtempSync(join(tmpdir(), "marinara-chat-branch-lineage-"));
 const fileStorageDir = join(dataDir, "storage");
@@ -103,6 +103,71 @@ try {
   assert.equal(emptyBranch.metadata.branchParentChatId, empty.id);
   assert.equal(emptyBranch.metadata.branchParentMessageId, null);
   assert.equal(emptyBranch.metadata.branchMessageId, null);
+
+  // Long-term memory's optional chatBranched notice: sees the finished copy, and never fails the branch.
+  const { registerCapabilityService } =
+    await import("../../packages/server/src/services/capability-packages/capability-service-registry.service.js");
+  const branchNotices: Array<{ chatId: string; parentChatId: string; copied: string[]; parent: unknown }> = [];
+  let noticeMode: "record" | "throw" | "hang" = "record";
+  const releaseNotice = registerCapabilityService(
+    "long-term-memory:runtime",
+    {
+      async chatBranched(input: { chatId: string; parentChatId: string }) {
+        if (noticeMode === "throw") throw new Error("chatBranched fixture failed");
+        if (noticeMode === "hang") return new Promise<void>(() => undefined);
+        const copied = await app!.inject({ method: "GET", url: `/api/chats/${input.chatId}/messages` });
+        const chat = await app!.inject({ method: "GET", url: `/api/chats/${input.chatId}` });
+        branchNotices.push({
+          ...input,
+          copied: copied.json().map((message: { content: string }) => message.content),
+          parent: chat.json().metadata.branchParentChatId,
+        });
+      },
+    },
+    { hostOnly: true },
+  );
+  try {
+    const noticed = await app.inject({
+      method: "POST",
+      url: `/api/chats/${root.id}/branch`,
+      payload: { upToMessageId: middle.id },
+    });
+    assert.equal(noticed.statusCode, 200);
+    assert.deepEqual(branchNotices, [
+      {
+        chatId: noticed.json().id,
+        parentChatId: root.id,
+        copied: ["before fork", "fork here"],
+        parent: root.id,
+      },
+    ]);
+    noticeMode = "throw";
+    assert.equal(
+      (await app.inject({ method: "POST", url: `/api/chats/${root.id}/branch`, payload: {} })).statusCode,
+      200,
+      "a throwing chatBranched must not fail the branch",
+    );
+    noticeMode = "hang";
+    const hangStarted = Date.now();
+    assert.equal(
+      (await app.inject({ method: "POST", url: `/api/chats/${root.id}/branch`, payload: {} })).statusCode,
+      200,
+      "a chatBranched that never resolves must not hold the branch past the cap",
+    );
+    assert.ok(Date.now() - hangStarted < 8_000);
+  } finally {
+    releaseNotice();
+  }
+  const withoutMethod = registerCapabilityService("long-term-memory:runtime", {}, { hostOnly: true });
+  try {
+    assert.equal(
+      (await app.inject({ method: "POST", url: `/api/chats/${root.id}/branch`, payload: {} })).statusCode,
+      200,
+      "a service without chatBranched branches as before",
+    );
+  } finally {
+    withoutMethod();
+  }
 
   const chatStorage = (await import("../../packages/server/src/services/storage/chats.storage.js")).createChatsStorage(
     db,
@@ -381,7 +446,7 @@ try {
   });
   const postGenerationBranchMetadata = JSON.parse((await chatStorage.getById(preparedBranch.id))!.metadata);
   assert.deepEqual(
-    postGenerationBranchMetadata.summaryEntries,
+    await chatStorage.getSummaryEntries(preparedBranch.id),
     [],
     "a deliberately deleted automatic Chat Summary must not be recreated after branching",
   );
@@ -478,9 +543,18 @@ try {
   assert.equal(preparedTranscript.statusCode, 200);
   const importedPrepared = await importSTChat(preparedTranscript.body, db, { mode: "roleplay" });
   assert.equal(importedPrepared.success, true);
-  const importedPreparedStatus = await memoryService.status(importedPrepared.chatId!);
-  assert.equal(importedPreparedStatus.job.status, "idle", "transcript imports still require their own preparation");
-  assert.equal(importedPreparedStatus.settings.knowledgeConfirmed, false);
+  // The import keeps the exported preparation; it indexes the memories in the background, as Reindex does.
+  let importedPreparedStatus = await memoryService.status(importedPrepared.chatId!);
+  for (
+    let attempt = 0;
+    attempt < 100 && (!importedPreparedStatus.job.id || importedPreparedStatus.job.status === "running");
+    attempt++
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    importedPreparedStatus = await memoryService.status(importedPrepared.chatId!);
+  }
+  assert.equal(importedPreparedStatus.job.status, "ready", "a transcript import recalls without preparing again");
+  assert.equal(importedPreparedStatus.settings.knowledgeConfirmed, true);
 
   await chatStorage.updateMessageContent(preparedMessages[0].id, "The earlier compass source was edited.");
   const editedSourceBranchResponse = await app.inject({
@@ -1097,10 +1171,8 @@ try {
 
   // Exercise the actual scene planner/provider boundary, not just metadata persistence.
   const requests: Array<{ messages: Array<{ content: string }> }> = [];
-  const provider = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+  const provider = await startFakeProvider((_req, res, raw) => {
+    requests.push(JSON.parse(raw));
     res.writeHead(200, { "content-type": "application/json" });
     res.end(
       JSON.stringify({
@@ -1109,9 +1181,6 @@ try {
     );
   });
   try {
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
-    const address = provider.address();
-    assert.ok(address && typeof address !== "string");
     const connection = await app.inject({
       method: "POST",
       url: "/api/connections",
@@ -1119,7 +1188,7 @@ try {
         name: "Scene planner fixture",
         provider: "custom",
         model: "fixture",
-        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        baseUrl: `${provider.origin}/v1`,
       },
     });
     assert.equal(connection.statusCode, 200, connection.body);
@@ -1202,7 +1271,7 @@ try {
       );
     }
   } finally {
-    await new Promise<void>((resolve) => provider.close(() => resolve()));
+    await provider.close();
   }
 
   const distinctSceneGroupId = "scene-owned-branch-group";

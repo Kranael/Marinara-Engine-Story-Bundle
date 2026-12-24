@@ -1,3 +1,4 @@
+import { decryptCustomHeaders } from "../../utils/stored-secrets.js";
 import {
   VIDEO_DEFAULTS_STORAGE_KEY,
   createDefaultVideoGenerationProfile,
@@ -14,6 +15,7 @@ import {
   type VideoReferencePublicUploadOptions,
 } from "./video-generation.js";
 import { getSceneVideoPromptLimits, type SceneVideoPromptLimits } from "./prompt-context.js";
+import { parseJsonRecord } from "../../utils/large-json.js";
 
 const DEFAULT_GEMINI_OMNI_MODEL = "gemini-omni-flash-preview";
 const DEFAULT_GEMINI_OMNI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
@@ -57,6 +59,8 @@ export interface GameVideoRuntime {
   comfyWorkflow?: string;
   comfyLoras: VideoGenerationDefaultsProfile["comfyui"]["loras"];
   comfyFps?: number;
+  /** Non-secret extra HTTP headers for local-backend requests (ComfyUI, SwarmUI). */
+  customHeaders?: Record<string, string>;
   /** Model-specific Atlas Cloud inputs saved for the connection's selected model. */
   atlasModelOptions?: Record<string, unknown>;
   resolution?: VideoResolution;
@@ -69,23 +73,8 @@ export interface GameVideoRuntime {
   hasStoredDefaults: boolean;
 }
 
-function parseDefaultParametersRoot(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  let parsed: unknown = raw;
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed) as unknown;
-    } catch {
-      return {};
-    }
-  }
-  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-    ? { ...(parsed as Record<string, unknown>) }
-    : {};
-}
-
 export function resolveGameVideoRuntime(connection: VideoRuntimeConnection): GameVideoRuntime {
-  const defaultsRoot = parseDefaultParametersRoot(connection.defaultParameters);
+  const defaultsRoot = parseJsonRecord(connection.defaultParameters);
   const hasStoredDefaults = Object.prototype.hasOwnProperty.call(defaultsRoot, VIDEO_DEFAULTS_STORAGE_KEY);
   const videoDefaults = hasStoredDefaults
     ? normalizeVideoGenerationProfile(defaultsRoot[VIDEO_DEFAULTS_STORAGE_KEY]).profile
@@ -193,6 +182,7 @@ export function resolveGameVideoRuntime(connection: VideoRuntimeConnection): Gam
     comfyWorkflow: connection.comfyuiWorkflow || undefined,
     comfyLoras: isComfyUi ? videoDefaults.comfyui.loras : [],
     comfyFps: isComfyUi ? videoDefaults.comfyui.fps : undefined,
+    customHeaders: decryptCustomHeaders(videoDefaults.customHeaders),
     atlasModelOptions: isAtlas
       ? videoDefaults.atlas.modelOptions[connection.model?.trim() || DEFAULT_ATLAS_CLOUD_VIDEO_MODEL]
       : undefined,

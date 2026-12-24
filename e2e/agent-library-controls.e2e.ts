@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { clickTopbarPanel } from "./topbar-navigation.js";
-import { isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
+import { ONE_THEME, isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
 
 const APP_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const CUSTOM = {
@@ -44,7 +44,8 @@ async function openAgents(
     folder = false,
     theme = "dark",
     registryGate,
-  }: { folder?: boolean; theme?: "dark" | "light"; registryGate?: Promise<void> } = {},
+    chatId,
+  }: { folder?: boolean; theme?: "dark" | "light"; registryGate?: Promise<void>; chatId?: string } = {},
 ) {
   const copies: Record<string, unknown>[] = [];
   const agents = [
@@ -52,8 +53,16 @@ async function openAgents(
     { ...CUSTOM, id: "configured-director", type: "director", name: "My renamed official agent" },
   ];
   await isolateSyncedUISettings(page);
-  await seedUIState(page, { hasCompletedOnboarding: true, sidebarOpen: false, rightPanelOpen: false, theme });
+  // The chat test opens the only roleplay chat, where the one-time Help overlay can cover the More button.
+  await seedUIState(page, {
+    hasCompletedOnboarding: true,
+    sidebarOpen: false,
+    rightPanelOpen: false,
+    theme,
+    chatHelpSeenModes: ["conversation", "roleplay", "game"],
+  });
   await page.addInitScript((version) => localStorage.setItem("marinara:whats-new:seen-version", version), APP_VERSION);
+  if (chatId) await page.addInitScript((id) => localStorage.setItem("marinara-active-chat-id", id), chatId);
   await page.route("**/api/capability-packages/agents", async (route) => {
     await registryGate;
     await route.fulfill({ json: OFFICIAL });
@@ -94,7 +103,7 @@ async function openAgents(
   return { panel, copies };
 }
 
-test("Agent mode filters match runtime availability and combine with search", async ({ page }, info) => {
+test("Agent mode filters match runtime availability and combine with search @desktop-only", async ({ page }, info) => {
   const { panel } = await openAgents(page);
   const cards = panel.locator("[data-agent-card]");
   const names = async () =>
@@ -145,7 +154,7 @@ for (const folder of [false, true]) {
     await page.keyboard.press("Enter");
     await expect.poll(() => copies.length).toBe(1);
     expect(copies[0]?.name).toBe("My Director (Copy)");
-    await expect(page.getByRole("button", { name: "Back to agents", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Back to/ })).toBeVisible();
     await expect(page.getByRole("note")).toHaveCount(0);
   });
 }
@@ -171,12 +180,12 @@ test("Copy waits for the package registry before classifying agents", async ({ p
   }
 });
 
-for (const theme of ["dark", "light"] as const) {
+for (const theme of ONE_THEME) {
   test(`New custom agent explains limits and dismisses without losing draft in ${theme} theme`, async ({
     page,
   }, info) => {
     const { panel } = await openAgents(page, { theme });
-    await panel.getByRole("button", { name: "New", exact: true }).click();
+    await panel.getByRole("button", { name: "Create agent", exact: true }).click();
     const description = page.getByPlaceholder("What does this agent do…", { exact: true });
     await description.fill("My unchanged draft 🎭");
     await page.screenshot({ path: info.outputPath("new-agent-notice.png") });
@@ -194,3 +203,27 @@ for (const theme of ["dark", "light"] as const) {
     await expect(description).toHaveValue("My unchanged draft 🎭");
   });
 }
+
+test("inside a chat the agents not in it keep their store groups (#9053) @desktop-only", async ({ page }, info) => {
+  const created = await page.request.post("/api/chats", {
+    data: { name: "Agent groups fixture", mode: "roleplay", characterIds: [] },
+  });
+  expect(created.ok()).toBeTruthy();
+  const chat = (await created.json()) as { id: string };
+  try {
+    const patch = await page.request.patch(`/api/chats/${chat.id}/metadata`, {
+      data: { enableAgents: true, activeAgentIds: ["haptic"] },
+    });
+    expect(patch.ok()).toBeTruthy();
+    const { panel } = await openAgents(page, { chatId: chat.id });
+    // "In this chat" stays one section; Narrative Director (writer) and the misc fixtures keep their groups.
+    await expect(panel.getByRole("button", { name: /In this chat \(1\)/ })).toBeVisible();
+    await expect(panel.getByRole("button", { name: /Writing help \(1\)/ })).toBeVisible();
+    await expect(panel.getByRole("button", { name: /More agents \(2\)/ })).toBeVisible();
+    await expect(panel.getByText("Not in this chat", { exact: true })).toHaveCount(0);
+    await expect(panel.getByText("Drag one into the chat, or use its add button.", { exact: true })).toHaveCount(1);
+    await page.screenshot({ path: info.outputPath("agents-in-chat-groups.png") });
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+  }
+});

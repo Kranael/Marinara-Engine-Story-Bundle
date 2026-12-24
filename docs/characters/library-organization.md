@@ -16,6 +16,10 @@ The full library keeps your selected card, sort order and scroll position when y
 
 Each row shows the avatar, name, an optional title line, the creator and version, up to 3 tags, and a rough token estimate. A small star badge marks a favorite. Hover a row to see **Duplicate** and **Delete**. If you have many characters, click **Load more** at the bottom to load the next page.
 
+### Float the Characters panel (computer)
+
+Click **Float Characters** in the panel's header (the picture-in-picture button), or pull the header firmly, to open the panel in its own window beside your work. Stretched wide, the list shows its rows in two columns, and three in a very wide window. Moving, docking and closing work as for Settings: see [Float a panel beside your work](../settings/settings-overview.md#float-a-panel-beside-your-work-computer).
+
 ## Search
 
 Type in the search box at the top. The placeholder reads **Search characters/tags**. Plain text matches a character's name, title, description and tags, ignoring case. Typing `knight` shows every character with "knight" in any of those.
@@ -42,6 +46,10 @@ Pick an order in the sort dropdown next to the search box.
 | **Newest** | Most recently created first. |
 | **Oldest** | Oldest created first. |
 | **Favorites** | Favorites first, then the rest. |
+| **Most tokens** | Largest cards first, by the estimated size shown on each row. Folders sort by their cards' total. |
+| **Fewest tokens** | Smallest cards first. |
+
+The size sorts help you find cards to slim down or flesh out. The count is an estimate of the card's own text, not a tokenizer count for your model. Personas, lorebooks and prompt presets offer the same two sorts.
 
 To set a manual order, drag a row up or down, or press <kbd>Alt</kbd>+<kbd>Up</kbd> or <kbd>Alt</kbd>+<kbd>Down</kbd> on a focused row. Either switches the sort to **Manual order**.
 
@@ -60,6 +68,20 @@ On a touch screen, press and hold a row to pick it up, then drag. A normal swipe
 To move several at once, hold one row and tap other rows with a second finger to carry them along as a stack. Then drop the stack on a folder.
 
 To delete a folder, hover it and click its trash button. A folder with characters asks you to confirm: **Delete "name"? Its N characters will stay in the library and move out of the folder.** An empty folder is removed at once. Deleting a folder never deletes the characters in it.
+
+### Folders inside folders
+
+A folder can hold other folders, up to six levels deep. For example, a **Fantasy** folder can hold one folder for each series. Folders nest the same way in the Characters, Personas, Lorebooks, Agents and Presets panels, in **Connections** and in the chat list.
+
+- To make a folder inside another, hover the folder, click **New subfolder** and type a name. In **Connections**, **New subfolder** and **Move folder** are in the folder's **⋯** menu.
+- To put a folder inside another, drag it onto that folder's name. Drop it above or below a folder instead to place it next to that folder, at the same level.
+- Or hover the folder, click **Move folder** and pick where it goes. **Top level** takes it out of every folder. Regex, tool and profile folders move this way only.
+
+Closing a folder hides the folders inside it. The number next to a folder counts what it and its subfolders hold. A search opens every folder on the way to a match. Pickers, such as the preset and lorebook pickers in a chat's settings, show subfolders under their folder too.
+
+Deleting a folder that sits inside another moves what it held, subfolders included, to the folder above it. Deleting a top-level folder moves its subfolders to the top level.
+
+A folder cannot go inside itself or one of its own subfolders, or deeper than six levels. Marinara tells you why when you try.
 
 ### Use a folder as a group chat roster
 

@@ -23,17 +23,20 @@ Pick the character when you start a chat. See [Roleplay Mode: Getting Started](.
 
 ## The Character Editor at a glance
 
-The Character Editor replaces the chat area with a full-page workspace. On a wide screen the tabs run down the left side. On a narrow screen they become a scrollable strip across the top. The tabs, in order, are **Metadata**, **Card**, **Onboarding**, **Convo**, **Lorebook**, **Sprites**, **Gallery**, **Colors**, **Voice**, **Stats** and **Advanced**. Each tab jumps to its section of one long form, so you can also scroll.
+The Character Editor replaces the chat area with a full-page workspace. On a wide screen the tabs are a row of buttons across the header. At some middle widths the buttons show only their icons; point at one to see its name. On a narrow screen they fold into a menu under the name. The tabs, in order, are **Metadata**, **Card**, **Player Setup**, **Convo**, **Lorebook**, **Images**, **Colors**, **Voice**, **Stats** and **Advanced**. Each tab jumps to its section of one long form, so you can also scroll.
 
 The header holds the parts you use most:
 
 - The **Back** arrow, the avatar tile, a name field, and a title or comment field for a short label such as `Modern AU version`. A line below shows the creator and version.
 - **Save**. It is off until you change something. While it works, it reads **Uploading…** (an avatar is uploading), **Embedding…** (a lorebook is being added to the card) or **Saving…**.
 - The **Favorite** star.
-- **Export character**. See [Importing and Exporting Character Cards](import-export.md).
-- **Import character as persona**, which copies this card into a new persona. See [Personas](personas.md).
-- **Duplicate character**.
-- **Delete character**.
+- The **…** (**More actions**) menu, which holds:
+  - **Ask Professor Mari**, which asks Professor Mari about this card.
+  - **Export character**. See [Importing and Exporting Character Cards](import-export.md).
+  - **Move to Personas**, which files this same card under your personas. See [Move a card between Characters and Personas](personas.md#move-a-card-between-characters-and-personas).
+  - **Import character as persona**, which copies this card into a new persona. See [Personas](personas.md).
+  - **Duplicate character**.
+  - **Delete character**.
 
 Leaving the editor saves your changes first. If saving fails, the editor stays open with your draft so you can try again.
 
@@ -41,14 +44,25 @@ Tabs that have their own guide:
 
 | Tab | Guide |
 | --- | --- |
-| **Onboarding** | [Interactive Onboarding](interactive-onboarding.md) |
+| **Player Setup** | [Player Setup](interactive-onboarding.md) |
 | **Convo** | [Conversation Mode Profiles](../conversation/profiles.md) |
 | **Lorebook** | [Linking Lorebooks to Characters](../lorebooks/linking-to-characters.md) |
-| **Sprites** | [Character Sprites](sprites.md) |
-| **Gallery** | [Character and Persona Galleries](galleries.md) |
-| **Colors** and **Stats** | [Character Colors and RPG Stats](colors-and-stats.md) |
+| **Images** | [Character Sprites](sprites.md) and [Character and Persona Galleries](galleries.md). See [Images tab](#images-tab) below. |
+| **Colors** and **Stats** | [Character Colors and Roleplay Stats](colors-and-stats.md) |
 
-The sections below cover **Metadata**, **Card**, **Voice** and **Advanced**, plus avatars and version history.
+The sections below cover **Metadata**, **Card**, **Images**, **Voice** and **Advanced**, plus avatars and version history.
+
+
+## Images tab
+
+The **Images** tab gathers how a character looks in pictures. Its buttons at the top jump to each part:
+
+- **Character Sheet**: a reference image of the character. Click **Manage** to create, upload or pick one, and turn on **Use as reference image** to prefer it over the avatar when generating images. See [Character Sheet](sprites.md#character-sheet).
+- **Selfie instructions**: optional directions for this character's Conversation selfies, such as camera style or expressions. Noodle and Slurp can use them too when you turn that on in their settings. See [Selfies](../conversation/selfies.md).
+- **Sprites**: expressions, full-body sprites and call clips. See [Character Sprites](sprites.md).
+- **Gallery**: images and videos kept with the character. See [Character and Persona Galleries](galleries.md).
+
+A persona's **Images** tab has the same parts except **Selfie instructions**.
 
 ## Metadata tab
 
@@ -56,6 +70,7 @@ The **Metadata** tab holds identity and organization details. They help you sort
 
 - **Character ID**. Read-only. It appears after the card is saved. Click **Copy** to copy it.
 - **Name**. The display name. It is `{{char}}` in prompts, a placeholder that Marinara replaces with the character's name.
+- **Other names**. Nicknames, full names or titles the character also goes by, such as `Clark Kent, Kal-El, Mr. Kent`. Type several separated by commas and press <kbd>Enter</kbd> or click **Add**. Roleplay chats can paint them in the name color, and the Character Tracker links a character it tracks under one of these names to the card. See [Character Colors](colors-and-stats.md#the-three-colors).
 - **Creator**. Who made the card, for credit when you share it.
 - **Version**. A version number you set, such as `1.0`. The **Automatic versioning** switch next to it keeps earlier versions and raises this number when the card changes. Version history only saves snapshots while this switch is on.
 - **Talkativeness**. A slider from 0 to 100 percent. It sets how often this character speaks in group chats. The default is 50 percent.
@@ -78,8 +93,19 @@ The **Card** tab is the main writing workspace. Jump links at the top skip to an
 | **Backstory** | History, origin, important relationships. | Yes |
 | **Appearance** | Looks, clothing, visual details. Also seeds an AI avatar prompt. | Yes |
 | **Scenario** | The default setting for new chats with this character. | Yes |
+| **Public Face** | The card minus its private parts. | Only where a macro or setting asks for it |
 
-**Image Appearance Override** sits under **Appearance** and is off by default. Turn it on to show a second box for short image tags, such as a LoRA trigger word (a keyword that switches on a custom image style). While it is on and filled, image prompts use those tags exactly as written, with **Appearance** kept as background. An AI avatar prompt is seeded from it too. The narrator always sees the full **Appearance** text.
+**Public Face** is what the rest of the cast could see or know about the character: looks, manner, role, reputation, and relationships that are no secret. Leave out secrets, inner thoughts, private history and instructions on how to play the character. It is never sent as part of this character's card. A prompt reads it only where you place the `{{publicFace}}` macro, or `{{personaPublicFace}}` for your persona. See [Prompt Macros](../prompts/macros.md#identity-character-and-persona-macros). In an Individual Roleplay group chat, **Others' Public Faces** sends it to the other characters' turns. See [More Individual settings](../chats/group-chats.md#more-individual-settings). An agent whose **Characters** or **Persona** source is set to **Public Face** reads it instead of the card. See [Other settings](../agents/custom-agents.md#other-settings). With **Send Public Faces** on, Impersonate in Roleplay reads it instead of the card. See [The Impersonate settings](../chats/guided-and-impersonate.md#the-impersonate-settings). For your persona, a Roleplay chat's **Send Public Face** sends it in place of the rest of the persona's card. See [Send only your Public Face](choosing-your-persona.md#send-only-your-public-face).
+
+**Appearance** has two tabs, **Prose** and **Image tags**. **Prose** is the appearance text itself. **Image tags** holds short tags for image prompts, such as a LoRA trigger word (a keyword that switches on a custom image style). Typing tags ticks **Use for image prompts**, and a dot on the tab shows they are in use. While it is ticked and the tags are filled, image prompts use those tags exactly as written, with the prose kept as background. Untick it to keep the tags without using them: image prompts then fall back to **Prose**. An AI avatar prompt is seeded from the tags too. The narrator always sees the **Prose** text. The **Images** tab links here with **Go to Appearance**. The tab has its own wand. See [Image tags from the wand](#image-tags-from-the-wand).
+
+Under the tags, **Negative tags** lists what the character must never be drawn with, such as `bangs` for a character whose long hair keeps getting a fringe. They share **Use for image prompts**: typing them ticks it too. With the tags above left empty, image prompts still use **Prose**, plus the negative tags. Where they go depends on the picture:
+
+- **NovelAI with its per-character prompts**: into this character's own negative, so the other characters keep their bangs.
+- **Only this character in the picture** (an illustration, a selfie, an avatar, a tracker portrait): into the picture's negative prompt.
+- **Several characters on another image model**: left out of the shared negative prompt, which would hit everyone. The Illustrator still keeps those traits out of the picture.
+
+For the Illustrator they follow **Attach Card Appearance**. See [Illustrator](../media/illustrator-agent.md).
 
 The **Dialogue & Greetings** section sets how a chat opens and how the character sounds:
 
@@ -97,18 +123,29 @@ Greetings and example messages can show images from the character's Gallery. See
 
 ### Write a card field with the wand
 
-**Summary**, **Description**, **Personality**, **Backstory**, **Appearance**, **Scenario**, **Example Dialogue**, **First Message** and each **Alternate Greeting** have an icon-only wand button above the field. Its tooltip names the field it writes.
+**Summary**, **Description**, **Personality**, **Backstory**, **Appearance** (both its tabs), **Scenario**, **Public Face**, **Example Dialogue**, **First Message** and each **Alternate Greeting** have an icon-only wand button above the field. Its tooltip names the field it writes.
 
 Before you start: set up a working text connection. See [Connecting to an AI Provider](../connections/connecting-to-a-provider.md).
 
 1. Write any ideas you want to keep in the field, such as `smart, scientist, handsome`, or leave it empty.
 2. Fill in any other card fields you want the AI to use as reference. You do not need to save first.
-3. Click the field's wand. Marinara asks for 100–300 words for that field, using your text as the starting details. Example Dialogue asks for sample exchanges. **First Message** and each **Alternate Greeting** ask for one opening message that leaves your reply open.
+3. Click the field's wand. Marinara asks for 100–300 words for that field, using your text as the starting details. Example Dialogue asks for sample exchanges. **First Message** and each **Alternate Greeting** ask for one opening message that leaves your reply open. **Public Face** has no word range: its wand rewrites the rest of the card without the private parts, so the length follows your card. On the **Image tags** tab of **Appearance**, the wand turns the card's appearance into one line of image tags instead. See [Image tags from the wand](#image-tags-from-the-wand).
 4. Edit the result, then click **Save**.
 
 The wand uses your default agent text connection, or your default text connection if there is none. A configured agent fallback connection still applies.
 
 The wand replaces only the chosen field in your unsaved draft. If generation fails, your text stays. If you edit that field while waiting, or switch to another card, a late result does not overwrite your work. You do not need Professor Mari to use the wand.
+
+#### Image tags from the wand
+
+The wand on the **Image tags** tab of **Appearance** writes the tags from your card's appearance text, mainly **Appearance** itself. It ticks **Use for image prompts**.
+
+- Tags already in the box that your appearance text doesn't explain, such as a LoRA trigger word, stay exactly as you wrote them, at the start of the line.
+- After them come the new tags: `1girl`, `1boy` or `1other`, then lasting traits: body, hair, eyes, skin, face and markings. With no tags kept, the line starts with `1girl`, `1boy` or `1other`.
+- The new tags are in English, lowercase, in the style image models know from Danbooru (an anime image site whose tags many models learned), separated by commas.
+- The new tags use only traits your card states. Clothing, expressions, poses and places are left out, because they change from scene to scene.
+
+The tags come from the model, not from a list of real Danbooru tags, so a tag can be worded in a way your image model doesn't know. Check the line and edit it before you save.
 
 ## Add an avatar
 
@@ -127,7 +164,7 @@ Before you start: add an image-generation connection. The AI avatar button appea
 
 1. Hover the avatar tile and click the wand button. The **Generate Character Avatar** window opens.
 2. Pick an **Image Generation Connection**.
-3. Check or edit the **Avatar Prompt**. It starts from **Image Appearance Override** when that is on and filled. Otherwise it uses **Appearance**, then **Description**, then **Personality**, whichever has text first.
+3. Check or edit the **Avatar Prompt**. It starts from the **Image tags** of **Appearance** when **Use for image prompts** is ticked and they are filled. Otherwise it uses **Appearance**, then **Description**, then **Personality**, whichever has text first.
 4. If the card already has an avatar, you can tick **Use current avatar as a reference**.
 5. Click **Generate**. To try again, click **Regenerate**.
 6. Click **Use Avatar** when you like the result.
@@ -138,11 +175,11 @@ The picture size comes from the **Portraits** image size in the image-generation
 
 The **Voice** tab sets how the character sounds when Text to Speech reads it aloud.
 
-- **Voice**. The voice for this character. A change saves right away, without **Save**. It is the same setting as this character's row in **Connections → Text to Speech**. Leave it empty to use the default voice. When a card with a matching name has a voice, such as the original of an AU copy, the empty field names that voice, because this card uses it too.
+- **Voice**. The voice for this character. A change saves right away, without **Save**. It is the same setting as this character's row in the **Voice** job settings in **Connections**. Leave it empty to use the default voice. When a card with a matching name has a voice, such as the original of an AU copy, the empty field names that voice, because this card uses it too.
 - **Preview**. Plays a short line in that voice. The line says the character's name, or the **Phonetic name** when one is set.
 - **Phonetic name**. An optional spelling used only to fix pronunciation. It is part of the card, so click **Save** to keep it.
 
-If Text to Speech is off, or every character shares one voice, a short note replaces the **Voice** field. With one shared voice, the note offers **Use a voice per character**. **Open Text to Speech settings** opens Connections. See [Text to Speech (TTS) Setup](../media/tts-setup.md).
+If Text to Speech is off, or every character shares one voice, a short note replaces the **Voice** field. With one shared voice, the note offers **Use a voice per character**. **Open Text to Speech settings** opens the **Voice** job settings in **Connections**. See [Text to Speech (TTS) Setup](../media/tts-setup.md).
 
 ## Advanced tab
 
@@ -156,18 +193,22 @@ The **Regex Scripts** section holds find-and-replace scripts for this one charac
 
 ## Use an alternative field in selected chats
 
-An alternative field gives the same character a different description, appearance, backstory or other detail in chosen chats, while everyone else keeps the original. Each of the seven card fields has **Add Alternative Field** below it.
+An alternative field gives the same character a different description, appearance, backstory or other detail in chosen chats, while everyone else keeps the original. Each of the eight card fields has **Add Alternative Field** below it.
 
 1. Click **Add Alternative Field** under the field you want to vary. Marinara copies the field's text into a new alternative.
-2. Edit the alternative. It has its own wand, which uses the alternative's text as the starting details and does not change the original field.
-3. Open **Active in 0 chats** and tick the chats that should use it. Only chats that include this character are listed.
-4. Click **Save**.
+2. Optional: click its title, such as **Backstory alternative 1**, and type a name such as `Young`. Names are up to 60 characters. Leave the name empty to keep the numbered title.
+3. Edit the alternative. It has its own wand, which uses the alternative's text as the starting details and does not change the original field.
+4. Open **Active in 0 chats** and tick the chats that should use it. Only chats that include this character are listed.
+5. Click **Save**.
+
+You can also choose from inside a chat. Open **Chat Settings** and expand **Card Field Alternatives**. It lists the chat's persona and each character in the chat that has alternatives, with one menu per field. Pick **Original** or an alternative by name. The card is saved right away, and the choice applies from the next reply. The section is hidden when nothing in the chat has alternatives.
 
 Rules:
 
-- A chat can use only one alternative per field. Ticking a chat in another alternative moves it there.
+- A chat can use only one alternative per field. Ticking a chat in another alternative, or picking another one in Chat Settings, moves it there.
 - With no chats ticked, the alternative stays inactive for later.
 - An empty alternative clears that field in its chats.
+- An **Appearance** alternative has its own **Prose** and **Image tags** tabs, with its own **Negative tags**. In its chats, its tags and negative tags replace the card's. With its tags empty or unticked, image prompts use the alternative's prose, never the card's tags. A new alternative copies the card's tags too. Its **Image tags** tab has its own wand, which reads the alternative's prose and tags.
 - Chat-specific scenario and image appearance overrides still win.
 - **Summary** alternatives stay metadata and are not sent to the AI.
 - If the character leaves a chat, its assignment pauses and resumes when you add the character again.
@@ -175,9 +216,67 @@ Rules:
 
 To remove an alternative, click its trash button, confirm **Delete**, then **Save**. Its chats go back to the original field. The original field is never deleted with an alternative.
 
+## Dress a character with the wardrobe
+
+The **Wardrobe** sits right under **Appearance** on the **Card** tab. It holds looks a chat can put on without copying the whole Appearance:
+
+- An **outfit** adds to Appearance. In chats that wear it, the AI reads Appearance followed by `Outfit (name): …`.
+- A **transformation** replaces Appearance, such as a werewolf form, a power-up or a disguise. The AI reads `Form (name): …` instead of Appearance, and the default outfit comes off with it. An outfit picked in the chat can still be worn on top.
+
+An item without prose still counts. The AI reads its description instead, or its ticked image tags without one, such as `Outfit (Pyjamas): striped flannel pyjamas`, or `Current outfit: name` when it has none of them. A transformation without prose doesn't replace Appearance: the card's Appearance and default outfit stay, with the transformation's line after them. A look that is only a name and a sprite folder isn't lost.
+
+Nothing changes until a chat picks one, so normal play stays the same. The one exception is a **default outfit**, below.
+
+1. Click **Add outfit** or **Add transformation**.
+2. Optional: click its title, such as **Outfit 1**, and type a name such as `Pyjamas`. Names are up to 60 characters.
+3. Optional: type a one-line **Description**, such as `white terry bathrobe`, up to 120 characters. It shows under the item's menu in **Chat Settings › Wardrobe**, and the Character Tracker reads it to pick the item. The story sees it in the short `<current_wardrobe>` reminder while the item is worn, or when a keyword tag brings it up (see **Keyword tags** below).
+4. Write what it looks like on the **Prose** tab, or sketch a few words and let the wand finish it (see **Finish an item with the wand** below). Switch between **Outfit** and **Transformation** at any time; the **?** next to the switch explains both.
+5. Optional: open **Image tags** and add tags and **Negative tags** for image prompts, as on Appearance.
+6. Optional: pick a sprite folder under **Sprites**, such as a `Pyjamas` folder. The menu lists expressions and full-body folders; a faces folder and a full-body folder with the same name are one choice, and a folder with only one kind says so, such as `Beach (full-body only)`. Make folders on the **Images** tab, under **Sprites**.
+7. Optional: open **Images** and click **Add image** to add up to four pictures of the look, with a caption each, or **Generate with AI** to draw one (see **Generate a picture of an item** below).
+8. Optional: under **Tags**, type labels such as `date, sportswear` and press Enter or click **Add**. The list under the field suggests tags from the card's other items. Click a tag to make it a **keyword**: it glows and shows a key. See **Keyword tags** below.
+9. Optional, outfits only: click the star next to the delete button to make it the card's **default outfit**. Only one outfit can be the default; starring another moves it.
+10. Click **Save**.
+
+**Finish an item with the wand**: the wand at the end of an open item's **Prose** and **Image tags** row rewrites that item; it never makes a new one. Make an item, sketch a few things, such as the name `outfit a for beach` and a line of prose, then click the wand. On **Prose** it writes the name, **Description** and prose from what the item has so far, with the card's **Description** and **Appearance** as reference. An outfit gets only what is worn and carried; a transformation gets the whole changed look. A name that already reads as final, such as `Beach bikini set`, stays; a draft one is replaced. On **Image tags** it writes the item's tags: clothing tags for an outfit, since the card's own tags already cover the body, and the whole look for a transformation, whose tags replace the card's. Tags already there that the item's text doesn't explain, such as a LoRA trigger, stay first, and **Negative tags** are left alone. It uses the same connection as the card's wand (see [Write a card field with the wand](#write-a-card-field-with-the-wand)) and changes only your unsaved draft. If you edit those fields while it runs, or switch cards, the late result does not overwrite your work.
+
+**Generate a picture of an item**: in an item's **Images**, click **Generate with AI**. The avatar's generator opens, framed head to feet so the whole outfit shows. Its prompt is filled in the way a chat wearing only that item would send it: **Appearance** with the outfit after it, or only the transformation, as image tags when the card uses them, with their negative tags. The card's avatar is offered as the likeness reference. Click **Add to Pictures** to add the result to the item's pictures, where you can caption it or tick **Avatar while worn**.
+
+**The default outfit** is what the character wears in a chat that picks no outfit, such as their usual clothes. It works like a picked outfit: the AI reads it after Appearance, and its image tags, sprite folder and reference images apply. It is quiet, though: a picked outfit is also repeated to the AI after the chat history so the narrator doesn't lose it, and the default is not, so the story can change clothes freely. Picking another outfit in a chat replaces it; picking **Default (name)** again brings it back. **None** takes the outfit off completely, default included, so the chat reads the card's Appearance as written. A worn transformation with prose takes the default off too, since it brings its own look, clothes or none. The menu also lists the default outfit under its own name: picking it there wears it as a full outfit, reminder included, and it stays on under any transformation.
+
+**Keyword tags** bring up outfits and transformations the character has but isn't wearing, when the story heads their way. When one of the last two messages names a keyword (as a whole word, upper or lower case alike), the `<current_wardrobe>` note lists that item with its description, such as `Saved outfits Miyu owns that fit the scene, to use only if the story calls for a change` or `Forms Miyu can take that fit the scene, to use only if the story calls for one`. It lists at most three items per character each turn; when more match, such as several `casual` outfits, they take turns. Items already worn are never listed, and the tags themselves never reach the AI.
+
+To choose what a character wears in a chat, open **Chat Settings** and expand **Wardrobe**. Each character and the persona with wardrobe items gets an **Outfit** menu, and a **Form** menu when the card has a transformation. Pick **None** to take the outfit off, or **Original** to drop the transformation. When the card has a default outfit, the menu also has **Default (name)**, which is what a chat wears until you pick something else, and lists the same outfit by its name as a full pick. While a transformation with prose is picked, the menu starts at **None** instead, since the transformation takes the quiet default off. Each menu clears only its own pick, so the card is back as written once both are cleared. The choice is saved to the chat, not the card, and applies from the next reply.
+
+The Character Tracker can change the outfit and form for you. Turn on **Change outfits and forms from the story** in its **Wardrobe** settings. When a reply has a character change clothes or transform, the tracker picks the matching outfit or form from that character's wardrobe, and a short note tells you what changed. It can also take an outfit off, for clothing no outfit describes (a bathrobe after a shower): the character then wears what the tracker writes in their **Outfit** field, without the default outfit too. Naming the default outfit puts it back on quietly, or over a transformation with prose, puts it on as a pick. Ending a transformation brings back their original form. It never changes the persona: for that, turn on the same setting in **Persona Stats**, which then changes the persona's outfit and form the same way. A persona that is also one of the chat's characters is left to the Character Tracker. A name that matches no item keeps the pick as it is. Lock a character's **Outfit** field in the tracker to keep their outfit, or their **Appearance** field to keep their form. The narrator sees the new outfit from the next reply on. A swipe or a regenerated reply does not undo the change; pick the outfit again in **Wardrobe** if you want it back.
+
+How image prompts use it:
+
+- When the card uses **Image tags**, an outfit's ticked tags go after them. Without ticked tags, its prose is added instead. Its **Negative tags** are added to the card's.
+- A transformation's ticked tags and negative tags replace the card's. Without them, image prompts use the transformation's prose, never the card's tags. A transformation with neither prose nor ticked tags keeps the card's tags.
+- What the scene describes, including the Character Tracker's outfit line, still wins over the wardrobe.
+
+How sprites use it: while a chat wears an item with a sprite folder, the chat shows that folder's sprites, and the folder of the other kind (expressions or full-body) with the same name, as soon as the item is worn. The **Expression Engine** picks from them too. For an outfit, an expression the folder lacks comes from your unfiled sprites, or else from another folder. A transformation shows only its own folder's sprites; only when it has no faces, or no full-body sprites, do those come from the rest. With a transformation and an outfit both worn, the transformation's folder wins. A folder that was deleted counts as none. A 2D avatar built from sprites follows the same folder, and a saved PNGTuber setup shows the folder's version of each face when it has one.
+
+How the narrator uses it: in a chat where something is worn, the prompt ends with a short `<current_wardrobe>` note after the chat history. It gives each worn transformation and outfit in one short line, its description or else the start of its prose (such as `Raven has taken the "Possessed" form: white hair, red glowing eyes, horns, dark aura.`), for the characters and the persona, and says a form changes the character's appearance and an outfit replaces the clothing in it. The full look stays in Appearance. Items brought up by **Keyword tags** follow. Chats that wear nothing and match no keyword don't get it. To put the note somewhere else in Roleplay, add a **Current Wardrobe** marker to your [preset](../prompts/presets.md) and drag it there; hide the marker to leave the note out.
+
+While an item isn't worn, its folder stays out of the Expression Engine's plain picks: a plain `neutral` shows your unfiled `neutral`, not the outfit's `neutral_white`. The engine still sees those sprites and can pick one by its full name, and an expression only that folder has is still used. Folders no item links work as before. In **Images › Sprites**, a linked folder shows a badge such as **Outfit · White Raven**; click it to open that item in the Wardrobe. Back in the item, **Show White Raven in Sprites** under the folder picker opens the folder.
+
+How reference pictures use it: with **Send Avatar References** on, the Illustrator, selfies and clips (except a clip that starts from the avatar) send a worn outfit's reference pictures after the avatar or Character Sheet, and a worn transformation's first reference picture instead of them. A picture with **Reference for image generation** off is never sent (see below). For the Illustrator they follow **Reference pictures go to**, so its prompt writer can see them too (see [Illustrator](../media/illustrator-agent.md)); selfies always send them to the image model, like the avatar. Every character's own picture comes first; outfit pictures fill the places left. An image service that starts the picture from its first reference, such as Stability AI, gets only a transformation's first reference picture. A clip whose first frame is the avatar sends no wardrobe pictures: it starts from the avatar, or a sprite without one. Regenerating an image sends the same pictures again, as far as the connection you regenerate with takes them: one that starts from its first reference gets only the transformation pictures. Exported cards carry the pictures. On NovelAI V5, tick **Only the outfit** under an outfit picture when someone else wears the clothes in it: NovelAI then takes the clothes, not that person's face (see [Image providers](../media/image-providers.md)).
+
+**A picture as the avatar**: open an outfit's or transformation's **Images**. You can also click the round picture on the item's row, which opens them for you. Under one picture, tick **Avatar while worn**. To frame it like an avatar, click **Adjust crop**. In a chat that wears the item, that picture replaces the character's or persona's avatar. It shows next to messages (older ones too), in the chat header and in the tracker's portraits. The card keeps its own avatar: the library shows the plain one, and each other chat follows its own wardrobe picks. A worn transformation decides. It shows its own marked picture, or the plain avatar if it has none, even when the outfit under it has one. Some things still come first. Expression sprites do, where they replace avatars (**Expression Avatars**, **Use expression sprites for tracker portraits**). So does a scene portrait set in the tracker. The chat list and notifications keep the plain avatar.
+
+**Avatar or reference, per picture**: each picture also has **Reference for image generation**, on by default. Untick it for a picture that should only be the avatar: it then never goes to image generation. The two are separate, so a clean portrait can be the avatar while a character sheet with several views is the reference. For a transformation, its first picture that is a reference is the one that replaces the avatar or Character Sheet in image generation.
+
+How tags are used: they label items for you and for agents (they don't change the order), and are never sent to the AI or to image prompts. A folded item shows its tags under the name. An item takes up to 20 tags of up to 40 characters; a tag that only differs in case from one already there is dropped. Agent packages can list items with their tags and pick one by tag, such as an outfit tagged `date`, and can change an item's tags without touching the rest of the card. **Professor Mari** can read and write them too.
+
+Presets can place the outfit on its own with `{{outfit}}` and `{{personaOutfit}}`. They are empty when nothing is worn. Appearance already includes the outfit, so most presets need neither.
+
+To remove an item, click its trash button, confirm **Delete**, then **Save**. Chats that picked it stop wearing it; their other pick stays.
+
 ## Version history
 
-While **Automatic versioning** is on, each save can add a snapshot to **Version history** on the **Metadata** tab. Until then it reads `Previous card states will appear here after the next edit.` A counter shows how many snapshots are saved.
+While **Automatic versioning** is on, each save can add a snapshot to **Version history** on the **Metadata** tab. Until then it reads `Previous card states will appear here after the next edit.` A counter shows how many snapshots are saved. Updating the character from a newer card always saves a snapshot first, even with the switch off. See [Update a character you already have](import-export.md#update-a-character-you-already-have).
 
 To compare a saved version with your current card:
 

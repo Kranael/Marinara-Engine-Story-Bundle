@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Check } from "lucide-react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { useTranslation } from "react-i18next";
 import { readCardOnboarding } from "@marinara-engine/shared";
 import { api } from "../../lib/api-client";
@@ -17,8 +18,11 @@ import { useCharacter, useCharacters, usePersonas } from "../../hooks/use-charac
 import { useChatStore } from "../../stores/chat.store";
 import { cn } from "../../lib/utils";
 import { Modal } from "../ui/Modal";
+import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_QUIET } from "../ui/neutral-surface-styles";
 import { CharacterOnboardingModal } from "../characters/CharacterOnboardingModal";
 import { RoleplayMessagePreview } from "./ChatMessage";
+import { Checkbox } from "../ui/Checkbox";
+import { lorebookKeys } from "../../hooks/use-lorebooks";
 
 type CharacterLorebook = { id: string; name: string };
 
@@ -61,7 +65,7 @@ export function ChatCharacterDropOptions({
   const chat = activeChat?.id === chatId ? activeChat : null;
   const chatVariables = useMemo(() => readChatVariables(chat?.metadata), [chat?.metadata]);
   const { data: lorebooks = [], isLoading: lorebooksLoading } = useQuery({
-    queryKey: ["lorebooks", "by-character", characterId],
+    queryKey: lorebookKeys.byCharacter(characterId),
     queryFn: () => api.get<CharacterLorebook[]>(`/lorebooks?characterId=${encodeURIComponent(characterId)}`),
   });
 
@@ -117,6 +121,8 @@ export function ChatCharacterDropOptions({
       return;
     }
     setSaving(true);
+    // A failed lorebook save isn't a failed greeting: each step has its own fallback.
+    let failure = t("ui.chat.chatcharacterdropoptions.lorebooksFailed");
     try {
       if (excludedIds.length > 0) {
         const metadata = parseChatMetadata(useChatStore.getState().activeChat?.metadata);
@@ -126,6 +132,7 @@ export function ChatCharacterDropOptions({
           excludedLorebookIds: Array.from(new Set([...current, ...excludedIds])),
         });
       }
+      failure = t("ui.chat.chatsettingsdrawer.failedToAddSelectedGreeting");
       const selected = addGreeting ? greetings[selectedIndex] : null;
       if (selected) {
         const message = await createMessage.mutateAsync({
@@ -138,7 +145,7 @@ export function ChatCharacterDropOptions({
       }
       onClose();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("ui.chat.chatsettingsdrawer.failedToAddSelectedGreeting"));
+      toastError(error, failure);
     } finally {
       setSaving(false);
     }
@@ -173,13 +180,23 @@ export function ChatCharacterDropOptions({
         title={t("ui.chat.chatcharacterdropoptions.title", { name: characterName })}
         width="max-w-md"
         chatFloatingPanel
+        closeButtonClassName="max-sm:hidden"
+        footer={
+          <>
+            <button type="button" onClick={() => void confirm()} disabled={saving} className={SHEET_BUTTON_PRIMARY}>
+              {saving ? t("ui.chat.chatsettingsdrawer.adding") : t("ui.chat.chatcharacterdropoptions.done")}
+            </button>
+            <button type="button" onClick={onClose} disabled={saving} className={SHEET_BUTTON_QUIET}>
+              {t("onboarding.actions.skip")}
+            </button>
+          </>
+        }
       >
         <div className="flex flex-col gap-4">
           {greetings.length > 0 && (
             <div className="flex flex-col gap-2">
               <label className="flex items-center gap-2 text-sm font-semibold">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={addGreeting}
                   onChange={(event) => setAddGreeting(event.target.checked)}
                   className="h-4 w-4 accent-[var(--primary)]"
@@ -258,8 +275,7 @@ export function ChatCharacterDropOptions({
               </p>
               {lorebooks.map((lorebook) => (
                 <label key={lorebook.id} className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={!excludedIds.includes(lorebook.id)}
                     onChange={(event) =>
                       setExcludedIds((current) =>
@@ -273,25 +289,6 @@ export function ChatCharacterDropOptions({
               ))}
             </div>
           )}
-
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="rounded-md border border-[var(--border)] px-3 py-1.5 text-xs"
-            >
-              {t("onboarding.actions.skip")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void confirm()}
-              disabled={saving}
-              className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-            >
-              {saving ? t("ui.chat.chatsettingsdrawer.adding") : t("ui.chat.chatcharacterdropoptions.done")}
-            </button>
-          </div>
         </div>
       </Modal>
     </>

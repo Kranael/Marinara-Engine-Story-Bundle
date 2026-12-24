@@ -1,21 +1,26 @@
-// ──────────────────────────────────────────────
 // Storage: chat settings profiles (legacy table/type names retain "ChatPreset")
-// ──────────────────────────────────────────────
 // CRUD for the saved chat-settings bundles applied to new chats.
 // One profile per mode is marked active and used as the starting state.
+import { sealChatMetadataSecrets } from "../../utils/stored-secrets.js";
 import { eq, and, ne, asc, inArray } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
-import { chats, chatPresets, lorebooks, personas } from "../../db/schema/index.js";
+import { characters, chats, chatPresets, lorebooks } from "../../db/schema/index.js";
 import { newId, now } from "../../utils/id-generator.js";
 import { logger } from "../../lib/logger.js";
-import { createChatsStorage, withChatMetadataPatchQueue } from "./chats.storage.js";
-import { summaryHidingPatch } from "../../routes/generate/generate-route-utils.js";
+import { createChatsStorage, takeSummaryEntries, withChatMetadataPatchQueue } from "./chats.storage.js";
+import { summaryHidingChanges, summaryHidingPatch } from "../generation/roleplay-summary-messages.js";
+import { parsePromptPresetChoices } from "../generation/conversation-context-utils.js";
 import {
   CHAT_FOLLOWS_MAIN_KEY,
+  CHAT_MODEL_DELETED_KEY,
+  CHAT_MODEL_OVERRIDE_KEY,
+  CHAT_RECENT_MODELS_KEY,
   CHAT_PRESET_EXCLUDED_METADATA_KEYS,
   CHAT_PRESET_EXCLUDED_PACKAGE_METADATA_KEYS,
   CHAT_PROFILE_FOLLOWER_SYNC_KEYS,
   chatFollowsChatPreset,
+  chatPresetVariablesFor,
+  chatPlayerFields,
   TRANSLATOR_DEFAULTS_SETTINGS_KEY,
   TRANSLATOR_SETTINGS_KEYS,
   normalizeTranslatorSettings,
@@ -27,6 +32,8 @@ import {
 } from "@marinara-engine/shared";
 
 import { createAppSettingsStorage } from "./app-settings.storage.js";
+import { createLibraryFoldersStorage } from "./library-folders.storage.js";
+import { isRecord } from "../../utils/large-json.js";
 
 const CHAT_MODES: ChatMode[] = ["conversation", "roleplay"];
 const EXCLUDED_METADATA_SET = new Set([
@@ -50,6 +57,13 @@ const CHAT_SETUP_AGENT_IDS = new Set(["knowledge-retrieval", "knowledge-router",
 /** `scene…` keys that are Chat Settings a profile carries, unlike the rest of a chat's scene state. */
 const PROFILE_SCENE_SETTING_KEYS = new Set(["sceneVideoConnectionId", "sceneVideoFirstFrame"]);
 const CONNECTION_SETTING_KEYS = new Set(["chatParameters", "imageCaptioningEnabled", "imageCaptioningConnectionId"]);
+/** The chat's own Model choice besides its connectionId: the catalog pick, recent picks, Main by choice, a deleted Model. */
+const CHAT_MODEL_PICK_KEYS = [
+  CHAT_MODEL_OVERRIDE_KEY,
+  CHAT_RECENT_MODELS_KEY,
+  CHAT_FOLLOWS_MAIN_KEY,
+  CHAT_MODEL_DELETED_KEY,
+];
 
 function isPresetExcludedMetadataKey(key: string) {
   return (
@@ -63,10 +77,6 @@ function isPresetExcludedMetadataKey(key: string) {
 function readStringIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.filter((id): id is string => typeof id === "string" && !!id.trim()).map((id) => id.trim()))];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function parseStoredChatMetadata(value: unknown): Record<string, unknown> | null {
@@ -196,6 +206,14 @@ function sanitizePresetMetadata(metadata: Record<string, unknown> | undefined | 
   return out;
 }
 
+/** Preset variable choices stay in a profile only with the prompt preset they were made for. */
+function sanitizePresetVariables(value: unknown, promptPresetId: unknown) {
+  if (!isRecord(value) || typeof promptPresetId !== "string" || !promptPresetId || value.presetId !== promptPresetId)
+    return undefined;
+  const choices = parsePromptPresetChoices(value.choices);
+  return choices ? { presetId: promptPresetId, choices } : undefined;
+}
+
 /** Strip chat-specific keys from a settings object before saving into a profile. */
 function sanitizePresetSettings(input: ChatPresetSettings | undefined | null): ChatPresetSettings {
   if (!input || typeof input !== "object" || Array.isArray(input)) return {};
@@ -205,12 +223,24 @@ function sanitizePresetSettings(input: ChatPresetSettings | undefined | null): C
   if (typeof input.personaId === "string" && input.personaId.trim()) out.personaId = input.personaId.trim();
   const lorebookIds = readStringIds(input.lorebookIds);
   if (lorebookIds.length) out.lorebookIds = lorebookIds;
-  if (input.metadata) out.metadata = sanitizePresetMetadata(input.metadata as Record<string, unknown>);
+  const presetVariables = sanitizePresetVariables(input.presetVariables, input.promptPresetId);
+  if (presetVariables) out.presetVariables = presetVariables;
+  // A profile's DeepL key and Discord webhook are stored encrypted like the chat's own.
+  if (input.metadata)
+    out.metadata = sealChatMetadataSecrets(sanitizePresetMetadata(input.metadata as Record<string, unknown>));
   return out;
 }
 
 export function createChatPresetsStorage(db: DB) {
-  const personaExists = async (id: string) => (await db.select().from(personas).where(eq(personas.id, id))).length > 0;
+  /**
+   * The chat fields for a profile's persona (#10015): its card from either library, filed by library, so a
+   * persona moved to Characters still applies. A Game takes only a card from Personas; a missing card applies nothing.
+   */
+  const profilePlayerFields = async (id: string, mode: string) => {
+    const [card] = await db.select().from(characters).where(eq(characters.id, id));
+    if (!card || (mode === "game" && card.library !== "persona")) return {};
+    return chatPlayerFields(card);
+  };
   const storage = {
     async list() {
       const rows = (await db
@@ -306,6 +336,7 @@ export function createChatPresetsStorage(db: DB) {
         if (!existing || existing.isDefault === "true") return false;
 
         await tx.delete(chatPresets).where(eq(chatPresets.id, id));
+        await createLibraryFoldersStorage(tx).removeItemReferences("profiles", [id]);
         if (existing.isActive === "true") {
           const fallbackRows = (await tx
             .select()
@@ -370,12 +401,27 @@ export function createChatPresetsStorage(db: DB) {
      * (Advanced Parameters and image captioning only on the profile's connection, schedules only when
      * the profile has a value, agents minus the ones each chat sets up).
      * Every other key, the connection, the prompt preset and the recent-chat order stay the chat's own.
+     *
+     * Either way, a chat that ends up on the profile's prompt preset gets the preset variable choices
+     * saved with it; a chat on another preset, or a profile saved without choices, keeps the chat's own.
      */
     async applyToChat(
       presetId: string,
       chatId: string,
-      /** `keepPersona`: the user already picked who they play in this chat, so the profile's persona is skipped. */
-      options: { connectionId?: string | null; asFollower?: boolean; keepPersona?: boolean } = {},
+      /**
+       * `keepPersona`: the user already picked who they play in this chat, so the profile's persona is skipped.
+       * `promptPresetId`, like `connectionId`, replaces the profile's pick (a scene's own prompt preset).
+       * `keepModel` and `keepPromptPreset` keep the chat's own (bulk apply from the chats list, #10603): the Model
+       * with its catalog pick and the settings tied to it, the prompt preset with its variable choices.
+       */
+      options: {
+        connectionId?: string | null;
+        promptPresetId?: string | null;
+        asFollower?: boolean;
+        keepPersona?: boolean;
+        keepModel?: boolean;
+        keepPromptPreset?: boolean;
+      } = {},
     ) {
       return withChatMetadataPatchQueue(chatId, async () => {
         const preset = await storage.getById(presetId);
@@ -462,30 +508,66 @@ export function createChatPresetsStorage(db: DB) {
               (chatRow.connectionId ?? null) === (preset.settings.connectionId ?? null),
             )
           : appliedMetadata;
-        // A profile that turns "Hide summarised messages" on or off hides or shows those messages too.
-        Object.assign(
-          newMetadata,
-          await summaryHidingPatch(createChatsStorage(db), chatId, currentMetadata, newMetadata),
-        );
-        const nextConnectionId =
-          options.connectionId !== undefined ? options.connectionId : (preset.settings.connectionId ?? null);
+        const nextPromptPresetId =
+          options.asFollower || options.keepPromptPreset
+            ? (chatRow.promptPresetId ?? null)
+            : options.promptPresetId !== undefined
+              ? options.promptPresetId
+              : (preset.settings.promptPresetId ?? null);
+        // A kept prompt preset keeps the chat's own variable choices (presetChoices is never taken from the chat).
+        const presetChoices = options.keepPromptPreset
+          ? null
+          : chatPresetVariablesFor(preset.settings, nextPromptPresetId);
+        if (presetChoices) newMetadata.presetChoices = presetChoices;
+        if (!options.asFollower && options.keepModel) {
+          // Advanced Parameters and image captioning come from the profile only on the profile's Model, as for followers.
+          const onProfileConnection = (chatRow.connectionId ?? null) === (preset.settings.connectionId ?? null);
+          for (const key of [...CHAT_MODEL_PICK_KEYS, ...(onProfileConnection ? [] : CONNECTION_SETTING_KEYS)]) {
+            if (Object.prototype.hasOwnProperty.call(currentMetadata, key)) newMetadata[key] = currentMetadata[key];
+            else delete newMetadata[key];
+          }
+        }
+        // Summary entries live in their own table (#10629); a row an older build wrote may still hold some.
+        const chatsStorage = createChatsStorage(db);
+        const leftSummaryEntries = takeSummaryEntries(newMetadata);
+        let hiddenSummaryEntries: unknown[] | null | undefined;
+        // A profile that turns "Hide summarised messages" (or, with it on, steps) on or off hides or shows those messages too.
+        if (summaryHidingChanges(currentMetadata, newMetadata)) {
+          const hiding = await summaryHidingPatch(chatsStorage, chatId, currentMetadata, {
+            ...newMetadata,
+            summaryEntries: await chatsStorage.getSummaryEntries(chatId, chatRow.metadata),
+          });
+          hiddenSummaryEntries = takeSummaryEntries(hiding);
+          Object.assign(newMetadata, hiding);
+        }
+        const nextConnectionId = options.keepModel
+          ? (chatRow.connectionId ?? null)
+          : options.connectionId !== undefined
+            ? options.connectionId
+            : (preset.settings.connectionId ?? null);
         // A profile without a Model puts the chat on Main by choice; without the flag generation reports a deleted Model.
-        if (!options.asFollower) newMetadata[CHAT_FOLLOWS_MAIN_KEY] = !nextConnectionId;
+        if (!options.asFollower && !options.keepModel) newMetadata[CHAT_FOLLOWS_MAIN_KEY] = !nextConnectionId;
 
-        await db
-          .update(chats)
-          .set({
-            ...(!options.asFollower && {
-              connectionId: nextConnectionId,
-              promptPresetId: preset.settings.promptPresetId ?? null,
-              ...(!options.keepPersona && preset.settings.personaId && (await personaExists(preset.settings.personaId))
-                ? { personaId: preset.settings.personaId, personaCharacterId: null }
-                : {}),
-              updatedAt: now(),
-            }),
-            metadata: JSON.stringify(newMetadata),
-          })
-          .where(eq(chats.id, chatId));
+        await chatsStorage.writeRowWithSummaryEntries(
+          chatId,
+          hiddenSummaryEntries,
+          !!leftSummaryEntries?.length,
+          async () =>
+            db
+              .update(chats)
+              .set({
+                ...(!options.asFollower && {
+                  connectionId: nextConnectionId,
+                  promptPresetId: nextPromptPresetId,
+                  ...(!options.keepPersona && preset.settings.personaId
+                    ? await profilePlayerFields(preset.settings.personaId, chatRow.mode)
+                    : {}),
+                  updatedAt: now(),
+                }),
+                metadata: JSON.stringify(newMetadata),
+              })
+              .where(eq(chats.id, chatId)),
+        );
 
         const updatedRows = await db.select().from(chats).where(eq(chats.id, chatId));
         return updatedRows[0] ?? null;

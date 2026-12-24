@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../utils/sha256.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
@@ -29,6 +29,7 @@ import { capabilityModuleRuntime } from "../services/capability-packages/capabil
 import { refreshCapabilityAgentRegistry } from "../services/capability-packages/capability-agent-registry.service.js";
 import { createChatsStorage } from "../services/storage/chats.storage.js";
 import { createAgentsStorage } from "../services/storage/agents.storage.js";
+import { notFound } from "../utils/not-found.js";
 
 const rulesetVersionQuery = z.object({
   rulesetId: z.string().min(1).max(140),
@@ -78,8 +79,8 @@ function listedRulesetDefinition(definition: RulesetDefinition): ListedRulesetDe
 
 /** Strong ETag from the manifest-recorded sha256 — the same value the serve
  *  path re-verifies the bytes against, so the validator can never drift. */
-function packageFileEtag(sha256Hex: string): string {
-  return `"${sha256Hex}"`;
+function packageFileEtag(sha256: string): string {
+  return `"${sha256}"`;
 }
 
 function ifNoneMatchSatisfied(headerValue: string | undefined, etag: string): boolean {
@@ -224,7 +225,7 @@ export async function capabilityPackagesRoutes(app: FastifyInstance) {
     // names the file, and the ruleset version plus a digest of the catalog's header name what it was
     // checked against and answered with. A browser that already holds this answer is told so before
     // any of that work. `no-cache` still makes it ask.
-    const headerDigest = createHash("sha256").update(JSON.stringify(header)).digest("hex").slice(0, 16);
+    const headerDigest = sha256Hex(JSON.stringify(header)).slice(0, 16);
     const etag = `"${opened.sha256}.${definition.version}.${headerDigest}"`;
     reply.header("ETag", etag).header("Cache-Control", "no-cache");
     if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) return reply.status(304).send();
@@ -277,6 +278,18 @@ export async function capabilityPackagesRoutes(app: FastifyInstance) {
     const { id } = packageParams.parse(request.params);
     return capabilityPackageManager.releaseNotes(id);
   });
+  app.get<{ Params: { id: string } }>("/:id/documentation", async (request) => {
+    const { id } = packageParams.parse(request.params);
+    const { guide } = z
+      .object({
+        guide: z
+          .string()
+          .regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+          .default("overview"),
+      })
+      .parse(request.query);
+    return capabilityPackageManager.documentation(id, guide);
+  });
   app.post("/updates/decline", { config: { rateLimit: PACKAGE_UPDATE_DECLINE_RATE_LIMIT } }, async (request, reply) => {
     if (!requirePrivilegedAccess(request, reply, { feature: "Agent update decline" })) return;
     const { updates } = declineUpdatesBody.parse(request.body);
@@ -293,7 +306,7 @@ export async function capabilityPackagesRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/:id/client", async (request, reply) => {
     const { id } = packageParams.parse(request.params);
     const entrypoint = await capabilityPackageManager.clientEntrypoint(id);
-    if (!entrypoint) return reply.status(404).send({ error: "Active client package not found" });
+    if (!entrypoint) return notFound(reply, "Active client package not found");
     // Deliberately NOT immutable, even though the URL carries ?v=: a package
     // author (or the catalog) can republish the same version string with
     // different bytes during development, and an immutable client bundle would
@@ -314,7 +327,7 @@ export async function capabilityPackagesRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string; "*": string } }>("/:id/assets/*", async (request, reply) => {
     const { id, "*": assetPath } = packageAssetParams.parse(request.params);
     const asset = await capabilityPackageManager.packageAsset(id, assetPath);
-    if (!asset) return reply.status(404).send({ error: "Active package asset not found" });
+    if (!asset) return notFound(reply, "Active package asset not found");
     const etag = packageFileEtag(asset.sha256);
     // Never `immutable`: install policy permits republishing the SAME version
     // with different bytes (assertNotDowngrade refuses only lower versions),
@@ -387,7 +400,7 @@ export async function capabilityPackagesRoutes(app: FastifyInstance) {
     const { id } = packageParams.parse(request.params);
     await capabilityModuleRuntime.deactivatePackage(id);
     const removed = await capabilityPackageManager.uninstall(id);
-    if (!removed) return reply.status(404).send({ error: "Package not found" });
+    if (!removed) return notFound(reply, "Package not found");
     const chats = createChatsStorage(app.db);
     for (const chat of await chats.list()) {
       let metadata: Record<string, unknown> = {};

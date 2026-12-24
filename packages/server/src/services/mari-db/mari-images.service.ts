@@ -1,14 +1,28 @@
-// ──────────────────────────────────────────────
-// Professor Mari image command service
-// ──────────────────────────────────────────────
-import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve } from "node:path";
-import { inferImageSource, isOpenAIGptImageModel, type ImagePromptKind } from "@marinara-engine/shared";
+import { personaWriteFromEncoded } from "../personas/persona-card-storage.js";
+import { listFolder, makeFolder, pathExists, readTextFile, removeFile } from "../../platform/files.js";
+import { basename, dirname, extname, join, resolve } from "../../platform/host-path.js";
+import { appFileEntry, readMariImageFile, unlinkedAppFile, writeAppFile } from "../../platform/mari-image-files.js";
+import {
+  buildChatImageGenerationRecord,
+  bytesToBase64,
+  inferImageSource,
+  imageEditValidationError,
+  isNativeNovelAiUrl,
+  isOpenAIGptImageModel,
+  type ImageGenerationDefaultsProfile,
+  type ImagePromptKind,
+  type ImageStyleProfileSettings,
+  type NovelAiEditMode,
+  type SceneIllustrationCharacterPrompt,
+  escapeRegExp,
+} from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { flushDB } from "../../db/connection.js";
+import { logger } from "../../lib/logger.js";
 import { realPathInAppFolder } from "../../utils/app-folder.js";
+import { readBackgroundMeta, updateBackgroundMeta } from "../background-library-meta.js";
 import { DATA_DIR } from "../../utils/data-dir.js";
+import { dataPath } from "../../platform/data-layout.js";
 import {
   listSpriteCatalog,
   readSpriteCatalog,
@@ -16,10 +30,32 @@ import {
   withSpriteCatalogLock,
 } from "../sprites/sprite-catalog.js";
 import { newId, now } from "../../utils/id-generator.js";
-import { assertInsideDir, extensionFromImageMime, isAllowedImageBuffer } from "../../utils/security.js";
-import { generateImage, type ImageGenResult } from "../image/image-generation.js";
+import {
+  extensionFromImageMime,
+  isAllowedImageBuffer,
+  parseImageDataUrl,
+  resolveInside,
+} from "../../utils/security.js";
+import {
+  NovelAiEditInputError,
+  generateImage,
+  detectNovelAiSubjectCount,
+  isStabilityV1Base,
+  readNovelAiPngSeed,
+  resolveNovelAiRequestSize,
+  type ImageGenResult,
+} from "../image/image-generation.js";
+import {
+  NOVELAI_V5_MAX_CHARACTER_PROMPTS,
+  buildMariCharacterPromptRules,
+  resolveNovelAiCharacterPromptLimit,
+  sanitizeCharacterPrompts,
+  supportsNovelAiCharacterPrompts,
+} from "../image/character-prompts.js";
+import { getSharp } from "../image/sharp-runtime.js";
+import { prepareMariLookPreview } from "../image/mari-look-preview.js";
 import { resolveConnectionImageDefaults, resolveConnectionImageQuality } from "../image/image-generation-defaults.js";
-import { loadImageGenerationUserSettings } from "../image/image-generation-settings.js";
+import { loadImageGenerationUserSettings, type ImageGenerationSize } from "../image/image-generation-settings.js";
 import { compileImagePrompt } from "../image/image-prompt-compiler.js";
 import { resolveImageConnectionFallback } from "../generation/media-connection-fallback.js";
 import { createConnectionsStorage } from "../storage/connections.storage.js";
@@ -82,7 +118,7 @@ type ImageCapability = {
   notes: string[];
 };
 
-type MariImageAsset = {
+export type MariImageAsset = {
   id: string;
   filename: string;
   filePath: string;
@@ -91,10 +127,18 @@ type MariImageAsset = {
   ext: string;
   operation: "generate" | "edit";
   kind: ImagePromptKind;
+  /** What the image model got. */
   prompt: string;
   negativePrompt: string;
+  /** What Mari asked for, before any style profile (#9329). Absent on assets saved before it. */
+  requestedPrompt?: string;
+  requestedNegativePrompt?: string;
+  styleMode?: "none" | "profile";
+  styleProfileId?: string | null;
+  styleProfileName?: string | null;
   width: number | null;
   height: number | null;
+  requestSize?: ImageGenerationSize;
   connectionId: string;
   connectionName: string;
   provider: string;
@@ -102,8 +146,14 @@ type MariImageAsset = {
   serviceHint: string;
   model: string;
   sourceImage?: string | null;
+  nativeEditMode?: "img2img" | "infill";
+  seed?: number;
+  /** Per-character prompts she sent with --character-prompts. Absent when there were none. */
+  characterPrompts?: SceneIllustrationCharacterPrompt[];
   createdAt: string;
 };
+
+export class MariImageValidationError extends Error {}
 
 type ResolvedImage = {
   label: string;
@@ -125,17 +175,32 @@ type ImageTarget =
   | { type: "chat-gallery"; chatId: string; imageId?: string | null }
   | { type: "character-gallery"; characterId: string; imageId?: string | null };
 
-const BOOLEAN_FLAGS = new Set(["apply", "help", "edit", "generate", "json", "delete-file", "force"]);
+const BOOLEAN_FLAGS = new Set(["apply", "help", "edit", "generate", "json", "delete-file", "force", "no-style"]);
 const PREVIEW_CHAT_ID = "mari-images";
-const GALLERY_DIR = join(DATA_DIR, "gallery");
+// #9342: `look` sends at most this many pictures per call, each scaled to fit this long side.
+const LOOK_MAX_IMAGES = 4;
+const LOOK_LONG_SIDE = { high: 1024, low: 512 } as const;
+const GALLERY_DIR = dataPath(DATA_DIR, "gallery");
 const PREVIEW_DIR = join(GALLERY_DIR, PREVIEW_CHAT_ID);
 const PREVIEW_MANIFEST_PATH = join(PREVIEW_DIR, "manifest.json");
-const AVATAR_DIR = join(DATA_DIR, "avatars");
-const LOREBOOK_IMAGE_DIR = join(DATA_DIR, "lorebooks", "images");
-const SPRITES_DIR = join(DATA_DIR, "sprites");
-const BACKGROUND_DIR = join(DATA_DIR, "backgrounds");
+const AVATAR_DIR = dataPath(DATA_DIR, "avatars");
+const LOREBOOK_IMAGE_DIR = dataPath(DATA_DIR, "lorebookImages");
+const SPRITES_DIR = dataPath(DATA_DIR, "sprites");
+const BACKGROUND_DIR = dataPath(DATA_DIR, "backgrounds");
 const BACKGROUND_META_PATH = join(BACKGROUND_DIR, "meta.json");
 const IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"]);
+
+/**
+ * A card's gallery file, in the folder of the library the URL names or, for a card moved between libraries
+ * (#10015), the other one: a moved card's earlier pictures stay where they were saved.
+ */
+function cardGalleryFilePath(folder: "characters" | "personas", id: string, filename: string) {
+  const other = folder === "characters" ? "personas" : "characters";
+  const named = resolveOwnedGalleryPath(GALLERY_DIR, join(GALLERY_DIR, folder, id), filename);
+  if (!named || pathExists(named)) return named;
+  const moved = resolveOwnedGalleryPath(GALLERY_DIR, join(GALLERY_DIR, other, id), filename);
+  return moved && pathExists(moved) ? moved : named;
+}
 
 function parseArgs(args: string[]): ParsedArgs {
   const positionals: string[] = [];
@@ -205,7 +270,7 @@ function uniqueFilename(dir: string, desired: string) {
   const base = basename(desired, ext);
   let candidate = desired;
   let counter = 2;
-  while (existsSync(join(dir, candidate))) {
+  while (pathExists(join(dir, candidate))) {
     candidate = `${base}_${counter}${ext}`;
     counter += 1;
   }
@@ -252,14 +317,197 @@ function detectImageKind(target: ImageTarget | null, explicit?: string): ImagePr
   }
 }
 
-function isStabilityV1Base(baseUrl: string) {
-  try {
-    const url = new URL(baseUrl);
-    const parts = url.pathname.split("/").filter(Boolean);
-    return parts.includes("v1") && !parts.includes("v2beta");
-  } catch {
-    return /\/v1(?:\/|$)/i.test(baseUrl) && !/\/v2beta(?:\/|$)/i.test(baseUrl);
+type StyleChoice =
+  { mode: "none" } | { mode: "profile"; profileId: string; chosenBy: "flag" | "connection" | "default" };
+
+// #9329: Mari writes whole prompts, so they go out as written unless she asks for a style profile with --style.
+// A bare --style (or --style default) means the engine default: the connection's own profile, else the global one.
+function resolveStyleChoice(
+  flags: Map<string, string | boolean>,
+  styleProfiles: ImageStyleProfileSettings,
+  imageDefaults: ImageGenerationDefaultsProfile | null | undefined,
+): StyleChoice {
+  const raw = ["style", "style-profile", "style-profile-id"]
+    .map((name) => flags.get(name))
+    .find((v) => v !== undefined);
+  if (hasFlag(flags, "no-style")) {
+    if (raw !== undefined && raw !== false) throw new Error("Use either --style or --no-style, not both.");
+    return { mode: "none" };
   }
+  if (raw === undefined || raw === false) return { mode: "none" };
+  const wanted = typeof raw === "string" ? raw.trim() : "";
+  if (!wanted || wanted.toLowerCase() === "default") {
+    const own = imageDefaults?.styleProfileId?.trim();
+    if (own && styleProfiles.profiles.some((profile) => profile.id === own))
+      return { mode: "profile", profileId: own, chosenBy: "connection" };
+    return { mode: "profile", profileId: styleProfiles.defaultProfileId, chosenBy: "default" };
+  }
+  const profile = findStyleProfileByIdOrName(styleProfiles, wanted);
+  if (!profile) throw new Error(`Style profile not found: ${wanted}. Run mari images styles to list them.`);
+  return { mode: "profile", profileId: profile.id, chosenBy: "flag" };
+}
+
+function findStyleProfileByIdOrName(styleProfiles: ImageStyleProfileSettings, wanted: string) {
+  const lower = wanted.trim().toLowerCase();
+  return (
+    styleProfiles.profiles.find((profile) => profile.id === wanted.trim()) ??
+    styleProfiles.profiles.find((profile) => profile.name.trim().toLowerCase() === lower)
+  );
+}
+
+function defaultsPrefixes(defaults: ImageGenerationDefaultsProfile | null | undefined) {
+  const own =
+    defaults?.service === "automatic1111"
+      ? defaults.automatic1111
+      : defaults?.service === "comfyui"
+        ? defaults.comfyui
+        : defaults?.service === "novelai"
+          ? defaults.novelai
+          : undefined;
+  return { prompt: own?.promptPrefix ?? "", negative: own?.negativePromptPrefix ?? "" };
+}
+
+// The connection's prompt and negative prefixes are added again inside the provider call (NovelAI, A1111, ComfyUI), so
+// an as-written prompt blanks them here too. Sampler, steps, seed and custom parameters stay.
+function withoutPromptPrefixes<T extends ImageGenerationDefaultsProfile | null | undefined>(defaults: T): T {
+  if (!defaults) return defaults;
+  const blank = <D extends { promptPrefix: string; negativePromptPrefix: string }>(own: D | undefined) =>
+    own ? { ...own, promptPrefix: "", negativePromptPrefix: "" } : own;
+  return {
+    ...defaults,
+    automatic1111: blank(defaults.automatic1111),
+    comfyui: blank(defaults.comfyui),
+    novelai: blank(defaults.novelai),
+  };
+}
+
+function clip(value: string | undefined, max = 160) {
+  const text = (value ?? "").trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function pruneEmpty(values: Record<string, string | undefined>) {
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value?.trim())) as Record<string, string>;
+}
+
+// What goes to the image model, plus a `style` report so Mari can see what a profile added, removed or moved.
+function styleImagePrompt(args: {
+  flags: Map<string, string | boolean>;
+  kind: ImagePromptKind;
+  prompt: string;
+  negativePrompt: string;
+  styleProfiles: ImageStyleProfileSettings;
+  imageDefaults: ImageGenerationDefaultsProfile | null | undefined;
+}) {
+  const { kind, prompt, negativePrompt, styleProfiles, imageDefaults } = args;
+  const choice = resolveStyleChoice(args.flags, styleProfiles, imageDefaults);
+  const requested = { requestedPrompt: prompt, requestedNegativePrompt: negativePrompt };
+  if (choice.mode === "none") {
+    return {
+      prompt,
+      negativePrompt,
+      raw: true,
+      imageDefaults: withoutPromptPrefixes(imageDefaults),
+      style: {
+        mode: "none" as const,
+        note: "Sent as written: no style profile, no per-image tags, no connection prompt prefix, no rewriting. Pass --style to use the default style profile.",
+        kind,
+        ...requested,
+      },
+    };
+  }
+  const compiled = compileImagePrompt({
+    kind,
+    prompt,
+    negativePrompt,
+    styleProfiles,
+    styleProfileId: choice.profileId,
+    imageDefaults,
+  });
+  const profile = compiled.profile;
+  const prefixes = defaultsPrefixes(imageDefaults);
+  const dropped = droppedPromptTags(prompt, compiled.prompt, compiled.diagnostics.movedNegativeFragments);
+  return {
+    prompt: compiled.prompt,
+    negativePrompt: compiled.negativePrompt,
+    raw: false,
+    imageDefaults,
+    style: {
+      mode: "profile" as const,
+      profile: { id: profile.id, name: profile.name, promptGrammar: profile.promptMode },
+      chosenBy: choice.chosenBy,
+      kind,
+      ...requested,
+      // What the profile and connection can add; the final prompt shows what was kept.
+      added: pruneEmpty({
+        connectionPromptPrefix: prefixes.prompt,
+        positiveTags: profile.positiveTags,
+        perImageTags: profile.subjectTags[kind],
+        styleText: profile.styleText,
+        connectionNegativePrefix: prefixes.negative,
+        negativeTags: profile.negativeTags,
+      }),
+      removedDuplicates: [
+        ...compiled.diagnostics.removedPositiveDuplicates,
+        ...compiled.diagnostics.removedNegativeDuplicates,
+      ],
+      movedToNegative: compiled.diagnostics.movedNegativeFragments,
+      dropped,
+      ...(dropped.length > 0
+        ? {
+            note:
+              kind === "avatar"
+                ? "Kind avatar rewrote your prompt down to the visual tags it recognises; the tags in dropped never reached the image model. Use --kind illustration with --width/--height to keep your prompt."
+                : "Some of your tags never reached the image model (see dropped).",
+          }
+        : {}),
+    },
+  };
+}
+
+// The weightless, case-folded form of one prompt tag: `0.2::Uncensored::`, `{red_eyes}` and `(smile:1.2)` compare as
+// `uncensored`, `red eyes` and `smile`.
+function promptTagKey(tag: string) {
+  return tag
+    .toLowerCase()
+    .replace(/^-?\d*\.?\d+::|::$/g, "")
+    .replace(/:-?\d*\.?\d+\)?$/, "")
+    .replace(/[()[\]{}]/g, "")
+    .replace(/[_\s]+/g, " ")
+    .trim()
+    .replace(/[.!?;:]+$/, "")
+    .trim();
+}
+
+// The phrases the image prompt compiler reads as "move this to the negative".
+const NEGATION_PREFIX = /^(?:avoid|no|without|exclude|do not include|don't include)\s+/;
+// Commas, semicolons, line breaks and sentence ends. Wider than the compiler, which breaks a sentence only before
+// a negation ("garden. avoid hat"); a finer split only makes each tag easier to find in the final prompt.
+const PROMPT_TAG_SEPARATOR = /[,;\n]+|(?<=[.!?])\s+/;
+
+/**
+ * The tags Mari wrote that the style left out of the final prompt (#9338). A tag counts as kept when it appears in the
+ * final prompt as a whole phrase; a tag the compiler moved to the negative ("no X", or "glasses" from "avoid hat,
+ * glasses") is not dropped. Commas, semicolons and line breaks separate tags, as in the compiler.
+ */
+function droppedPromptTags(requested: string, final: string, movedToNegative: string[]): string[] {
+  const finalText = final.split(PROMPT_TAG_SEPARATOR).map(promptTagKey).filter(Boolean).join(", ");
+  // Kind avatar distils "no glasses" into "avoid glasses" before it is moved, so both sides drop the negation word.
+  const movedText = movedToNegative.map((fragment) => promptTagKey(fragment).replace(NEGATION_PREFIX, "")).join(", ");
+  const appearsIn = (text: string, key: string) =>
+    new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(key)}(?:$|[^\\p{L}\\p{N}])`, "u").test(text);
+  const seen = new Set<string>();
+  const dropped: string[] = [];
+  for (const raw of requested.split(PROMPT_TAG_SEPARATOR)) {
+    const tag = raw.trim();
+    const key = promptTagKey(tag);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (appearsIn(finalText, key)) continue;
+    if (appearsIn(movedText, key.replace(NEGATION_PREFIX, ""))) continue;
+    dropped.push(tag);
+  }
+  return dropped;
 }
 
 function comfyWorkflowHasReferenceInput(workflow: string | null | undefined) {
@@ -343,9 +591,9 @@ function capabilityForConnection(conn: ImageConnection): ImageCapability {
         );
       break;
     case "novelai":
-      canEdit = /^nai-diffusion-4-5(?:-(?:curated|full))?$/i.test(model.trim());
+      canEdit = /^nai-diffusion-(?:4-5|5)(?:-(?:curated|full))?$/i.test(model.trim());
       editMode = canEdit ? "reference" : "none";
-      if (!canEdit) notes.push("NovelAI precise reference images require a V4.5 model in Marinara.");
+      if (!canEdit) notes.push("NovelAI precise reference images require a V4.5 or V5 model in Marinara.");
       break;
     case "xai":
       notes.push("The current xAI adapter rejects reference images, so edits are not available through this path yet.");
@@ -382,6 +630,111 @@ function publicConnection(conn: ImageConnection) {
     imageService: conn.imageService || null,
     imageEndpointId: conn.imageEndpointId || null,
     capabilities: capability,
+    ...(nativeCaptionLimit(conn) > 0
+      ? { characterPrompts: { native: true, maxEntries: nativeCaptionLimit(conn) } }
+      : {}),
+  };
+}
+
+// How many native NovelAI character prompts the connection takes: 0 when it has none (they are then added to the
+// prompt by generateImage, as for the Illustrator).
+function nativeCaptionLimit(conn: ImageConnection) {
+  return resolveImageSource(conn) === "novelai" && supportsNovelAiCharacterPrompts(conn)
+    ? resolveNovelAiCharacterPromptLimit(conn.model || "")
+    : 0;
+}
+
+/**
+ * Her --character-prompts: a JSON array of { name, prompt, negativePrompt?, position? }, the Illustrator's
+ * characterPrompts. Names come from the entries themselves, since she has no scene character list.
+ */
+function parseCharacterPromptsFlag(flags: Map<string, string | boolean>, conn: ImageConnection) {
+  const raw = flagString(flags, "character-prompts");
+  if (raw === undefined || !raw.trim()) return { entries: [] as SceneIllustrationCharacterPrompt[], dropped: 0 };
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error(
+      `--character-prompts takes a JSON array: [{"name":"…","prompt":"…","negativePrompt":"…","position":{"x":0.3,"y":0.5}}]. It did not parse: ${clip(raw, 120)}`,
+    );
+  }
+  const list = value && typeof value === "object" && !Array.isArray(value) ? (value as Json).characterPrompts : value;
+  if (!Array.isArray(list)) throw new Error("--character-prompts takes a JSON array of character prompts.");
+  return sanitizeMariCharacterPrompts(list, conn);
+}
+
+// The Illustrator's sanitizer, with names taken from the entries (Mari has no scene character list) and the
+// connection's caption limit: no blank names or prompts, no repeated names, at most the limit.
+function sanitizeMariCharacterPrompts(list: unknown[], conn: ImageConnection) {
+  const names = [
+    ...new Set(
+      list
+        .map((entry) => (entry && typeof entry === "object" ? (entry as Json).name : undefined))
+        .filter((name): name is string => typeof name === "string" && !!name.trim())
+        .map((name) => name.trim()),
+    ),
+  ];
+  const limit = nativeCaptionLimit(conn) || NOVELAI_V5_MAX_CHARACTER_PROMPTS;
+  const entries = sanitizeCharacterPrompts(list, names, limit);
+  return { entries, dropped: list.length - entries.length };
+}
+
+// The size NovelAI will really use. Without --width/--height its "Choose resolution from character count" setting
+// picks one from the prompt's subject count (1girl, 2girls, ...); with them, her size is kept.
+function sentImageSize(
+  conn: ImageConnection,
+  styled: { prompt: string; imageDefaults: ImageGenerationDefaultsProfile | null | undefined },
+  size: { width: number; height: number; chosen: boolean },
+): { width: number; height: number; note?: string } {
+  if (size.chosen || resolveImageSource(conn) !== "novelai" || !isNativeNovelAiUrl(conn.baseUrl || "")) return size;
+  const request = {
+    prompt: styled.prompt,
+    width: size.width,
+    height: size.height,
+    model: conn.model || undefined,
+    imageDefaults: styled.imageDefaults,
+  };
+  const actual = resolveNovelAiRequestSize(request);
+  const kept = resolveNovelAiRequestSize({ ...request, keepRequestedSize: true });
+  if (actual.width === kept.width && actual.height === kept.height) return kept;
+  return {
+    ...actual,
+    note: `The connection's "Choose resolution from character count" picked ${actual.width}x${actual.height} from the prompt's subject count. Pass --width and --height to choose the size yourself; they are always kept.`,
+  };
+}
+
+// What happened to her character prompts, and the rules when the connection takes them and she sent none for a
+// picture with two or more people in it.
+function characterPromptReport(args: {
+  conn: ImageConnection;
+  prompt: string;
+  entries: SceneIllustrationCharacterPrompt[];
+  dropped: number;
+  rules: "always" | "when-missing";
+}) {
+  const limit = nativeCaptionLimit(args.conn);
+  const subjects = detectNovelAiSubjectCount(args.prompt) ?? 0;
+  const showRules = limit > 0 && (args.rules === "always" || (args.entries.length === 0 && subjects >= 2));
+  if (args.entries.length === 0 && !showRules && args.dropped === 0) return undefined;
+  return {
+    ...(args.entries.length > 0
+      ? {
+          sentAs:
+            limit > 0
+              ? "native NovelAI character prompts"
+              : "added to the end of the prompt, since this image model has no character prompts",
+          count: args.entries.length,
+          entries: args.entries,
+        }
+      : {}),
+    ...(args.dropped > 0
+      ? {
+          dropped: args.dropped,
+          droppedNote: `${args.dropped} entr${args.dropped === 1 ? "y was" : "ies were"} dropped: a missing name or prompt, a repeated name, or past the limit of ${limit || NOVELAI_V5_MAX_CHARACTER_PROMPTS}.`,
+        }
+      : {}),
+    ...(showRules ? { maxEntries: limit, rules: buildMariCharacterPromptRules(limit) } : {}),
   };
 }
 
@@ -394,36 +747,6 @@ function parseManifest(value: string): MariImageAsset[] {
     );
   } catch {
     return [];
-  }
-}
-
-// A write or delete acts on the file's own name in its checked real folder, so a link at that name is never followed.
-function appFileEntry(folder: string, path: string): string {
-  return join(realPathInAppFolder(folder, dirname(path)), basename(path));
-}
-
-// The file's own name in its checked real folder, refused when that name is a link, dangling or not, wherever it
-// points. The manifest and meta.json reads and every write share this, so a file a read accepts is one its write
-// accepts, and a refusal comes before any image is saved or deleted.
-function unlinkedAppFile(folder: string, path: string): string {
-  const entry = appFileEntry(folder, path);
-  if (lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink())
-    throw new Error(`Linked app file refused: ${basename(entry)}`);
-  return entry;
-}
-
-// Writes go to a new temporary file in the checked folder, renamed into place: a link already at the name is refused,
-// and one that appears after the check is replaced by the rename, never followed.
-async function writeAppFile(folder: string, path: string, data: string | Buffer): Promise<void> {
-  const entry = unlinkedAppFile(folder, path);
-  await mkdir(dirname(entry), { recursive: true });
-  const temporary = join(dirname(entry), `.mari-${newId()}.tmp`);
-  try {
-    await writeFile(temporary, data, { flag: "wx" });
-    await rename(temporary, entry);
-  } catch (error) {
-    await unlink(temporary).catch(() => undefined);
-    throw error;
   }
 }
 
@@ -445,8 +768,144 @@ function galleryFolder(...names: string[]): string {
 // Refused here, by the same rule as its write, before any image is saved or deleted beside it.
 async function readManifest() {
   const path = unlinkedAppFile(PREVIEW_DIR, PREVIEW_MANIFEST_PATH);
-  if (!existsSync(path)) return [] as MariImageAsset[];
-  return parseManifest(await readFile(path, "utf8"));
+  if (!pathExists(path)) return [] as MariImageAsset[];
+  return parseManifest(await readTextFile(path));
+}
+
+export const MARI_PREVIEW_CHAT_ID = PREVIEW_CHAT_ID;
+
+/**
+ * The file a preview asset URL (`/api/gallery/file/mari-images/<file>`) names, while the manifest still lists it.
+ * Preview assets have no gallery row, so the gallery file route asks here instead (#9329). A file in the folder that
+ * the manifest doesn't list, a link, or a refused manifest is not found.
+ */
+export async function findMariPreviewFile(
+  filename: string,
+): Promise<{ absolutePath: string; filename: string } | null> {
+  let listed: boolean;
+  try {
+    listed = (await readManifest()).some((asset) => asset.filename === filename);
+  } catch (error) {
+    logger.debug({ err: error, filename }, "[mari-images] Preview manifest unreadable; not serving %s", filename);
+    return null;
+  }
+  if (!listed) return null;
+  try {
+    return { absolutePath: realPathInAppFolder(PREVIEW_DIR, join(PREVIEW_DIR, filename)), filename };
+  } catch (error) {
+    logger.debug({ err: error, filename }, "[mari-images] Preview file refused; not serving %s", filename);
+    return null;
+  }
+}
+
+/** Recover a preview asset's seed from its manifest record or embedded PNG metadata. */
+export async function readMariPreviewAssetSeed(asset: MariImageAsset): Promise<number | undefined> {
+  if (asset.seed !== undefined) return asset.seed;
+  try {
+    const file = await findMariPreviewFile(asset.filename);
+    if (!file) return undefined;
+    const buffer = await readMariImageFile(file.absolutePath);
+    return readNovelAiPngSeed(buffer) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** One preview asset's manifest record, or null once the manifest no longer lists it (it keeps the newest 200). */
+export async function getMariPreviewAsset(assetId: string): Promise<MariImageAsset | null> {
+  return (await readManifest()).find((asset) => asset.id === assetId) ?? null;
+}
+
+/**
+ * The reference `resolveImageReference` reads for an edited asset's saved source label (`asset:<id>`,
+ * `gallery:<chat>/<file>`, `avatar:<file>`...), or null when the label names nothing it can read again: a pasted
+ * data URL, raw base64 or a file path. Only app URLs and asset ids come out, never a path on disk.
+ */
+export function mariSourceReference(label: string | null | undefined): string | null {
+  const at = label?.indexOf(":") ?? -1;
+  if (!label || at <= 0) return null;
+  const kind = label.slice(0, at);
+  const rest = label.slice(at + 1);
+  if (!rest) return null;
+  const slash = rest.indexOf("/");
+  const pair = slash > 0 && slash < rest.length - 1 ? [rest.slice(0, slash), rest.slice(slash + 1)] : null;
+  const enc = encodeURIComponent;
+  switch (kind) {
+    case "asset":
+      return rest;
+    case "avatar":
+      return `/api/avatars/file/${enc(rest)}`;
+    case "lorebook-image":
+      return `/api/lorebooks/images/file/${enc(rest)}`;
+    case "background":
+      return `/api/backgrounds/file/${enc(rest)}`;
+    case "gallery":
+      return pair ? `/api/gallery/file/${enc(pair[0]!)}/${enc(pair[1]!)}` : null;
+    case "persona-gallery":
+      return pair ? `/api/characters/personas/${enc(pair[0]!)}/gallery/file/${enc(pair[1]!)}` : null;
+    case "character-gallery":
+      return pair ? `/api/characters/${enc(pair[0]!)}/gallery/file/${enc(pair[1]!)}` : null;
+    case "sprite":
+      return pair ? `/api/sprites/${enc(pair[0]!)}/file/${enc(pair[1]!)}` : null;
+    default:
+      return null;
+  }
+}
+
+/** Whether the lightbox can rerun an asset: a generate always, an edit while its source image can be read again. */
+export function isMariPreviewAssetRegenerable(asset: MariImageAsset): boolean {
+  return asset.operation !== "edit" || mariSourceReference(asset.sourceImage) !== null;
+}
+
+// The parts of Mari's reply extra that name the assets her tools made: the continuity she reads on later turns, the
+// work timeline and the action results.
+const MARI_ASSET_EXTRA_KEYS = ["mariWorkspaceContinuity", "mariWorkspaceTimeline", "mariWorkspaceActionResults"];
+
+/**
+ * After a lightbox regenerate, points one of Mari's replies at the new asset: her text shows the new picture, and the
+ * tool results she reads on later turns name the new asset, so "assign that one" afterwards means the picture the user
+ * sees. Returns the new content and the rewritten extra keys, for her window to apply as they are (#9388: rebuilding
+ * the swap on the client missed the filename and bare id); null when the message never showed the old asset.
+ */
+export async function swapMariPreviewAssetInMessage(
+  db: DB,
+  chatId: string,
+  messageId: string,
+  previous: Pick<MariImageAsset, "id" | "url" | "filename">,
+  next: Pick<MariImageAsset, "id" | "url" | "filename">,
+): Promise<{ content: string; extra: Json } | null> {
+  const chats = createChatsStorage(db);
+  const message = await chats.getMessage(messageId);
+  if (!message || message.chatId !== chatId || message.role !== "assistant") return null;
+  if (!message.content.includes(previous.url)) return null;
+  // The id is a fresh unique id and part of the url and filename, so plain replacement can't hit unrelated text.
+  const swap = (text: string) =>
+    text
+      .split(previous.url)
+      .join(next.url)
+      .split(previous.filename)
+      .join(next.filename)
+      .split(previous.id)
+      .join(next.id);
+  const content = swap(message.content);
+  await chats.updateMessageContent(messageId, content);
+
+  let extra: Json = {};
+  try {
+    const parsed = typeof message.extra === "string" ? (JSON.parse(message.extra) as unknown) : message.extra;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) extra = parsed as Json;
+  } catch {
+    // An unreadable extra has nothing to point at the new asset.
+  }
+  const partial: Json = {};
+  for (const key of MARI_ASSET_EXTRA_KEYS) {
+    if (extra[key] === undefined) continue;
+    const before = JSON.stringify(extra[key]);
+    const after = swap(before);
+    if (after !== before) partial[key] = JSON.parse(after) as unknown;
+  }
+  if (Object.keys(partial).length > 0) await chats.updateMessageExtra(messageId, partial);
+  return { content, extra: partial };
 }
 
 async function writeManifest(assets: MariImageAsset[]) {
@@ -459,11 +918,18 @@ async function savePreviewAsset(args: {
   kind: ImagePromptKind;
   prompt: string;
   negativePrompt: string;
-  width?: number;
-  height?: number;
+  style: {
+    mode: "none" | "profile";
+    requestedPrompt: string;
+    requestedNegativePrompt: string;
+    profile?: { id: string; name: string };
+  };
+  requestSize: ImageGenerationSize;
   connection: ImageConnection;
   capability: ImageCapability;
   sourceImage?: string | null;
+  nativeEditMode?: "img2img" | "infill";
+  characterPrompts?: SceneIllustrationCharacterPrompt[];
 }) {
   // Read first, so a refused manifest leaves no unlisted image behind.
   const assets = await readManifest();
@@ -486,41 +952,41 @@ async function savePreviewAsset(args: {
     kind: args.kind,
     prompt: args.prompt,
     negativePrompt: args.negativePrompt,
-    width: args.width ?? null,
-    height: args.height ?? null,
-    connectionId: args.connection.id,
-    connectionName: args.connection.name,
-    provider: args.connection.provider,
+    requestedPrompt: args.style.requestedPrompt,
+    requestedNegativePrompt: args.style.requestedNegativePrompt,
+    styleMode: args.style.mode,
+    styleProfileId: args.style.profile?.id ?? null,
+    styleProfileName: args.style.profile?.name ?? null,
+    width: args.result.width ?? null,
+    height: args.result.height ?? null,
+    requestSize: args.result.requestSize ?? args.requestSize,
+    connectionId: args.result.effectiveConnection?.connectionId ?? args.connection.id,
+    connectionName: args.result.effectiveConnection?.connectionName ?? args.connection.name,
+    provider: args.result.effectiveConnection?.provider ?? args.connection.provider,
     source: args.capability.source,
     serviceHint: args.capability.serviceHint,
-    model: args.connection.model || "",
+    model: args.result.effectiveConnection?.model || args.connection.model || "",
     sourceImage: args.sourceImage ?? null,
+    ...(args.nativeEditMode ? { nativeEditMode: args.nativeEditMode } : {}),
+    ...(args.result.seed !== undefined ? { seed: args.result.seed } : {}),
+    ...(args.characterPrompts?.length ? { characterPrompts: args.characterPrompts } : {}),
     createdAt: now(),
   };
   await writeManifest([asset, ...assets].slice(0, 200));
   return asset;
 }
 
-async function readBackgroundMeta(): Promise<Record<string, { tags: string[] }>> {
-  // Checked outside the try: a linked meta.json is refused, by the same rule as its write, not read as empty.
-  const path = unlinkedAppFile(BACKGROUND_DIR, BACKGROUND_META_PATH);
-  if (!existsSync(path)) return {};
-  try {
-    return JSON.parse(await readFile(path, "utf8")) as Record<string, { tags: string[] }>;
-  } catch {
-    return {};
-  }
-}
-
-async function writeBackgroundMeta(meta: Record<string, { tags: string[] }>) {
-  await writeAppFile(BACKGROUND_DIR, BACKGROUND_META_PATH, JSON.stringify(meta, null, 2));
+// The checked real folder meta.json is read from and written in. A linked meta.json is refused, by the same rule as every
+// app file write, not read as empty.
+function backgroundMetaFolder(): string {
+  return dirname(unlinkedAppFile(BACKGROUND_DIR, BACKGROUND_META_PATH));
 }
 
 function decodeDataImage(value: string): ResolvedImage | null {
-  const match = value.match(/^data:(image\/(?:png|jpe?g|webp|gif|avif));base64,([\s\S]+)$/i);
-  if (!match) return null;
-  const mimeType = match[1]!.toLowerCase().replace("image/jpg", "image/jpeg");
-  const base64 = match[2]!.replace(/\s+/g, "");
+  const data = parseImageDataUrl(value);
+  if (!data) return null;
+  const mimeType = data.mimeType;
+  const base64 = data.encoded.replace(/\s+/g, "");
   const buffer = Buffer.from(base64, "base64");
   const imageInfo = isAllowedImageBuffer(buffer, `.${extensionFromImageMime(mimeType)}`);
   if (!imageInfo) throw new Error("Unsupported or invalid data URL image");
@@ -530,13 +996,13 @@ function decodeDataImage(value: string): ResolvedImage | null {
 // An asset or app URL names its file inside an app folder, checked as written; a read follows links, so it reads the
 // real path held to that folder.
 async function imageFromFile(path: string, label: string, appFolder?: string): Promise<ResolvedImage> {
-  const buffer = await readFile(appFolder ? realPathInAppFolder(appFolder, path) : path);
+  const buffer = await readMariImageFile(appFolder ? realPathInAppFolder(appFolder, path) : path);
   const imageInfo = isAllowedImageBuffer(buffer, extname(path));
   if (!imageInfo) throw new Error(`Unsupported or invalid image file: ${label}`);
   return {
     label,
     buffer,
-    base64: buffer.toString("base64"),
+    base64: bytesToBase64(buffer),
     mimeType: imageInfo.mimeType,
     ext: imageInfo.ext,
   };
@@ -577,9 +1043,8 @@ function appImagePathFromUrl(value: string): { path: string; folder: string; lab
     const personaId = decodeSafePathSegment(parts[3]);
     const filename = decodeSafePathSegment(parts[6]);
     if (!personaId || !filename) return null;
-    const root = join(GALLERY_DIR, "personas", personaId);
     return {
-      path: resolveOwnedGalleryPath(GALLERY_DIR, root, filename),
+      path: cardGalleryFilePath("personas", personaId, filename),
       folder: GALLERY_DIR,
       label: `persona-gallery:${personaId}/${filename}`,
       url: pathname,
@@ -589,9 +1054,8 @@ function appImagePathFromUrl(value: string): { path: string; folder: string; lab
     const characterId = decodeSafePathSegment(parts[2]);
     const filename = decodeSafePathSegment(parts[5]);
     if (!characterId || !filename) return null;
-    const root = join(GALLERY_DIR, "characters", characterId);
     return {
-      path: resolveOwnedGalleryPath(GALLERY_DIR, root, filename),
+      path: cardGalleryFilePath("characters", characterId, filename),
       folder: GALLERY_DIR,
       label: `character-gallery:${characterId}/${filename}`,
       url: pathname,
@@ -601,7 +1065,7 @@ function appImagePathFromUrl(value: string): { path: string; folder: string; lab
     const filename = decodeSafePathSegment(parts[3]);
     if (!filename) return null;
     return {
-      path: assertInsideDir(AVATAR_DIR, join(AVATAR_DIR, filename)),
+      path: resolveInside(AVATAR_DIR, filename),
       folder: AVATAR_DIR,
       label: `avatar:${filename}`,
       url: pathname,
@@ -611,7 +1075,7 @@ function appImagePathFromUrl(value: string): { path: string; folder: string; lab
     const filename = decodeSafePathSegment(parts[4]);
     if (!filename) return null;
     return {
-      path: assertInsideDir(LOREBOOK_IMAGE_DIR, join(LOREBOOK_IMAGE_DIR, filename)),
+      path: resolveInside(LOREBOOK_IMAGE_DIR, filename),
       folder: LOREBOOK_IMAGE_DIR,
       label: `lorebook-image:${filename}`,
       url: pathname,
@@ -621,7 +1085,7 @@ function appImagePathFromUrl(value: string): { path: string; folder: string; lab
     const filename = decodeSafePathSegment(parts[3]);
     if (!filename) return null;
     return {
-      path: assertInsideDir(BACKGROUND_DIR, join(BACKGROUND_DIR, filename)),
+      path: resolveInside(BACKGROUND_DIR, filename),
       folder: BACKGROUND_DIR,
       label: `background:${filename}`,
       url: pathname,
@@ -633,7 +1097,7 @@ function appImagePathFromUrl(value: string): { path: string; folder: string; lab
     if (!ownerId || !filename) return null;
     const root = join(SPRITES_DIR, ownerId);
     return {
-      path: assertInsideDir(root, join(root, filename)),
+      path: resolveInside(root, filename),
       folder: root,
       label: `sprite:${ownerId}/${filename}`,
       url: pathname,
@@ -657,6 +1121,9 @@ export class MariImagesService {
       case "connections":
       case "capabilities":
         return this.connections(context, parsed.flags);
+      case "styles":
+      case "style":
+        return this.styles(context, parsed.positionals);
       case "preview":
         return this.preview(context, parsed.flags);
       case "generate":
@@ -675,6 +1142,9 @@ export class MariImagesService {
         return this.list(context, parsed.flags, parsed.positionals);
       case "get":
         return this.get(context, parsed.flags, parsed.positionals);
+      case "look":
+      case "view":
+        return this.look(context, parsed.flags, parsed.positionals);
       default:
         return {
           ok: false,
@@ -688,6 +1158,12 @@ export class MariImagesService {
   private async imageConnections(): Promise<ImageConnection[]> {
     const rows = (await createConnectionsStorage(this.db).list()) as ImageConnection[];
     return rows.filter((row) => row.provider === "image_generation");
+  }
+
+  private async connectionThatMade(result: ImageGenResult, connection: ImageConnection): Promise<ImageConnection> {
+    const id = result.effectiveConnection?.connectionId;
+    if (!id || id === connection.id) return connection;
+    return (await this.imageConnections()).find((conn) => conn.id === id) ?? connection;
   }
 
   private async getConnection(selector: string | undefined, requireEdit: boolean): Promise<ImageConnection> {
@@ -735,19 +1211,84 @@ export class MariImagesService {
     if (selector?.trim()) {
       const selected = rows.find((conn) => conn.id === selector || conn.name.toLowerCase() === selector.toLowerCase());
       if (!selected) throw new Error(`Image generation connection not found: ${selector}`);
-      return { ok: true, mode: "read", command: context.command, output: publicConnection(selected) };
+      const limit = nativeCaptionLimit(selected);
+      return {
+        ok: true,
+        mode: "read",
+        command: context.command,
+        output: {
+          ...publicConnection(selected),
+          ...(limit > 0 ? { characterPromptRules: buildMariCharacterPromptRules(limit) } : {}),
+        },
+      };
     }
     const connections = rows.map(publicConnection);
+    // One copy of the rules, with the largest cap; each connection shows its own maxEntries.
+    const captionLimit = Math.max(0, ...rows.map(nativeCaptionLimit));
     return {
       ok: true,
       mode: "read",
       command: context.command,
       output: {
+        ...(captionLimit > 0
+          ? {
+              characterPromptRules: buildMariCharacterPromptRules(captionLimit),
+              characterPromptNote:
+                "These rules apply to connections with characterPrompts.native; stay within that connection's maxEntries.",
+            }
+          : {}),
         count: connections.length,
         editCapableCount: connections.filter((conn) => (conn.capabilities as ImageCapability).canEdit).length,
         connections: onlyEdit
           ? connections.filter((conn) => (conn.capabilities as ImageCapability).canEdit)
           : connections,
+      },
+    };
+  }
+
+  // A short list by default, since profiles get long and Mari may run on a small-context model; one profile in full
+  // (negative and per-image tags too) when she names it.
+  private async styles(context: ImageCommandContext, positionals: string[]): Promise<MariDbCommandResult> {
+    const { styleProfiles } = await loadImageGenerationUserSettings(this.db);
+    const wanted = positionals.join(" ").trim();
+    if (wanted) {
+      const profile = findStyleProfileByIdOrName(styleProfiles, wanted);
+      if (!profile) throw new Error(`Style profile not found: ${wanted}. Run mari images styles to list them.`);
+      return {
+        ok: true,
+        mode: "read",
+        command: context.command,
+        output: {
+          ...profile,
+          promptGrammar: profile.promptMode,
+          perImageTags: profile.subjectTags,
+          isDefault: profile.id === styleProfiles.defaultProfileId,
+          use: `mari images generate --style ${profile.id} --prompt <text>`,
+        },
+      };
+    }
+    const connectionProfiles = (await this.imageConnections())
+      .map((conn) => ({
+        connection: conn.name,
+        styleProfileId: resolveConnectionImageDefaults(conn)?.styleProfileId ?? null,
+      }))
+      .filter((entry) => entry.styleProfileId);
+    return {
+      ok: true,
+      mode: "read",
+      command: context.command,
+      output: {
+        note: "Without --style your prompt is sent as written. --style (or --style default) uses the default profile below, or a connection's own; --style <id> picks one. mari images styles <id> shows a profile in full, with its per-image tags.",
+        defaultProfileId: styleProfiles.defaultProfileId,
+        connectionProfiles,
+        profiles: styleProfiles.profiles.map((profile) => ({
+          id: profile.id,
+          name: profile.name,
+          ...(profile.id === styleProfiles.defaultProfileId ? { isDefault: true } : {}),
+          promptGrammar: profile.promptMode,
+          styleText: clip(profile.styleText),
+          positiveTags: clip(profile.positiveTags),
+        })),
       },
     };
   }
@@ -765,17 +1306,18 @@ export class MariImagesService {
     const negativePrompt = flagString(flags, "negative", "negative-prompt") ?? "";
     const kind = detectImageKind(target, flagString(flags, "kind"));
     const imageSettings = await loadImageGenerationUserSettings(this.db);
-    const imageDefaults = resolveConnectionImageDefaults(connection);
-    const compiled = compileImagePrompt({
+    const styled = styleImagePrompt({
+      flags,
       kind,
       prompt,
       negativePrompt,
       styleProfiles: imageSettings.styleProfiles,
-      styleProfileId: flagString(flags, "style-profile", "style-profile-id"),
-      imageDefaults,
+      imageDefaults: resolveConnectionImageDefaults(connection),
     });
     const size = this.resolveSize(flags, kind, imageSettings);
     const source = operation === "edit" ? await this.resolveSourceImage(flags, target, context, true) : null;
+    const captions = parseCharacterPromptsFlag(flags, connection);
+    const sent = sentImageSize(connection, styled, size);
 
     return {
       ok: true,
@@ -794,10 +1336,18 @@ export class MariImagesService {
         connection: publicConnection(connection),
         capability,
         kind,
-        width: size.width,
-        height: size.height,
-        prompt: compiled.prompt,
-        negativePrompt: compiled.negativePrompt,
+        width: sent.width,
+        height: sent.height,
+        ...(sent.note ? { sizeNote: sent.note } : {}),
+        prompt: styled.prompt,
+        negativePrompt: styled.negativePrompt,
+        characterPrompts: characterPromptReport({
+          conn: connection,
+          prompt: styled.prompt,
+          ...captions,
+          rules: "always",
+        }),
+        style: styled.style,
       },
     };
   }
@@ -819,30 +1369,37 @@ export class MariImagesService {
 
     const sourceImage = operation === "edit" ? await this.resolveSourceImage(flags, target, context, true) : null;
     const imageSettings = await loadImageGenerationUserSettings(this.db);
-    const imageDefaults = resolveConnectionImageDefaults(connection);
     const kind = detectImageKind(target, flagString(flags, "kind"));
     const size = this.resolveSize(flags, kind, imageSettings);
-    const compiled = compileImagePrompt({
+    const styled = styleImagePrompt({
+      flags,
       kind,
       prompt,
       negativePrompt,
       styleProfiles: imageSettings.styleProfiles,
-      styleProfileId: flagString(flags, "style-profile", "style-profile-id"),
-      imageDefaults,
+      imageDefaults: resolveConnectionImageDefaults(connection),
     });
+    const imageDefaults = styled.imageDefaults;
+    const captions = parseCharacterPromptsFlag(flags, connection);
 
     const imgModel = connection.model || "";
     const imgBaseUrl = connection.baseUrl || "https://image.pollinations.ai";
     const imgSource = connection.imageGenerationSource || imgModel;
     const imgServiceHint = connection.imageService || imgSource;
-    const fallback = await resolveImageConnectionFallback(createConnectionsStorage(this.db), connection.id);
+    const resolvedFallback = await resolveImageConnectionFallback(createConnectionsStorage(this.db), connection.id);
+    const fallback =
+      styled.raw && resolvedFallback
+        ? { ...resolvedFallback, imageDefaults: withoutPromptPrefixes(resolvedFallback.imageDefaults) }
+        : resolvedFallback;
     const result = await generateImage(imgSource, imgBaseUrl, connection.apiKey || "", imgServiceHint, {
-      prompt: compiled.prompt,
-      negativePrompt: compiled.negativePrompt || undefined,
+      prompt: styled.prompt,
+      negativePrompt: styled.negativePrompt || undefined,
       model: imgModel || undefined,
       width: size.width,
       height: size.height,
+      keepRequestedSize: size.chosen,
       referenceImage: sourceImage?.base64,
+      ...(captions.entries.length > 0 ? { characterPrompts: captions.entries } : {}),
       imageEndpointId: connection.imageEndpointId || undefined,
       comfyWorkflow: connection.comfyuiWorkflow || undefined,
       imageDefaults,
@@ -854,13 +1411,27 @@ export class MariImagesService {
       result,
       operation,
       kind,
-      prompt: compiled.prompt,
-      negativePrompt: compiled.negativePrompt,
-      width: size.width,
-      height: size.height,
+      prompt: styled.prompt,
+      negativePrompt: styled.negativePrompt,
+      style: styled.style,
+      requestSize: { width: size.width, height: size.height },
       connection,
       capability,
       sourceImage: sourceImage?.label ?? null,
+      characterPrompts: captions.entries,
+    });
+    // A fallback connection may have made the picture: report the size and captions for that one.
+    const made = await this.connectionThatMade(result, connection);
+    const sent = sentImageSize(
+      made,
+      made === connection ? styled : { ...styled, imageDefaults: fallback?.imageDefaults ?? styled.imageDefaults },
+      size,
+    );
+    const characterPrompts = characterPromptReport({
+      conn: made,
+      prompt: styled.prompt,
+      ...captions,
+      rules: "when-missing",
     });
 
     return {
@@ -873,9 +1444,200 @@ export class MariImagesService {
         message:
           "Image created as a preview asset. It is not assigned anywhere yet. Use mari images assign after the user approves it.",
         asset,
+        style: styled.style,
+        ...(sent.note ? { sizeNote: sent.note } : {}),
+        ...(characterPrompts ? { characterPrompts } : {}),
+        show: `![${kind}](${asset.url})`,
         targetSuggestion: target,
       },
     };
+  }
+
+  /**
+   * The lightbox's Regenerate: reruns one preview asset with an edited prompt and its saved kind, size and operation,
+   * or performs a native NovelAI img2img / inpainting edit from the displayed preview image. Null when the manifest no longer lists it.
+   */
+  async regeneratePreviewAsset(
+    assetId: string,
+    input: {
+      prompt: string;
+      negativePrompt?: string;
+      /** Left out keeps the saved ones; an empty list clears them. */
+      characterPrompts?: SceneIllustrationCharacterPrompt[];
+      connectionId?: string;
+      editMode?: NovelAiEditMode;
+      maskImage?: string;
+      strength?: number;
+      noise?: number;
+      reuseSeed?: boolean;
+      debugMode?: boolean;
+    },
+  ): Promise<{ previous: MariImageAsset; asset: MariImageAsset } | null> {
+    const previous = await getMariPreviewAsset(assetId);
+    if (!previous) return null;
+    if (input.maskImage && input.editMode !== "infill") {
+      throw new MariImageValidationError("A mask image is only valid for inpainting edits.");
+    }
+    const requestSize = previous.requestSize ?? previous;
+    const isLegacyReferenceEdit = previous.operation === "edit" && !previous.nativeEditMode;
+    const requestedCharacterPrompts = input.characterPrompts ?? previous.characterPrompts ?? [];
+
+    if (!input.editMode && !input.reuseSeed) {
+      const flags = new Map<string, string | boolean>([
+        ["prompt", input.prompt],
+        // Left out keeps the saved one; an empty string clears it.
+        ["negative", input.negativePrompt ?? previous.negativePrompt ?? ""],
+        ["connection", input.connectionId?.trim() || previous.connectionId],
+        ["kind", previous.kind],
+        // The lightbox shows and edits the prompt the model got, so a style profile it used is already in it.
+        ["no-style", true],
+      ]);
+      if (requestSize.width) flags.set("width", String(requestSize.width));
+      if (requestSize.height) flags.set("height", String(requestSize.height));
+      if (requestedCharacterPrompts.length > 0)
+        flags.set("character-prompts", JSON.stringify(requestedCharacterPrompts));
+      if (isLegacyReferenceEdit) {
+        const source = mariSourceReference(previous.sourceImage);
+        if (!source) throw new Error("This image was edited from a picture that can't be read again.");
+        flags.set("source", source);
+      }
+      const result = await this.generateOrEdit(
+        isLegacyReferenceEdit ? "edit" : "generate",
+        { command: "mari images regenerate (lightbox)", sessionId: "mari-image-lightbox" },
+        flags,
+      );
+      const asset = (result.output as { asset: MariImageAsset }).asset;
+      return { previous, asset };
+    }
+
+    const prompt = input.prompt.trim();
+    if (!prompt) throw new MariImageValidationError("Missing prompt");
+    const negativePrompt = input.negativePrompt ?? previous.negativePrompt ?? "";
+    const connection = await this.getConnection(
+      input.connectionId?.trim() || previous.connectionId,
+      !input.editMode && isLegacyReferenceEdit,
+    );
+    const capability = capabilityForConnection(connection);
+    const { entries: characterPrompts } = sanitizeMariCharacterPrompts(requestedCharacterPrompts, connection);
+    const imgModel = connection.model || "";
+    const imgBaseUrl = connection.baseUrl || "https://image.pollinations.ai";
+    const imgSource = connection.imageGenerationSource || imgModel;
+    const imgServiceHint = connection.imageService || imgSource;
+    const editError = imageEditValidationError(
+      { source: imgSource, baseUrl: imgBaseUrl, serviceHint: imgServiceHint, model: imgModel },
+      input,
+    );
+    if (editError) throw new MariImageValidationError(editError);
+
+    let previewBuffer: Buffer | null = null;
+    if (input.editMode || (input.reuseSeed && previous.seed === undefined)) {
+      const previewFile = await findMariPreviewFile(previous.filename);
+      if (previewFile) {
+        try {
+          previewBuffer = await readMariImageFile(previewFile.absolutePath);
+        } catch {
+          previewBuffer = null;
+        }
+      }
+      if (input.editMode && !previewBuffer) {
+        throw new MariImageValidationError("The original image file is no longer available on disk.");
+      }
+    }
+
+    let seedOverride: number | undefined;
+    if (input.reuseSeed) {
+      const recovered = previous.seed ?? (previewBuffer ? readNovelAiPngSeed(previewBuffer) : null);
+      if (recovered === null) {
+        throw new MariImageValidationError("No original seed was found for this image.");
+      }
+      seedOverride = recovered;
+    }
+
+    let legacyEditSource: ResolvedImage | null = null;
+    if (!input.editMode && isLegacyReferenceEdit) {
+      const source = mariSourceReference(previous.sourceImage);
+      if (!source) throw new Error("This image was edited from a picture that can't be read again.");
+      const sourceFlags = new Map<string, string | boolean>([["source", source]]);
+      legacyEditSource = await this.resolveSourceImage(
+        sourceFlags,
+        null,
+        { command: "mari images regenerate (lightbox)", sessionId: "mari-image-lightbox" },
+        true,
+      );
+    }
+
+    const imageSettings = await loadImageGenerationUserSettings(this.db);
+    const sizeFlags = new Map<string, string | boolean>();
+    if (requestSize.width) sizeFlags.set("width", String(requestSize.width));
+    if (requestSize.height) sizeFlags.set("height", String(requestSize.height));
+    const size = this.resolveSize(sizeFlags, previous.kind, imageSettings);
+    const imageDefaults = withoutPromptPrefixes(resolveConnectionImageDefaults(connection));
+    const resolvedFallback = await resolveImageConnectionFallback(createConnectionsStorage(this.db), connection.id);
+    const fallback = resolvedFallback
+      ? { ...resolvedFallback, imageDefaults: withoutPromptPrefixes(resolvedFallback.imageDefaults) }
+      : resolvedFallback;
+
+    let result: ImageGenResult;
+    try {
+      result = await generateImage(imgSource, imgBaseUrl, connection.apiKey || "", imgServiceHint, {
+        prompt,
+        negativePrompt: negativePrompt || undefined,
+        model: imgModel || undefined,
+        width: size.width,
+        height: size.height,
+        keepRequestedSize: size.chosen,
+        ...(characterPrompts.length > 0 ? { characterPrompts } : {}),
+        ...(input.editMode
+          ? {
+              editMode: input.editMode,
+              sourceImage: bytesToBase64(previewBuffer!),
+              ...(input.editMode === "infill"
+                ? { maskImage: input.maskImage, addOriginalImage: true }
+                : { noise: input.noise }),
+              strength: input.strength,
+            }
+          : legacyEditSource
+            ? { referenceImage: legacyEditSource.base64 }
+            : {}),
+        ...(seedOverride !== undefined ? { seedOverride } : {}),
+        imageEndpointId: connection.imageEndpointId || undefined,
+        comfyWorkflow: connection.comfyuiWorkflow || undefined,
+        imageDefaults,
+        quality: resolveConnectionImageQuality(connection),
+        debugMode: input.debugMode,
+        fallback,
+      });
+    } catch (err) {
+      if (err instanceof NovelAiEditInputError) {
+        throw new MariImageValidationError(err.message);
+      }
+      throw err;
+    }
+
+    const operation = input.editMode ? "edit" : isLegacyReferenceEdit ? "edit" : "generate";
+    const asset = await savePreviewAsset({
+      result,
+      operation,
+      kind: previous.kind,
+      prompt,
+      negativePrompt,
+      style: {
+        mode: "none",
+        requestedPrompt: prompt,
+        requestedNegativePrompt: negativePrompt,
+      },
+      requestSize: { width: size.width, height: size.height },
+      connection,
+      capability,
+      sourceImage: input.editMode
+        ? `asset:${previous.id}`
+        : isLegacyReferenceEdit
+          ? (previous.sourceImage ?? null)
+          : null,
+      nativeEditMode: input.editMode,
+      characterPrompts,
+    });
+    return { previous, asset };
   }
 
   private resolveOperation(flags: Map<string, string | boolean>): "generate" | "edit" {
@@ -901,6 +1663,8 @@ export class MariImagesService {
     return {
       width: flagNumber(flags, "width", fallback.width) ?? fallback.width,
       height: flagNumber(flags, "height", fallback.height) ?? fallback.height,
+      // She asked for this size, so NovelAI's "Choose resolution from character count" leaves it alone.
+      chosen: flagNumber(flags, "width") !== undefined || flagNumber(flags, "height") !== undefined,
     };
   }
 
@@ -1071,11 +1835,7 @@ export class MariImagesService {
         candidate.filePath === value,
     );
     if (asset) {
-      const image = await imageFromFile(
-        assertInsideDir(PREVIEW_DIR, join(PREVIEW_DIR, asset.filename)),
-        `asset:${asset.id}`,
-        PREVIEW_DIR,
-      );
+      const image = await imageFromFile(resolveInside(PREVIEW_DIR, asset.filename), `asset:${asset.id}`, PREVIEW_DIR);
       return { ...image, url: asset.url, asset };
     }
 
@@ -1086,7 +1846,8 @@ export class MariImagesService {
     }
 
     const base64ish = value.replace(/\s+/g, "");
-    if (/^[A-Za-z0-9+/=]+$/.test(base64ish) && base64ish.length > 128) {
+    // A negative test walks the string; `^[A-Za-z0-9+/=]+$` recurses once per character in V8's regexp interpreter.
+    if (base64ish.length > 128 && !/[^A-Za-z0-9+/=]/.test(base64ish)) {
       const buffer = Buffer.from(base64ish, "base64");
       const imageInfo = isAllowedImageBuffer(buffer);
       if (imageInfo)
@@ -1178,11 +1939,9 @@ export class MariImagesService {
       if (!existing) throw new Error(`Persona not found: ${personaId}`);
       try {
         await writeAppFile(AVATAR_DIR, path, source.buffer);
-        const updated = await store.updatePersona(
-          personaId,
-          { avatarPath, avatarCrop: "" },
-          { _avatarLifecycleLocked: true },
-        );
+        const updated = await store.updatePersona(personaId, personaWriteFromEncoded({ avatarPath, avatarCrop: "" }), {
+          _avatarLifecycleLocked: true,
+        });
         if (!updated) throw new Error(`Persona not found: ${personaId}`);
         return updated;
       } catch (error) {
@@ -1200,7 +1959,7 @@ export class MariImagesService {
     const filename = `lorebook-${lorebookId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${source.ext}`;
     await writeAppFile(LOREBOOK_IMAGE_DIR, join(LOREBOOK_IMAGE_DIR, filename), source.buffer);
     const imagePath = `/api/lorebooks/images/file/${filename}`;
-    const updated = await store.update(lorebookId, { imagePath });
+    const updated = await store.update(lorebookId, { imagePath, imageCrop: null });
     return { imagePath, row: updated };
   }
 
@@ -1219,7 +1978,7 @@ export class MariImagesService {
           ? match.filename
           : `${handle}.${source.ext}`;
       await writeAppFile(dir, join(dir, filename), source.buffer);
-      if (match && match.filename !== filename) await unlink(appFileEntry(dir, join(dir, match.filename)));
+      if (match && match.filename !== filename) await removeFile(appFileEntry(dir, join(dir, match.filename)));
       catalog.sprites[handle] = { label: match?.label ?? expression, folderId: match?.folderId ?? null };
       await writeSpriteCatalog(ownerId, catalog);
       return listSpriteCatalog(ownerId).sprites.find((sprite) => sprite.expression === handle)!;
@@ -1227,8 +1986,8 @@ export class MariImagesService {
   }
 
   private async assignBackground(source: ResolvedImage, target: Extract<ImageTarget, { type: "background" }>) {
-    // Read first, so a refused meta.json leaves no untagged image behind.
-    const meta = await readBackgroundMeta();
+    // Checked first, so a refused meta.json leaves no untagged image behind.
+    backgroundMetaFolder();
     const desired = target.filename
       ? sanitizeFilenamePart(target.filename, `background.${source.ext}`)
       : `${sanitizeFilenamePart(target.name ?? "generated-background", "generated-background")}.${source.ext}`;
@@ -1237,8 +1996,10 @@ export class MariImagesService {
       desired.endsWith(`.${source.ext}`) ? desired : `${desired}.${source.ext}`,
     );
     await writeAppFile(BACKGROUND_DIR, join(BACKGROUND_DIR, filename), source.buffer);
-    meta[filename] = { tags: target.tags };
-    await writeBackgroundMeta(meta);
+    // Read after the image is saved, in one step with the write, so a tag change made meanwhile is kept.
+    updateBackgroundMeta(backgroundMetaFolder(), (meta) => {
+      meta[filename] = { tags: target.tags };
+    });
     buildAssetManifest();
     return { filename, url: `/api/backgrounds/file/${encodeURIComponent(filename)}`, tags: target.tags };
   }
@@ -1258,6 +2019,9 @@ export class MariImagesService {
       model: source.asset?.model ?? "",
       width: source.asset?.width ?? undefined,
       height: source.asset?.height ?? undefined,
+      generation: source.asset?.requestSize
+        ? buildChatImageGenerationRecord({ prompt: source.asset.prompt, requestSize: source.asset.requestSize })
+        : undefined,
     });
     return { image, url: `/api/gallery/file/${encodeURIComponent(chatId)}/${encodeURIComponent(filename)}` };
   }
@@ -1266,17 +2030,22 @@ export class MariImagesService {
     const characters = createCharactersStorage(this.db);
     const existing = await characters.getById(characterId);
     if (!existing) throw new Error(`Character not found: ${characterId}`);
-    const dir = galleryFolder("characters", characterId);
+    // The folder of the library the card is filed in now, so a moved card's new pictures sit with them (#10015).
+    const folder = existing.library === "persona" ? "personas" : "characters";
+    const dir = galleryFolder(folder, characterId);
     const filename = `${newId()}.${source.ext}`;
     await writeAppFile(GALLERY_DIR, join(dir, filename), source.buffer);
     const image = await createCharacterGalleryStorage(this.db).create({
       characterId,
-      filePath: `characters/${characterId}/${filename}`,
+      filePath: `${folder}/${characterId}/${filename}`,
       prompt: source.asset?.prompt ?? "",
       provider: source.asset?.provider ?? "mari-images",
       model: source.asset?.model ?? "",
       width: source.asset?.width ?? undefined,
       height: source.asset?.height ?? undefined,
+      generation: source.asset?.requestSize
+        ? buildChatImageGenerationRecord({ prompt: source.asset.prompt, requestSize: source.asset.requestSize })
+        : undefined,
     });
     return {
       image,
@@ -1361,7 +2130,7 @@ export class MariImagesService {
       mutateReferences: async () => {
         const updated = await store.updatePersona(
           personaId,
-          { avatarPath: null, avatarCrop: "" },
+          personaWriteFromEncoded({ avatarPath: null, avatarCrop: "" }),
           { _avatarLifecycleLocked: true },
         );
         if (!updated) throw new Error(`Persona not found: ${personaId}`);
@@ -1376,8 +2145,8 @@ export class MariImagesService {
     const appPath = appImagePathFromUrl(value);
     if (!appPath) return false;
     const path = appFileEntry(appPath.folder, appPath.path);
-    if (!existsSync(path)) return false;
-    await unlink(path);
+    if (!pathExists(path)) return false;
+    await removeFile(path);
     return true;
   }
 
@@ -1387,7 +2156,7 @@ export class MariImagesService {
     const asset = assets.find((candidate) => candidate.id === assetId || candidate.filename === assetId);
     if (!asset) throw new Error(`Preview asset not found: ${assetId}`);
     const path = appFileEntry(PREVIEW_DIR, join(PREVIEW_DIR, asset.filename));
-    if (existsSync(path)) await unlink(path);
+    if (pathExists(path)) await removeFile(path);
     await writeManifest(assets.filter((candidate) => candidate.id !== asset.id));
     return { deleted: asset };
   }
@@ -1402,7 +2171,7 @@ export class MariImagesService {
         .sprites.filter((entry) => entry.expression === sprite.expression)
         .map((entry) => entry.filename);
       if (!files.length) return { deleted: 0, files };
-      for (const file of files) await unlink(appFileEntry(dir, join(dir, file)));
+      for (const file of files) await removeFile(appFileEntry(dir, join(dir, file)));
       delete catalog.sprites[sprite.expression];
       await writeSpriteCatalog(ownerId, catalog);
       return { deleted: files.length, files };
@@ -1413,11 +2182,13 @@ export class MariImagesService {
     if (!identifier) throw new Error("background delete requires --filename <filename> or --name <name>");
     const filename = basename(identifier);
     const path = appFileEntry(BACKGROUND_DIR, join(BACKGROUND_DIR, filename));
-    if (!existsSync(path)) throw new Error(`Background not found: ${filename}`);
-    const meta = await readBackgroundMeta();
-    await unlink(path);
-    delete meta[filename];
-    await writeBackgroundMeta(meta);
+    if (!pathExists(path)) throw new Error(`Background not found: ${filename}`);
+    // Checked first, so a refused meta.json leaves the background in place.
+    backgroundMetaFolder();
+    await removeFile(path);
+    updateBackgroundMeta(backgroundMetaFolder(), (meta) => {
+      delete meta[filename];
+    });
     buildAssetManifest();
     return { deleted: filename };
   }
@@ -1458,9 +2229,9 @@ export class MariImagesService {
       }
       case "backgrounds": {
         const dir = realPathInAppFolder(BACKGROUND_DIR, BACKGROUND_DIR);
-        await mkdir(dir, { recursive: true });
-        const meta = await readBackgroundMeta();
-        const files = (await readdir(dir)).filter((entry) => IMAGE_EXTS.has(extname(entry).toLowerCase()));
+        await makeFolder(dir);
+        const meta = readBackgroundMeta(backgroundMetaFolder());
+        const files = (await listFolder(dir)).filter((entry) => IMAGE_EXTS.has(extname(entry).toLowerCase()));
         return {
           ok: true,
           mode: "read",
@@ -1531,22 +2302,86 @@ export class MariImagesService {
     return { ok: true, mode: "read", command: context.command, output: asset };
   }
 
+  // #9342: Mari sees the pictures. Each one is scaled down and re-encoded, rides on `images` (her runtime attaches
+  // them to her next request), and the text output only names them, so history keeps a small stub, never pixels.
+  private async look(
+    context: ImageCommandContext,
+    flags: Map<string, string | boolean>,
+    positionals: string[],
+  ): Promise<MariDbCommandResult> {
+    const detail = flagString(flags, "detail")?.trim().toLowerCase() || "high";
+    if (detail !== "high" && detail !== "low") throw new Error("--detail takes low or high.");
+    const refs = [...positionals];
+    // --asset names the asset a --target asset points at; on its own it is one more ref.
+    const explicit =
+      flagString(flags, "source") ?? (flagString(flags, "target") ? undefined : flagString(flags, "asset"));
+    if (explicit) refs.push(explicit);
+    const target = this.parseTarget(flags, false);
+    if (target) {
+      const current = await this.currentImageReferenceForTarget(target);
+      if (!current) throw new Error(`That ${target.type} has no image to look at.`);
+      refs.push(current);
+    }
+    if (refs.length === 0)
+      throw new Error(
+        "Usage: mari images look <asset-id|app-url|file> [more, up to 4] [--detail low|high], or --target <target> for its current image.",
+      );
+    if (refs.length > LOOK_MAX_IMAGES)
+      throw new Error(`mari images look takes at most ${LOOK_MAX_IMAGES} images per call; you passed ${refs.length}.`);
+
+    // Resolve every ref first, so one bad ref fails the call before any image is processed.
+    const sources = [];
+    for (const ref of refs) sources.push({ ref, image: await this.resolveImageReference(ref, context) });
+    const sharp = await getSharp().catch(() => {
+      throw new Error("Looking at images needs image processing (sharp), which isn't available on this install.");
+    });
+    const longSide = LOOK_LONG_SIDE[detail];
+    const images: string[] = [];
+    const looked = [];
+    for (const { ref, image } of sources) {
+      const { data, ...preview } = await prepareMariLookPreview(sharp, image.buffer, longSide);
+      images.push(`data:image/jpeg;base64,${bytesToBase64(data)}`);
+      looked.push({
+        image: images.length,
+        ref: ref.startsWith("data:") || ref.length > 200 ? image.label : ref,
+        label: image.asset ? `asset:${image.asset.id}` : image.label,
+        ...(image.asset ? { kind: image.asset.kind, prompt: clip(image.asset.prompt, 300) } : {}),
+        ...preview,
+      });
+    }
+    return {
+      ok: true,
+      mode: "read",
+      command: context.command,
+      output: {
+        looked,
+        note: "The pictures are attached to your next message, in this order, as JPEG previews. A checkerboard represents transparency, not painted image content; transparency.partial reports partially transparent source pixels. sizeLimited means quality or dimensions were reduced to fit the preview byte limit. Original assets are unchanged. Describe only what you see in the previews.",
+      },
+      images,
+    };
+  }
+
   private helpText() {
     return [
-      "Usage: mari images <command>",
+      "Usage: mari images <command> (mari images help shows this)",
       "Discovery: connections [--edit], capabilities [--edit], list assets|backgrounds|sprites|chat-gallery|character-gallery, get <asset-id>",
-      "HITL preview: preview --operation generate|edit --prompt <text> [--target <target>] [--source <asset|url|file>] [--connection <id|name|default>]",
-      "Create preview asset: generate --prompt <text> [--target <target>] [--width <n>] [--height <n>]",
-      "Create edited preview asset: edit --prompt <text> (--source <asset|url|file> | --target <existing-image-target>) [--connection <edit-capable>]",
-      "Apply: assign --asset <asset-id> --target character-avatar --character <id>",
-      "Apply: assign --asset <asset-id> --target persona-avatar --persona <id>",
-      "Apply: assign --asset <asset-id> --target lorebook-image --lorebook <id>",
-      "Apply: assign --asset <asset-id> --target sprite --character <id> --expression happy",
-      "Apply: assign --asset <asset-id> --target background --name <name> [--tags a,b]",
-      "Apply: assign --asset <asset-id> --target chat-gallery --chat <id>",
-      "Apply: assign --asset <asset-id> --target character-gallery --character <id>",
-      "Delete/clear: delete --target asset|character-avatar|persona-avatar|lorebook-image|sprite|background|chat-gallery|character-gallery ...",
-      "Notes: preview never generates or saves. generate/edit save a review asset only. assign/delete mutate app image state.",
+      "Styles: styles (short list), styles <id|name> (one profile in full, with its per-image tags)",
+      "Look at images: look <asset-id|app-url|file> [up to 4] [--detail low|high], or look --target <target> for its current image (alias: view). You see the pictures in your next message.",
+      "HITL preview: preview --operation generate|edit --prompt <text> [--negative <text>] [--kind <kind>] [--target <target>] [--source <asset|url|file>] [--connection <id|name|default>] [--style [default|<id|name>] | --no-style]",
+      "Create preview asset: generate --prompt <text> [--negative <text>] [--kind illustration|avatar|portrait|selfie|background|sprite] [--target <target>] [--width <n>] [--height <n>] [--character-prompts <json>] [--connection <id|name|default>] [--style [default|<id|name>] | --no-style]",
+      'Character prompts (NovelAI V4+): --character-prompts \'[{"name":"…","prompt":"girl, …","negativePrompt":"…","position":{"x":0.3,"y":0.5}}]\' gives each visible character their own prompt. mari images connections shows which connections take them, with the rules. Other image models get them added to the end of the prompt.',
+      "Create edited preview asset: edit --prompt <text> (--source <asset|url|file> | --target <existing-image-target>) [--connection <edit-capable>] [--style [default|<id|name>] | --no-style]",
+      "Style: without --style the prompt and negative go out as written (--no-style says so explicitly). --style or --style default applies the default style profile; --style <id|name> a chosen one, including its per-image tags for --kind. Results show a style block: what was added, removed or moved.",
+      "Show a result: put the result's show line, ![alt](asset.url), in your reply.",
+      "Apply: assign --asset <asset-id> --target character-avatar --character <id> --apply",
+      "Apply: assign --asset <asset-id> --target persona-avatar --persona <id> --apply",
+      "Apply: assign --asset <asset-id> --target lorebook-image --lorebook <id> --apply",
+      "Apply: assign --asset <asset-id> --target sprite --character <id> --expression happy --apply",
+      "Apply: assign --asset <asset-id> --target background --name <name> [--tags a,b] --apply",
+      "Apply: assign --asset <asset-id> --target chat-gallery --chat <id> --apply",
+      "Apply: assign --asset <asset-id> --target character-gallery --character <id> --apply",
+      "Delete/clear: delete --target asset|character-avatar|persona-avatar|lorebook-image|sprite|background|chat-gallery|character-gallery ... [--delete-file] --apply",
+      "Notes: preview never generates or saves. generate/edit save a review asset only. assign/delete change app images only with --apply; without it they show what would change.",
     ].join("\n");
   }
 }

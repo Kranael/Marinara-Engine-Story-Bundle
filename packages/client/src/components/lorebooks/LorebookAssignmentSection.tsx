@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { BookOpen, Check, Loader2, Plus, Search, Trash2, X } from "lucide-react";
+import { toastError } from "../../lib/error-text";
+import { BookOpen, Check, Plus, Trash2 } from "lucide-react";
 import {
-  includesTextForMatch,
   type Chat,
   type ChatMode,
   type Lorebook,
   type LorebookScope,
   type LorebookScopeMode,
+  chatPlayerCardId,
+  lorebookLinkedToCards,
 } from "@marinara-engine/shared";
 import { useChats } from "../../hooks/use-chats";
 import { useEmbedLorebook, useLorebooks, useUpdateLorebook } from "../../hooks/use-lorebooks";
@@ -15,7 +17,12 @@ import { DEFAULT_LOREBOOK_SCOPE, normalizeLorebookScope } from "../../lib/lorebo
 import { cn } from "../../lib/utils";
 import { useUIStore } from "../../stores/ui.store";
 import { Modal } from "../ui/Modal";
+import { LibraryArt, LIBRARY_ROW_ART } from "../ui/LibraryPickers";
+import { PickerFolderList } from "../ui/PickerFolderList";
+import { useLibraryFolders } from "../../hooks/use-library-folders";
+import { SHEET_BUTTON_QUIET, SHEET_BUTTON_PRIMARY } from "../ui/neutral-surface-styles";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
 
 type LorebookOwnerType = "character" | "persona";
 
@@ -37,7 +44,6 @@ interface AssignmentDraft {
   lorebookId: string | null;
   mode: LorebookScopeMode;
   chatIds: string[];
-  search: string;
 }
 
 const MODE_LABELS: Record<ChatMode, string> = {
@@ -50,12 +56,10 @@ function uniqueIds(values: string[]) {
   return Array.from(new Set(values.filter((value) => value.trim().length > 0)));
 }
 
-function isLorebookAssignedToOwner(lorebook: Lorebook, ownerType: LorebookOwnerType, ownerId: string | null) {
+// A card moved to the other library keeps its book links in the list they were made in (#10015).
+function isLorebookAssignedToOwner(lorebook: Lorebook, ownerId: string | null) {
   if (!ownerId) return false;
-  if (ownerType === "character") {
-    return lorebook.characterIds?.includes(ownerId) || lorebook.characterId === ownerId;
-  }
-  return lorebook.personaIds?.includes(ownerId) || lorebook.personaId === ownerId;
+  return lorebookLinkedToCards(lorebook, [ownerId]);
 }
 
 function getOwnerIds(lorebook: Lorebook, ownerType: LorebookOwnerType) {
@@ -75,10 +79,10 @@ function getScopeLabel(scope: LorebookScope, chats: Chat[], ownerType: LorebookO
   return `All chats with ${getOwnerLabel(ownerType, ownerName)}`;
 }
 
-function matchesOwnerChat(chat: Chat, ownerType: LorebookOwnerType, ownerId: string | null) {
+function matchesOwnerChat(chat: Chat, ownerId: string | null) {
   if (!ownerId) return false;
-  if (ownerType === "character") return chat.characterIds.includes(ownerId);
-  return chat.personaId === ownerId;
+  // A book applies to its card as cast or as the player, by either link list (#10015).
+  return chat.characterIds.includes(ownerId) || chatPlayerCardId(chat) === ownerId;
 }
 
 export function LorebookAssignmentSection({
@@ -111,11 +115,7 @@ export function LorebookAssignmentSection({
           : localizeUi("ui.lorebooks.lorebookassignmentsection.embeddedValue1IntoTheCard", { value1: lorebook.name }),
       );
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi("ui.lorebooks.lorebookassignmentsection.failedToEmbedLorebook"),
-      );
+      toastError(error, localizeUi("ui.lorebooks.lorebookassignmentsection.failedToEmbedLorebook"));
     } finally {
       onEmbeddingChange?.(false);
     }
@@ -125,24 +125,51 @@ export function LorebookAssignmentSection({
   const eligibleChats = useMemo(
     () =>
       (chats as Chat[])
-        .filter((chat) => matchesOwnerChat(chat, ownerType, ownerId))
+        .filter((chat) => matchesOwnerChat(chat, ownerId))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [chats, ownerId, ownerType],
+    [chats, ownerId],
   );
 
   const assignedLorebooks = useMemo(
-    () => (lorebooks as Lorebook[]).filter((lorebook) => isLorebookAssignedToOwner(lorebook, ownerType, ownerId)),
-    [lorebooks, ownerId, ownerType],
+    () => (lorebooks as Lorebook[]).filter((lorebook) => isLorebookAssignedToOwner(lorebook, ownerId)),
+    [lorebooks, ownerId],
   );
 
-  const filteredLorebooks = useMemo(() => {
-    const query = draft?.search ?? "";
-    return (lorebooks as Lorebook[]).filter((lorebook) => {
-      if (lorebook.hiddenFromLibrary && !isLorebookAssignedToOwner(lorebook, ownerType, ownerId)) return false;
-      if (!query) return true;
-      return includesTextForMatch(`${lorebook.name} ${lorebook.description ?? ""}`, query);
-    });
-  }, [draft?.search, lorebooks, ownerId, ownerType]);
+  // The dialog's list is the shared picker list: the Lorebooks panel's folders, pictures and search
+  // (over names and descriptions), with "already assigned" or the description under each name.
+  const { data: lorebookFolders } = useLibraryFolders("lorebooks");
+  const pickerItems = useMemo(
+    () =>
+      (lorebooks as Lorebook[])
+        .filter((lorebook) => !lorebook.hiddenFromLibrary || isLorebookAssignedToOwner(lorebook, ownerId))
+        .map((lorebook) => ({
+          id: lorebook.id,
+          label: lorebook.name,
+          searchText: lorebook.description ?? "",
+          subtitle: isLorebookAssignedToOwner(lorebook, ownerId)
+            ? localizeUi("ui.lorebooks.lorebookassignmentsection.alreadyAssignedToValue1", {
+                value1: ownerName || ownerType,
+              })
+            : lorebook.description || localizeUi("ui.panels.agentcard.noDescription"),
+          icon: (
+            <LibraryArt
+              src={lorebook.imagePath ?? null}
+              crop={lorebook.imageCrop}
+              kind="lorebook"
+              className={LIBRARY_ROW_ART}
+            />
+          ),
+        })),
+    [lorebooks, ownerId, ownerType, ownerName, localizeUi],
+  );
+  const pickLorebook = (id: string) => {
+    const lorebook = (lorebooks as Lorebook[]).find((item) => item.id === id);
+    if (!lorebook) return;
+    const scope = normalizeLorebookScope(lorebook.scope);
+    setDraft((current) =>
+      current ? { ...current, lorebookId: lorebook.id, mode: scope.mode, chatIds: scope.chatIds } : current,
+    );
+  };
 
   const selectedLorebook = draft?.lorebookId
     ? (lorebooks as Lorebook[]).find((lorebook) => lorebook.id === draft.lorebookId)
@@ -154,7 +181,6 @@ export function LorebookAssignmentSection({
       lorebookId: lorebook?.id ?? null,
       mode: scope.mode,
       chatIds: scope.chatIds,
-      search: "",
     });
   };
 
@@ -187,22 +213,20 @@ export function LorebookAssignmentSection({
       );
       setDraft(null);
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi("ui.lorebooks.lorebookassignmentsection.failedToAssignLorebook"),
-      );
+      toastError(error, localizeUi("ui.lorebooks.lorebookassignmentsection.failedToAssignLorebook"));
     }
   };
 
   const unassignLorebook = async (lorebook: Lorebook) => {
     if (!ownerId) return;
-    const nextOwnerIds = getOwnerIds(lorebook, ownerType).filter((id) => id !== ownerId);
+    // Cleared from both link lists: a moved card's link may sit in the other library's list.
+    const without = (ids: string[] | undefined) => uniqueIds(ids ?? []).filter((id) => id !== ownerId);
     const isEmbedded = ownerType === "character" && lorebook.id === embeddedLorebookId;
     try {
       await updateLorebook.mutateAsync({
         id: lorebook.id,
-        ...(ownerType === "character" ? { characterIds: nextOwnerIds } : { personaIds: nextOwnerIds }),
+        characterIds: without(lorebook.characterIds),
+        personaIds: without(lorebook.personaIds),
       });
       toast.success(
         isEmbedded
@@ -212,11 +236,7 @@ export function LorebookAssignmentSection({
           : localizeUi("ui.lorebooks.lorebookassignmentsection.removedValue1", { value1: lorebook.name }),
       );
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi("ui.lorebooks.lorebookassignmentsection.failedToRemoveLorebook"),
-      );
+      toastError(error, localizeUi("ui.lorebooks.lorebookassignmentsection.failedToRemoveLorebook"));
     }
   };
 
@@ -281,29 +301,28 @@ export function LorebookAssignmentSection({
                   data-testid={`${testPrefix}-open-button`}
                 >
                   <span className="block truncate text-xs font-medium text-[var(--foreground)]">{lorebook.name}</span>
-                  <span className="block truncate text-[0.625rem] text-[var(--muted-foreground)]">
+                  <span className="block truncate text-[0.625rem] max-sm:text-[13px] text-[var(--muted-foreground)]">
                     {getScopeLabel(scope, eligibleChats, ownerType, ownerName)}
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => openAssignment(lorebook)}
-                  className="mari-editor-action mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem]"
-                  data-testid={`${testPrefix}-scope-button`}
+                  className="mari-editor-action mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem] max-sm:text-[13px]"
                 >
                   {localizeUi("ui.lorebooks.lorebookassignmentsection.scope")}
                 </button>
                 {ownerType === "character" &&
                   (lorebook.id === embeddedLorebookId ? (
                     <>
-                      <span className="rounded-lg bg-emerald-500/15 px-2 py-1 text-[0.625rem] font-medium text-emerald-500">
+                      <span className="rounded-lg bg-emerald-500/15 px-2 py-1 text-[0.625rem] max-sm:text-[13px] font-medium text-emerald-500">
                         {localizeUi("ui.lorebooks.lorebookassignmentsection.embedded")}
                       </span>
                       <button
                         type="button"
                         onClick={() => handleEmbed(lorebook)}
                         disabled={embedLorebook.isPending}
-                        className="mari-editor-action mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem]"
+                        className="mari-editor-action mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem] max-sm:text-[13px]"
                         title={localizeUi(
                           "ui.lorebooks.lorebookassignmentsection.rewriteTheCardSEmbeddedCopyFromThisLorebook",
                         )}
@@ -316,7 +335,7 @@ export function LorebookAssignmentSection({
                     <button
                       type="button"
                       disabled
-                      className="mari-editor-action mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem]"
+                      className="mari-editor-action mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem] max-sm:text-[13px]"
                       title={localizeUi("ui.lorebooks.lorebookassignmentsection.removeTheCurrentEmbeddedLorebookFirst")}
                     >
                       {localizeUi("ui.lorebooks.lorebookassignmentsection.embedIntoCard")}
@@ -326,7 +345,7 @@ export function LorebookAssignmentSection({
                       type="button"
                       onClick={() => handleEmbed(lorebook)}
                       disabled={embedLorebook.isPending}
-                      className="mari-editor-action mari-editor-action--accent mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem]"
+                      className="mari-editor-action mari-editor-action--accent mari-editor-action--compact inline-flex rounded-lg px-2 py-1 text-[0.625rem] max-sm:text-[13px]"
                       title={localizeUi(
                         "ui.lorebooks.lorebookassignmentsection.writeThisLorebookIntoTheCharacterCardSoIt",
                       )}
@@ -356,6 +375,29 @@ export function LorebookAssignmentSection({
       ) : null}
 
       <Modal
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={saveAssignment}
+              disabled={!selectedLorebook || specificSelectionInvalid || updateLorebook.isPending}
+              className={SHEET_BUTTON_PRIMARY}
+              data-testid={`${testPrefix}-confirm-button`}
+            >
+              {updateLorebook.isPending ? <Spinner size="sm" /> : <Check size="0.75rem" />}
+              {localizeUi("ui.lorebooks.lorebookassignmentsection.assign")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDraft(null)}
+              className={SHEET_BUTTON_QUIET}
+              data-testid={`${testPrefix}-cancel-button`}
+            >
+              {localizeUi("chat.delete.dialog.cancel")}
+            </button>
+          </>
+        }
+        closeButtonClassName="max-sm:hidden"
         open={draft !== null}
         onClose={() => setDraft(null)}
         title={localizeUi("ui.lorebooks.lorebookassignmentsection.assignLorebook")}
@@ -363,77 +405,23 @@ export function LorebookAssignmentSection({
       >
         {draft && (
           <div className="flex max-h-[75vh] flex-col gap-4 overflow-y-auto">
-            <div className="relative">
-              <Search
-                size="0.875rem"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
-              />
-              <input
-                value={draft.search}
-                onChange={(event) =>
-                  setDraft((current) => (current ? { ...current, search: event.target.value } : current))
-                }
-                placeholder={localizeUi("ui.lorebooks.lorebookassignmentsection.searchCharacterLorebooks")}
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--secondary)] py-2 pl-9 pr-3 text-sm outline-none focus:border-[var(--primary)]/40 focus:ring-1 focus:ring-[var(--primary)]/20"
-                data-testid={`${testPrefix}-search-input`}
-              />
-            </div>
-
             <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
-              <div className="min-h-48 space-y-1 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--secondary)] p-1.5">
-                {filteredLorebooks.length === 0 ? (
-                  <p className="px-3 py-6 text-center text-xs text-[var(--muted-foreground)]">
-                    {localizeUi("ui.lorebooks.lorebookassignmentsection.noMatchingLorebooks")}
-                  </p>
-                ) : (
-                  filteredLorebooks.map((lorebook) => {
-                    const assigned = isLorebookAssignedToOwner(lorebook, ownerType, ownerId);
-                    const selected = draft.lorebookId === lorebook.id;
-                    return (
-                      <button
-                        key={lorebook.id}
-                        type="button"
-                        onClick={() => {
-                          const scope = normalizeLorebookScope(lorebook.scope);
-                          setDraft((current) =>
-                            current
-                              ? {
-                                  ...current,
-                                  lorebookId: lorebook.id,
-                                  mode: scope.mode,
-                                  chatIds: scope.chatIds,
-                                }
-                              : current,
-                          );
-                        }}
-                        className={cn(
-                          "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
-                          selected ? "bg-[var(--primary)]/15 text-[var(--primary)]" : "hover:bg-[var(--accent)]",
-                        )}
-                        data-testid={`${testPrefix}-option-${lorebook.id}`}
-                      >
-                        <BookOpen size="0.8125rem" className="shrink-0" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-medium">{lorebook.name}</span>
-                          <span className="block truncate text-[0.625rem] text-[var(--muted-foreground)]">
-                            {assigned
-                              ? localizeUi("ui.lorebooks.lorebookassignmentsection.alreadyAssignedToValue1", {
-                                  value1: ownerName || ownerType,
-                                })
-                              : lorebook.description || "No description"}
-                          </span>
-                        </span>
-                        {selected && <Check size="0.75rem" className="shrink-0" />}
-                      </button>
-                    );
-                  })
-                )}
+              <div className="flex h-[min(55vh,26rem)] min-h-48 flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--secondary)]">
+                <PickerFolderList
+                  items={pickerItems}
+                  folders={lorebookFolders ?? []}
+                  selectedIds={draft.lorebookId ? [draft.lorebookId] : []}
+                  onToggle={pickLorebook}
+                  searchLabel={localizeUi("ui.lorebooks.lorebookassignmentsection.searchCharacterLorebooks")}
+                  emptyLabel={localizeUi("ui.lorebooks.lorebookassignmentsection.noMatchingLorebooks")}
+                  noMatchesLabel={localizeUi("ui.lorebooks.lorebookassignmentsection.noMatchingLorebooks")}
+                />
               </div>
 
               <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--secondary)] p-3">
                 <div>
                   <p className="text-xs font-semibold">{localizeUi("ui.lorebooks.lorebookassignmentsection.scope")}</p>
-                  <p className="mt-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
+                  <p className="mt-0.5 text-[0.625rem] max-sm:text-[13px] text-[var(--muted-foreground)] max-sm:text-[13px]">
                     {localizeUi(
                       "ui.lorebooks.lorebookassignmentsection.controlsWhereThisAssignmentIsActiveAllChatsMeans",
                     )}{" "}
@@ -448,7 +436,7 @@ export function LorebookAssignmentSection({
                     type="button"
                     onClick={() => setDraft((current) => (current ? { ...current, mode } : current))}
                     className={cn(
-                      "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition-colors",
+                      "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition-colors max-sm:min-h-11 max-sm:text-sm",
                       draft.mode === mode
                         ? "bg-[var(--primary)]/15 text-[var(--primary)] ring-1 ring-[var(--primary)]/25"
                         : "bg-[var(--card)] text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]",
@@ -467,7 +455,7 @@ export function LorebookAssignmentSection({
                 {draft.mode === "specific" && (
                   <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg bg-[var(--card)] p-1.5 ring-1 ring-[var(--border)]">
                     {eligibleChats.length === 0 ? (
-                      <p className="px-2 py-3 text-[0.625rem] text-[var(--muted-foreground)]">
+                      <p className="px-2 py-3 text-[0.625rem] max-sm:text-[13px] text-[var(--muted-foreground)]">
                         {localizeUi("ui.lorebooks.lorebookassignmentsection.noChatsInclude")} {ownerName || ownerType}{" "}
                         {localizeUi("ui.lorebooks.lorebookassignmentsection.yet")}
                       </p>
@@ -504,7 +492,7 @@ export function LorebookAssignmentSection({
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-xs">{chat.name}</span>
-                              <span className="block text-[0.5625rem] text-[var(--muted-foreground)]">
+                              <span className="block text-[0.5625rem] max-sm:text-[13px] text-[var(--muted-foreground)]">
                                 {MODE_LABELS[chat.mode] ?? chat.mode}
                               </span>
                             </span>
@@ -515,32 +503,6 @@ export function LorebookAssignmentSection({
                   </div>
                 )}
               </div>
-            </div>
-
-            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
-              <button
-                type="button"
-                onClick={() => setDraft(null)}
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)]"
-                data-testid={`${testPrefix}-cancel-button`}
-              >
-                <X size="0.75rem" />
-                {localizeUi("chat.delete.dialog.cancel")}
-              </button>
-              <button
-                type="button"
-                onClick={saveAssignment}
-                disabled={!selectedLorebook || specificSelectionInvalid || updateLorebook.isPending}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:opacity-50"
-                data-testid={`${testPrefix}-confirm-button`}
-              >
-                {updateLorebook.isPending ? (
-                  <Loader2 size="0.75rem" className="animate-spin" />
-                ) : (
-                  <Check size="0.75rem" />
-                )}
-                {localizeUi("ui.lorebooks.lorebookassignmentsection.assign")}
-              </button>
             </div>
           </div>
         )}

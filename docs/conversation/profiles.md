@@ -8,10 +8,10 @@ This is not a settings profile (a saved set of chat options, see [Settings Profi
 
 The fields are on a tab named **Convo**.
 
-1. Open the character in the **Character Editor**, or the persona in the **Persona Editor**. To get there, open the **Characters** panel from the sidebar, or the **Personas** panel from the person icon in the right sidebar top bar, then click the card (see [Creating and Editing Characters](../characters/creating-and-editing-characters.md) and [User Personas](../characters/personas.md)).
+1. Open the character in the **Character Editor**, or the persona in the **Persona Editor**. To get there, open the **Characters** or **Personas** panel from the top bar, then click the card (see [Creating and Editing Characters](../characters/creating-and-editing-characters.md) and [User Personas](../characters/personas.md)).
 2. Click the **Convo** tab.
 
-The tab holds **Convo Display Name**, **About Me** and **Convo Behavior**. On a character it also has **Weekly schedule** (with **Edit schedule** or **Create schedule**, see [schedules](schedules.md)) and **Image generation instructions**, optional directions for that character's selfies (see [Selfies](selfies.md)).
+The tab holds **Convo Display Name**, **About Me** and **Convo Behavior**. On a character it also has **Weekly schedule** (with **Edit schedule** or **Create schedule**, see [schedules](schedules.md)). Directions for that character's selfies moved to the **Images** tab as **Selfie instructions** (see [Selfies](selfies.md)).
 
 ## Set a display name
 
@@ -28,6 +28,8 @@ To fill it in:
 - Type it yourself. The emoji button in the toolbar inserts an emoji. **Revert** restores the text from before your current edit.
 - On a saved character, click the wand button (**Generate About Me from this card**).
 - Ask **Professor Mari** on the Home screen, for example `Write Luna's About Me as a cryptic one-line bio.` She reads the saved profile, writes the bio in that person's voice and saves it. You can keep or restore her change in the usual review flow.
+
+On a card with [Player Setup](../characters/interactive-onboarding.md#character-questions), **About Me** and **Convo Behavior** can use a character question's `{{name}}`, so each chat reads the player's own answer.
 
 If it did not work: the wand button is missing on a card that is not saved yet. Save the card first.
 

@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// API Provider Definitions
-// ──────────────────────────────────────────────
 import type { APIProvider } from "../types/connection.js";
 
 export interface ProviderDefinition {
@@ -47,6 +44,18 @@ export function connectionSavesModelList(provider: string): boolean {
 /** Whether a Connection of this provider answers OpenAI-style `/chat/completions` requests. */
 export function speaksOpenAIChat(provider: string | null | undefined): boolean {
   return PROVIDERS[provider as APIProvider]?.protocol === "openai_chat";
+}
+
+/**
+ * The address a connection's requests are built from, without a trailing slash. An OpenAI-style chat address may be
+ * the whole `/chat/completions` endpoint (#10193): chat, Responses, the model list and the checks use the part before it.
+ */
+export function chatRequestBaseUrl(provider: string | null | undefined, address: string): string {
+  // A loop, not /\/+$/: that regex backtracks quadratically on a long run of slashes (CodeQL js/polynomial-redos).
+  let end = address.length;
+  while (end > 0 && address.charCodeAt(end - 1) === 47) end--;
+  const trimmed = address.slice(0, end);
+  return speaksOpenAIChat(provider) ? trimmed.replace(/\/chat\/completions$/iu, "") : trimmed;
 }
 
 export const LOCAL_AUTH_PROVIDERS = ["openai_chatgpt", "claude_subscription", "grok_subscription"] as const;
@@ -207,7 +216,8 @@ export const PROVIDERS: Record<APIProvider, ProviderDefinition> = {
     protocol: "openai_chat",
     name: "OpenRouter",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
-    modelsEndpoint: "/models",
+    // Also lists its decision models (output `decisions`), which the Decision picker offers.
+    modelsEndpoint: "/models?output_modalities=text,decisions",
     supportsStreaming: true,
     usesAuthHeader: true,
     apiKeyHeader: null,
@@ -220,7 +230,7 @@ export const PROVIDERS: Record<APIProvider, ProviderDefinition> = {
     name: "NanoGPT",
     defaultBaseUrl: "https://nano-gpt.com/api/v1",
     // Detailed catalog: the plain one omits context_length and max_output_tokens.
-    modelsEndpoint: "/models?detailed=true",
+    modelsEndpoint: "/models?detailed=true&output_modalities=text,decisions",
     supportsStreaming: true,
     usesAuthHeader: true,
     apiKeyHeader: null,

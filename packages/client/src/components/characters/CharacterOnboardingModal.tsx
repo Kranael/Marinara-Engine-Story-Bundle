@@ -1,10 +1,8 @@
-// ──────────────────────────────────────────────
 // Character Onboarding Modal
 // Shown during chat setup when a chosen character's card ships interactive
 // onboarding: the player answers the card's questions and the answers become
 // chat variables (and optionally a new persona). One section is rendered per
 // card, since each answer lands in that card's own field.
-// ──────────────────────────────────────────────
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, PencilLine, CheckCircle2, Circle } from "lucide-react";
 import { toast } from "sonner";
@@ -29,7 +27,9 @@ import {
   type OnboardingCardFields,
 } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal";
-import { ChoiceOptionsField } from "../presets/ChoiceOptionsField";
+import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_QUIET, SHEET_BUTTON_SECONDARY } from "../ui/neutral-surface-styles";
+import { ChoiceOptionsField, QUESTION_CARD_PACKING, QUESTION_DIALOG_WIDE } from "../presets/ChoiceOptionsField";
+import { useCardColumns, useCardPacking } from "../ui/card-packing";
 import { useCreatePersona } from "../../hooks/use-characters";
 import { HIGHLIGHT_CLASS, highlightAnswerValues } from "../../lib/onboarding-preview-highlight";
 import { cn } from "../../lib/utils";
@@ -39,11 +39,6 @@ const FIELD_CLASS =
   "w-full rounded-lg bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] ring-1 ring-[var(--border)] placeholder:text-[var(--muted-foreground)]/60 focus:outline-none focus:ring-2 focus:ring-[var(--ring)]";
 const ROW_CLASS = "flex w-full items-start gap-2.5 rounded-lg p-2.5 text-left transition-all";
 const ROW_SELECTED_CLASS = "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30";
-// The State Editor's secondary action (StateEditor.tsx: SECONDARY_BUTTON), with
-// this window's own corner radius: Review sits beside the ghost Back and the
-// primary Create, so it needs to read as a button without competing with Create.
-const SECONDARY_BUTTON_CLASS =
-  "inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--secondary)] px-4 py-2 text-xs font-medium text-[var(--foreground)] ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50";
 const PREVIEW_FIELD_CLASS =
   "whitespace-pre-wrap break-words rounded-lg bg-[var(--secondary)]/60 p-2.5 text-xs font-sans leading-relaxed text-[var(--foreground)] ring-1 ring-[var(--border)]/60";
 
@@ -289,6 +284,16 @@ export function CharacterOnboardingModal({
     if (!open) setReviewing(false);
   }, [open]);
 
+  // Wide enough (it opens so on a computer, or was resized so), each list of questions sits in two columns.
+  // With one card the intro already names it ("X has a few questions"), so the persona heading doesn't name it again.
+  // With several, the tag says which of them the persona questions came from.
+  const personaCardInIntro = participantNames.length === 1 && participantNames[0] === persona?.characterName;
+  const questionCount = perCard.reduce((count, entry) => count + entry.questions.length, 0) + personaQuestions.length;
+  const fieldsRef = useRef<HTMLFieldSetElement>(null);
+  const columns = useCardColumns(fieldsRef, open && questionCount > 1);
+  // Each opening packs afresh: its cards were unmounted while it was closed.
+  useCardPacking(fieldsRef, columns, { ...QUESTION_CARD_PACKING, resetKey: open });
+
   // Set synchronously, so a double click can't create the persona twice before
   // the button re-renders as disabled.
   const creatingRef = useRef(false);
@@ -433,11 +438,49 @@ export function CharacterOnboardingModal({
         title={localizeUi(
           withPersona ? "ui.characters.onboarding.modalTitle" : "ui.characters.onboarding.modalTitleCardOnly",
         )}
-        width="max-w-lg"
+        width={questionCount > 1 ? QUESTION_DIALOG_WIDE : "max-w-lg"}
+        resizeKey={questionCount > 1 ? "persona-questions" : undefined}
         closeDisabled={busy}
         chatFloatingPanel={chatFloatingPanel}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => void handleCreate()}
+              disabled={!personaComplete || !hasAnything || busy}
+              className={SHEET_BUTTON_PRIMARY}
+            >
+              {busy
+                ? localizeUi("chat.settings.inlineEditor.saving")
+                : // Only promise a persona when one is actually written: a card
+                  // that merely carries character questions saves answers alone.
+                  localizeUi(
+                    withPersona ? "ui.characters.onboarding.createPersona" : "ui.characters.onboarding.saveAnswers",
+                  )}
+            </button>
+            {/* Only when a persona is actually written: a card that merely carries character questions saves answers alone, so there is nothing to review. */}
+            {personaPreview && (
+              <button
+                type="button"
+                onClick={() => setReviewing(true)}
+                disabled={busy}
+                className={SHEET_BUTTON_SECONDARY}
+              >
+                {localizeUi("ui.characters.onboarding.reviewPersona")}
+              </button>
+            )}
+            <button type="button" onClick={onBack} disabled={busy} className={SHEET_BUTTON_QUIET}>
+              {localizeUi("navigation.common.back")}
+            </button>
+          </>
+        }
       >
-        <fieldset disabled={busy} className="min-w-0 space-y-4 p-4">
+        <fieldset
+          ref={fieldsRef}
+          disabled={busy}
+          data-question-columns={columns ? "" : undefined}
+          className="min-w-0 space-y-4 p-4"
+        >
           <p className="text-xs text-[var(--muted-foreground)]">
             {localizeUi(
               participantNames.length > 1
@@ -499,13 +542,15 @@ export function CharacterOnboardingModal({
                     {localizeUi("ui.characters.onboarding.modalCardHelp", { value1: card.name })}
                   </p>
                 </div>
-                {questions.map((variable) =>
-                  renderQuestion(
-                    variable,
-                    { answers: cardAnswers, texts, characterId: card.characterId, showName: false },
-                    (name, answer) => setAnswer(card.characterId, name, answer),
-                  ),
-                )}
+                <div data-question-grid="" className="flex flex-col gap-3">
+                  {questions.map((variable) =>
+                    renderQuestion(
+                      variable,
+                      { answers: cardAnswers, texts, characterId: card.characterId, showName: false },
+                      (name, answer) => setAnswer(card.characterId, name, answer),
+                    ),
+                  )}
+                </div>
               </section>
             ),
           )}
@@ -523,69 +568,36 @@ export function CharacterOnboardingModal({
                     The helper below said only "nothing here changes Raven", which
                     states the negative without explaining WHY Raven is there — the
                     feature's own author still had to ask which card this was. */}
-                  {persona?.characterName && (
+                  {persona?.characterName && !personaCardInIntro && (
                     <span className="shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">
                       {localizeUi("ui.characters.onboarding.modalPersonaSource", { value1: persona.characterName })}
                     </span>
                   )}
                 </div>
                 <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                  {localizeUi("ui.characters.onboarding.modalPersonaHelp", {
-                    value1: persona?.characterName ?? "",
-                  })}
+                  {personaCardInIntro
+                    ? localizeUi("ui.characters.onboarding.modalPersonaHelpOneCard")
+                    : localizeUi("ui.characters.onboarding.modalPersonaHelp", {
+                        value1: persona?.characterName ?? "",
+                      })}
                 </p>
               </div>
-              {personaQuestions.map((variable) =>
-                renderQuestion(
-                  variable,
-                  {
-                    answers: personaAnswers,
-                    texts: questionTexts,
-                    characterId: PERSONA_ANSWER_SCOPE,
-                    showName: true,
-                  },
-                  (name, answer) => setAnswer(PERSONA_ANSWER_SCOPE, name, answer),
-                ),
-              )}
+              <div data-question-grid="" className="flex flex-col gap-3">
+                {personaQuestions.map((variable) =>
+                  renderQuestion(
+                    variable,
+                    {
+                      answers: personaAnswers,
+                      texts: questionTexts,
+                      characterId: PERSONA_ANSWER_SCOPE,
+                      showName: true,
+                    },
+                    (name, answer) => setAnswer(PERSONA_ANSWER_SCOPE, name, answer),
+                  ),
+                )}
+              </div>
             </section>
           )}
-
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-            {/* Only when a persona is actually written: a card that merely carries
-              character questions saves answers alone, so there is nothing to
-              review. Pushed to the opposite end so Create stays the last, most
-              prominent button. */}
-            {personaPreview && (
-              <button
-                type="button"
-                onClick={() => setReviewing(true)}
-                className={cn(SECONDARY_BUTTON_CLASS, "mr-auto")}
-              >
-                {localizeUi("ui.characters.onboarding.reviewPersona")}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onBack}
-              className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--muted-foreground)] hover:bg-[var(--accent)]"
-            >
-              {localizeUi("navigation.common.back")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCreate()}
-              disabled={!personaComplete || !hasAnything || busy}
-              className="rounded-xl bg-[var(--primary)] px-4 py-2 text-xs font-medium text-[var(--primary-foreground)] shadow-md transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
-            >
-              {busy
-                ? localizeUi("chat.settings.inlineEditor.saving")
-                : // Only promise a persona when one is actually written: a card
-                  // that merely carries character questions saves answers alone.
-                  localizeUi(
-                    withPersona ? "ui.characters.onboarding.createPersona" : "ui.characters.onboarding.saveAnswers",
-                  )}
-            </button>
-          </div>
         </fieldset>
       </Modal>
 
@@ -600,6 +612,11 @@ export function CharacterOnboardingModal({
           title={localizeUi("ui.characters.onboarding.reviewTitle")}
           width="max-w-lg"
           chatFloatingPanel={chatFloatingPanel}
+          footer={
+            <button type="button" onClick={() => setReviewing(false)} className={SHEET_BUTTON_SECONDARY}>
+              {localizeUi("navigation.common.close")}
+            </button>
+          }
         >
           <div className="space-y-4">
             <p className="text-xs text-[var(--muted-foreground)]">
@@ -648,11 +665,6 @@ export function CharacterOnboardingModal({
                 {localizeUi("ui.characters.onboarding.reviewEmpty")}
               </p>
             )}
-            <div className="flex justify-end pt-2">
-              <button type="button" onClick={() => setReviewing(false)} className={SECONDARY_BUTTON_CLASS}>
-                {localizeUi("navigation.common.close")}
-              </button>
-            </div>
           </div>
         </Modal>
       )}

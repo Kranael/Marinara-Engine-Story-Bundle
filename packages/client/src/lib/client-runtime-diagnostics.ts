@@ -1,3 +1,5 @@
+import { matchesMediaQuery } from "../hooks/use-match-media";
+
 const STORAGE_KEY = "marinara-client-runtime-events";
 const MAX_EVENTS = 16;
 const EVENT_KINDS = [
@@ -23,6 +25,7 @@ const RELOAD_REASONS = [
   "render-recovery",
   "reset-ui",
   "capability-refresh",
+  "server-restart",
 ] as const;
 const ERROR_NAMES = [
   "Error",
@@ -227,7 +230,7 @@ export function getClientRuntimeDiagnostics() {
     persistence: storageAvailable ? "local" : "unavailable",
     navigation: navigation ?? "unknown",
     standalone:
-      window.matchMedia("(display-mode: standalone)").matches ||
+      matchesMediaQuery("(display-mode: standalone)") ||
       (navigator as Navigator & { standalone?: boolean }).standalone === true,
     // view = visual viewport height/offsetTop, root height/top, all in CSS px.
     view: viewport(),

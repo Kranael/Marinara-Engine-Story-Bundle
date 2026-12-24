@@ -4,8 +4,11 @@ import { debugJson, logger } from "../../packages/server/src/lib/logger.js";
 import {
   findKnownModel,
   isClaudeAdaptiveOnlyNoSamplingModel,
+  isGeminiHydrogenOrNeonModel,
   isGeminiModel,
+  isGeminiStrictRequestModel,
   isGeminiThinkingLevelModel,
+  MODEL_LISTS,
   resolveProviderReasoningEffort,
   shouldSuppressUnknownModelParameters,
 } from "../../packages/shared/src/constants/model-lists.js";
@@ -67,6 +70,7 @@ import {
   createLLMProvider,
   normalizeCohereOpenAIBaseUrl,
 } from "../../packages/server/src/services/llm/provider-registry.js";
+import { resolveBaseUrl } from "../../packages/server/src/services/generation/connection-base-url.js";
 import {
   runWithGenerationFallbackNotifier,
   type GenerationFallbackNotice,
@@ -93,12 +97,16 @@ import { resolveImageCaptioningRuntime } from "../../packages/server/src/service
 import { resolveImageConnectionFallback } from "../../packages/server/src/services/generation/media-connection-fallback.js";
 import { resolveConnectionImageQuality } from "../../packages/server/src/services/image/image-generation-defaults.js";
 import {
+  BACKGROUND_CONNECTION_FAILURE_COOLDOWN_MS,
+  BACKGROUND_CONNECTION_FAILURE_THRESHOLD,
   BACKGROUND_CONNECTION_IDLE_MS,
+  beginForegroundConnection,
   ConnectionAttemptRejectedError,
   isConnectionAdmissionFailure,
   resetConnectionAdmissionForTests,
   splitConnectionAttemptAcrossFallback,
   tryBackgroundConnection,
+  withConnectionAdmission,
   withConnectionAdmissionProvider,
   type ConnectionAdmissionMode,
 } from "../../packages/server/src/services/generation/connection-admission.js";
@@ -284,6 +292,16 @@ try {
   );
   assert.equal(nanoGptRequestBody?.enable_thinking, true);
 
+  nanoGptRequestBody = null;
+  await collectProviderOutput(provider, {
+    model: "zai-org/glm-5.4",
+    stream: false,
+    reasoningEffort: "none",
+    enabledParameters: { reasoningEffort: true },
+  });
+  assert.equal(nanoGptRequestBody?.reasoning_effort, "low", "NanoGPT GLM 5.4 gets low effort, never a disable");
+  assert.equal(nanoGptRequestBody?.enable_thinking, true);
+
   // A generic custom connection on a LOCAL inference host keeps the
   // pre-existing "none" for GLM 5.3 (its chat template can really disable
   // thinking); the remote-gateway substitution is pinned on the pure helper
@@ -395,17 +413,24 @@ try {
     undefined,
     "openrouter",
   );
-  await provider.chatComplete([{ role: "user", content: "cache Gemini" }], {
+  // Gemini on OpenRouter caches only a marked block, and only the last mark counts: one mark on the system prompt
+  // and no top-level field (https://openrouter.ai/docs/guides/best-practices/prompt-caching#google-gemini).
+  const withSystem = (content: string): ChatMessage[] => [
+    { role: "system", content: "Stable rules" },
+    { role: "user", content },
+  ];
+  const markedSystem = [{ type: "text", text: "Stable rules", cache_control: { type: "ephemeral" } }];
+  await provider.chatComplete(withSystem("cache Gemini"), {
     model: "google/gemini-3-pro-preview",
     stream: false,
     enableCaching: true,
   });
-  await provider.chatComplete([{ role: "user", content: "do not cache" }], {
+  await provider.chatComplete(withSystem("do not cache"), {
     model: "google/gemini-3-pro-preview",
     stream: false,
     enableCaching: false,
   });
-  for await (const _chunk of provider.chat([{ role: "user", content: "cache suppressed stream" }], {
+  for await (const _chunk of provider.chat(withSystem("cache suppressed stream"), {
     model: "google/gemini-3-pro-preview",
     stream: true,
     enableCaching: true,
@@ -413,16 +438,18 @@ try {
   })) {
     // Consume the full SSE response through [DONE].
   }
-  await provider.chatComplete([{ role: "user", content: "cache suppressed complete" }], {
+  await provider.chatComplete(withSystem("cache suppressed complete"), {
     model: "google/gemini-3-pro-preview",
     stream: false,
     enableCaching: true,
     suppressModelParameters: true,
   });
-  assert.deepEqual(openRouterCachingRequestBodies[0]?.cache_control, { type: "ephemeral" });
-  assert.equal("cache_control" in (openRouterCachingRequestBodies[1] ?? {}), false);
-  assert.deepEqual(openRouterCachingRequestBodies[2]?.cache_control, { type: "ephemeral" });
-  assert.deepEqual(openRouterCachingRequestBodies[3]?.cache_control, { type: "ephemeral" });
+  for (const index of [0, 2, 3]) {
+    const body = openRouterCachingRequestBodies[index] as { cache_control?: unknown; messages: ChatMessage[] };
+    assert.equal(body.cache_control, undefined, `request ${index} has no top-level field`);
+    assert.deepEqual(body.messages[0]?.content, markedSystem, `request ${index} marks the system prompt`);
+  }
+  assert.equal(JSON.stringify(openRouterCachingRequestBodies[1]).includes("cache_control"), false);
 } finally {
   await new Promise<void>((resolve, reject) =>
     openRouterCachingServer.close((error) => (error ? reject(error) : resolve())),
@@ -512,6 +539,18 @@ try {
     assistantPrefill: "Visible prefix",
     assistantReasoningPrefill: "Reasoning prefix",
   });
+  // A bad field drops only itself: headers survive a bad temperature, and arrays never pass as enum levels.
+  assert.deepEqual(
+    parseStoredGenerationParameters({
+      temperature: 9,
+      topP: 0.8,
+      customHeaders: { "X-Feature": "enabled" },
+      reasoningEffort: ["low"],
+      verbosity: ["high"],
+      serviceTier: null,
+    }),
+    { topP: 0.8, customHeaders: { "X-Feature": "enabled" }, serviceTier: null },
+  );
   // Connection/chat overlays share this parser across modes; omitted fields must not override another source.
   assert.deepEqual(parseStoredGenerationParameters({}), {});
   assert.deepEqual(parseStoredGenerationParameters({ temperature: 0.7 }), { temperature: 0.7 });
@@ -632,6 +671,7 @@ try {
   assert.equal(customParametersRequestBody.tool_choice, "required");
   assert.equal(typeof customParametersRequestBody.tool_choice, "string");
 
+  // Some OpenAI-compatible gateways reject the optional "auto" string. Keep explicit choices above.
   customParametersRequestBody = null;
   await provider.chatComplete([{ role: "user", content: "tool choice default" }], {
     model: "custom-model",
@@ -639,7 +679,8 @@ try {
     tools: [testToolDefinition],
   });
   assert.ok(customParametersRequestBody);
-  assert.equal(customParametersRequestBody.tool_choice, "auto");
+  assert.equal("tool_choice" in customParametersRequestBody, false);
+  assert.deepEqual(customParametersRequestBody.tools, [testToolDefinition]);
 
   customParametersRequestBody = null;
   await provider.chatComplete([{ role: "user", content: "test explicit custom samplers" }], {
@@ -909,21 +950,98 @@ assert.deepEqual(resolveGeminiThinkingConfig("gemini-2.5-flash", { reasoningEffo
   thinkingBudget: 0,
   includeThoughts: false,
 });
-assert.equal(
-  resolveGeminiThinkingConfig("gemini-2.5-pro", { reasoningEffort: "none" }, 4096),
-  undefined,
+assert.deepEqual(
+  resolveGeminiThinkingConfig("gemini-2.5-pro", { reasoningEffort: "none" }, 32768),
+  { thinkingBudget: 8192, includeThoughts: true },
   "Gemini 2.5 Pro does not support disabling thinking",
 );
-assert.equal(
+assert.deepEqual(
   resolveGeminiThinkingConfig("gemini-3.5-flash", { reasoningEffort: "none" }, 4096),
-  undefined,
+  { thinkingLevel: "medium", includeThoughts: true },
   "reasoning-mandatory Gemini 3 models must not receive an unsupported off value",
 );
-assert.equal(
+assert.deepEqual(
   resolveGeminiThinkingConfig("gemini-4-argon", { reasoningEffort: "none" }, 4096),
-  undefined,
-  "Argon cannot turn thinking off, so Off sends nothing and Google's default level applies",
+  { thinkingLevel: "medium", includeThoughts: true },
+  "Argon cannot turn thinking off, so Off names the default level",
 );
+// Hydrogen, Neon and Helium support xhigh.
+// https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen
+// https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-neon
+for (const [model, effort, level] of [
+  ["gemini-4-hydrogen", "xhigh", "xhigh"],
+  ["gemini-4-hydrogen", "max", "xhigh"],
+  ["gemini-4-hydrogen", "high", "high"],
+  ["gemini-4-hydrogen", "low", "low"],
+  ["gemini-4-neon", "xhigh", "xhigh"],
+  ["gemini-4-neon", "max", "xhigh"],
+  ["gemini-4-neon", "high", "high"],
+  ["gemini-4-neon", "medium", "medium"],
+  ["google/gemini-4-neon", "xhigh", "xhigh"],
+  ["gemini-helium", "minimal", "minimal"],
+  ["gemini-helium", "xhigh", "xhigh"],
+  ["gemini-4-neon", "minimal", "low"],
+  ["google/gemini-helium:online", "max", "xhigh"],
+  ["gemini-4-argon", "xhigh", "high"],
+  ["gemini-4-carbon", "max", "high"],
+] as const) {
+  assert.deepEqual(
+    resolveGeminiThinkingConfig(model, { reasoningEffort: effort }, 4096),
+    { thinkingLevel: level, includeThoughts: true },
+    `${model} ${effort}`,
+  );
+}
+assert.deepEqual(findKnownModel("google", "gemini-4-hydrogen"), {
+  id: "gemini-4-hydrogen",
+  name: "gemini-4-hydrogen",
+  context: 1_048_576,
+  maxOutput: 65_536,
+});
+assert.equal(findKnownModel("google_vertex", "gemini-4-hydrogen")?.id, "gemini-4-hydrogen");
+assert.equal(
+  findKnownModel("google_vertex", "gemini-4-argon")?.id,
+  "gemini-4-argon",
+  "the rest of Vertex's list stays",
+);
+// Neon is on the Gemini API and on Vertex (global, us and eu), with Hydrogen's limits.
+for (const provider of ["google", "google_vertex"] as const) {
+  assert.deepEqual(
+    findKnownModel(provider, "gemini-4-neon"),
+    { id: "gemini-4-neon", name: "gemini-4-neon", context: 1_048_576, maxOutput: 65_536 },
+    `${provider} lists Neon`,
+  );
+}
+for (const provider of ["google", "google_vertex"] as const) {
+  assert.deepEqual(findKnownModel(provider, "gemini-helium"), {
+    id: "gemini-helium",
+    name: "gemini-helium",
+    context: 1_048_576,
+    maxOutput: 65_536,
+  });
+  assert.equal(MODEL_LISTS[provider][0]?.id, "gemini-3.8-flash");
+}
+assert.equal(isGeminiThinkingLevelModel("gemini-helium"), true);
+assert.equal(isGeminiThinkingLevelModel("gemini-heliumlike"), false);
+assert.equal(isGeminiStrictRequestModel("google/gemini-helium:online"), true);
+assert.equal(isGeminiStrictRequestModel("gemini-heliumlike"), false);
+// Vertex lists Hydrogen and Neon with the same default level.
+assert.equal(
+  resolveProviderReasoningEffort({ provider: "google_vertex", model: "gemini-4-neon", reasoningEffort: undefined }),
+  "high",
+);
+assert.equal(
+  resolveProviderReasoningEffort({ provider: "google_vertex", model: "gemini-4-hydrogen", reasoningEffort: undefined }),
+  "high",
+  "Hydrogen on Vertex uses the documented default",
+);
+assert.equal(isGeminiHydrogenOrNeonModel("google/gemini-4-hydrogen"), true);
+assert.equal(isGeminiHydrogenOrNeonModel("gemini-4-hydrogenous"), false);
+assert.equal(isGeminiHydrogenOrNeonModel("google/gemini-4-neon"), true);
+assert.equal(isGeminiHydrogenOrNeonModel("gemini-4-neonate"), false);
+assert.equal(isGeminiHydrogenOrNeonModel("gemini-4-argon"), false);
+assert.equal(isGeminiStrictRequestModel("gemini-4-hydrogen"), true);
+assert.equal(isGeminiStrictRequestModel("gemini-4-neon"), true);
+assert.equal(isGeminiStrictRequestModel("google/gemini-4-neon:online"), true);
 assert.deepEqual(
   [
     "gemini-2.0-flash",
@@ -1461,6 +1579,21 @@ try {
     false,
     "GLM 5.3 (non-Flash) must keep OpenRouter's mandatory reasoning default (#5765)",
   );
+
+  openRouterRequestBody = null;
+  await collectProviderOutput(provider, {
+    model: "z-ai/glm-5.4",
+    stream: false,
+    reasoningEffort: "none",
+    enabledParameters: { reasoningEffort: true },
+  });
+  const mandatoryGlm54OpenRouterBody = openRouterRequestBody as Record<string, unknown>;
+  assert.ok(mandatoryGlm54OpenRouterBody);
+  assert.equal(
+    "reasoning" in mandatoryGlm54OpenRouterBody,
+    false,
+    "GLM 5.4 must keep OpenRouter's mandatory reasoning default",
+  );
 } finally {
   await new Promise<void>((resolve, reject) => openRouterServer.close((error) => (error ? reject(error) : resolve())));
 }
@@ -1547,6 +1680,25 @@ applyGlmThinkingParameters(glm52DisabledBody, {
 });
 assert.deepEqual(glm52DisabledBody, { thinking: { type: "disabled" } });
 
+// Z.AI's own API has no enable_thinking: GLM 4.5 to 5.1 switch thinking with thinking.type and take no effort, and
+// GLM older than 4.5 cannot think, so they get no thinking field. https://docs.z.ai/api-reference/llm/chat-completion
+for (const [model, enableThinking, expected] of [
+  ["glm-4.7", true, { thinking: { type: "enabled" } }],
+  ["glm-4.5-air", false, { thinking: { type: "disabled" } }],
+  ["glm-5.1", true, { thinking: { type: "enabled" } }],
+  ["glm-4-32b-0414-128k", true, {}],
+] as const) {
+  const body: Record<string, unknown> = {};
+  applyGlmThinkingParameters(body, {
+    model,
+    baseUrl: "https://api.z.ai/api/paas/v4",
+    providerKind: "zai",
+    enableThinking,
+    reasoningEffort: enableThinking ? "high" : "none",
+  });
+  assert.deepEqual(body, expected, `native Z.AI thinking for ${model}`);
+}
+
 assert.equal(isGlm53MandatoryReasoningModel("z-ai/glm-5.3-flash"), true);
 assert.equal(isGlm53MandatoryReasoningModel("z-ai/glm-5.3-flash:free"), true);
 assert.equal(isGlm53MandatoryReasoningModel("z-ai/glm-5.3"), true);
@@ -1625,6 +1777,50 @@ assert.deepEqual(
   "no configured effort leaves Z.AI's own default (max) in place",
 );
 
+// GLM 5.4 (#9700) gets the GLM 5.3 rules: Z.AI's Coding Plan turns a thinking disable into low effort and an unknown
+// effort such as "none" into max, so Off sends low and every level maps onto low, high or max.
+// https://docs.z.ai/devpack/latest-model
+assert.equal(findKnownModel("zai", "glm-5.4")?.context, 1_000_000);
+assert.equal(findKnownModel("zai", "glm-5.4")?.maxOutput, 128_000);
+// GLM-5.4 is on the Coding Plan only. Switching a connection to Z.AI fills in the first listed model and adding a
+// Z.AI account recommends the first three, both on the pay-as-you-go address, so none of them may be GLM-5.4.
+assert.ok(
+  !MODEL_LISTS.zai.slice(0, 3).some((model) => model.id === "glm-5.4"),
+  "Z.AI's filled-in and recommended models leave out the Coding-Plan-only GLM-5.4",
+);
+for (const model of ["glm-5.4", "z-ai/glm-5.4", "zai-org/glm-5.4", "glm-5.4:thinking"]) {
+  assert.equal(isGlm53MandatoryReasoningModel(model), true, model);
+}
+assert.equal(isGlm53MandatoryReasoningModel("glm-5.40"), false);
+for (const [stored, expected] of [
+  [null, "low"],
+  ["low", "low"],
+  ["medium", "high"],
+  ["high", "high"],
+  ["xhigh", "max"],
+  ["maximum", "max"],
+] as const) {
+  const reasoningEffort = resolveProviderReasoningEffort({
+    provider: "zai",
+    model: "glm-5.4",
+    reasoningEffort: stored,
+  });
+  assert.equal(reasoningEffort, expected, `Z.AI GLM 5.4 ${stored} resolves to ${expected}`);
+  const body: Record<string, unknown> = {};
+  applyGlmThinkingParameters(body, {
+    model: "glm-5.4",
+    baseUrl: "https://api.z.ai/api/coding/paas/v4",
+    providerKind: "zai",
+    reasoningEffort,
+  });
+  assert.deepEqual(body, { thinking: { type: "enabled" }, reasoning_effort: expected }, `Z.AI GLM 5.4 ${stored}`);
+}
+assert.equal(
+  resolveProviderReasoningEffort({ provider: "nanogpt", model: "zai-org/glm-5.4", reasoningEffort: null }),
+  "low",
+);
+assert.equal(glm53CustomGatewayReasoningEffort("glm-5.4", "https://gateway.example.com/v1", "none"), "low");
+
 // An empty reply says what the provider reported (#5963).
 assert.equal(
   describeEmptyModelResponse({
@@ -1677,7 +1873,7 @@ for (const finishReason of ["sensitive", "model_context_window_exceeded"]) {
 }
 // The quoted budget is the one the provider sent: the route's number capped by the
 // connection override, as BaseLLMProvider.applyMaxTokensCap does on the way out.
-// Seen live 2026-09-11: override 16, route 4096, wire max_tokens=16, message said "16 of 4096".
+// Override 16, route 4096, wire max_tokens=16, message said "16 of 4096".
 assert.equal(sentOutputBudget(4096, 16), 16);
 assert.equal(sentOutputBudget(4096, null), 4096);
 assert.equal(sentOutputBudget(4096, 0), 4096, "a zero override is no override");
@@ -1763,7 +1959,8 @@ applyGlmThinkingParameters(legacyGlmBody, {
   providerKind: "custom",
   reasoningEffort: "high",
 });
-assert.deepEqual(legacyGlmBody, { enable_thinking: true });
+// Z.AI documents thinking.type, not enable_thinking, for every thinking GLM on its own API.
+assert.deepEqual(legacyGlmBody, { thinking: { type: "enabled" } });
 
 const unrelatedCustomBody: Record<string, unknown> = {};
 assert.equal(
@@ -1890,6 +2087,83 @@ await collectProviderOutputForMessages(
 );
 assert.deepEqual(supportedReasoningPrimary.lastMessages, fallbackReasoningMessages);
 assert.deepEqual(unsupportedFallback.lastMessages, [{ role: "user", content: "Continue." }]);
+
+resetConnectionAdmissionForTests();
+const foregroundStartedAt = Date.now();
+const releaseForeground = beginForegroundConnection("connection-1");
+assert.equal(tryBackgroundConnection("connection-1", new Date()).acquired, false);
+releaseForeground();
+assert.equal(
+  tryBackgroundConnection("connection-1", new Date(foregroundStartedAt + BACKGROUND_CONNECTION_IDLE_MS - 5_000))
+    .acquired,
+  false,
+);
+const admitted = tryBackgroundConnection(
+  "connection-1",
+  new Date(foregroundStartedAt + BACKGROUND_CONNECTION_IDLE_MS + 5_000),
+);
+assert.equal(admitted.acquired, true);
+if (admitted.acquired) admitted.release();
+
+resetConnectionAdmissionForTests();
+const duplicateRelease = tryBackgroundConnection("duplicate-release-connection", new Date());
+assert.equal(duplicateRelease.acquired, true);
+if (duplicateRelease.acquired) {
+  duplicateRelease.release("failed");
+  duplicateRelease.release("failed");
+}
+await assert.rejects(
+  withConnectionAdmission("duplicate-release-connection", { kind: "background" }, async () => {
+    throw new Error("second provider failure");
+  }),
+  /second provider failure/u,
+);
+const beforeThreshold = tryBackgroundConnection("duplicate-release-connection", new Date());
+assert.equal(beforeThreshold.acquired, true, "Releasing one attempt twice must record only one provider failure");
+if (beforeThreshold.acquired) beforeThreshold.release("completed");
+
+resetConnectionAdmissionForTests();
+const recordBackgroundFailures = async (connectionId: string) => {
+  for (let attempt = 0; attempt < BACKGROUND_CONNECTION_FAILURE_THRESHOLD; attempt += 1) {
+    await assert.rejects(
+      withConnectionAdmission(connectionId, { kind: "background" }, async () => {
+        throw new Error("provider unavailable");
+      }),
+      /provider unavailable/u,
+    );
+  }
+};
+await recordBackgroundFailures("failing-background-connection");
+assert.equal(
+  tryBackgroundConnection("failing-background-connection", new Date()).acquired,
+  false,
+  "Repeated automatic provider failures must quarantine the connection",
+);
+const foregroundResult = await withConnectionAdmission(
+  "failing-background-connection",
+  { kind: "foreground" },
+  async () => "foreground-ok",
+);
+assert.equal(foregroundResult, "foreground-ok", "Background quarantine must not reject foreground chats");
+const admittedAfterForegroundRecovery = tryBackgroundConnection(
+  "failing-background-connection",
+  new Date(Date.now() + BACKGROUND_CONNECTION_IDLE_MS + 1),
+);
+assert.equal(
+  admittedAfterForegroundRecovery.acquired,
+  true,
+  "A successful foreground chat must clear the longer background quarantine",
+);
+if (admittedAfterForegroundRecovery.acquired) admittedAfterForegroundRecovery.release("completed");
+
+resetConnectionAdmissionForTests();
+await recordBackgroundFailures("failing-background-connection");
+const recoveredAdmission = tryBackgroundConnection(
+  "failing-background-connection",
+  new Date(Date.now() + BACKGROUND_CONNECTION_FAILURE_COOLDOWN_MS + 1),
+);
+assert.equal(recoveredAdmission.acquired, true, "The automatic connection must be probed again after its cooldown");
+if (recoveredAdmission.acquired) recoveredAdmission.release("completed");
 
 resetConnectionAdmissionForTests();
 let releasePrimaryCall!: () => void;
@@ -2051,6 +2325,35 @@ for (const [label, fallbackProvider, expected] of [
   assert.deepEqual(outcomes, [expected], `${label}: the attempt must be finalized once as ${expected}`);
 }
 
+// A booking that finishes after the chain settled (the fallback took over while the primary was still booking) is
+// closed out with the chain's outcome as it arrives, once.
+{
+  const lateOutcomes: string[] = [];
+  let finishBooking: () => void = () => undefined;
+  const split = splitConnectionAttemptAcrossFallback({
+    kind: "background",
+    beforeAttempt: () =>
+      new Promise((resolve) => {
+        finishBooking = () => resolve((outcome) => void lateOutcomes.push(outcome));
+      }),
+  });
+  if (split.primaryMode.kind !== "background") throw new Error("split keeps the background mode");
+  const booking = split.primaryMode.beforeAttempt!();
+  await split.settle("completed");
+  await split.settle("failed");
+  assert.deepEqual(lateOutcomes, [], "nothing to finalize before the booking exists");
+  finishBooking();
+  await booking;
+  assert.deepEqual(lateOutcomes, ["completed"], "the late booking is finalized once with the settled outcome");
+  // The same provider used again: its next call books afresh and records its own outcome.
+  const next = split.primaryMode.beforeAttempt!();
+  finishBooking();
+  await next;
+  assert.deepEqual(lateOutcomes, ["completed"], "a new booking does not inherit the last call's outcome");
+  await split.settle("failed");
+  assert.deepEqual(lateOutcomes, ["completed", "failed"], "the second call records its own outcome");
+}
+
 // A consumer that walks away after reading usable tokens still got what the attempt was for, so
 // closing the stream early must settle it completed rather than failed.
 {
@@ -2193,6 +2496,12 @@ const nanoGPTImageServer = createServer(async (request, response) => {
   if (request.url === "/result.png") {
     response.writeHead(200, { "content-type": "image/png" });
     response.end(Buffer.from(onePixelPng, "base64"));
+    return;
+  }
+  // The NanoGPT model list, read before the first request; this fixture has none.
+  if (request.url?.startsWith("/v1/image-models")) {
+    response.writeHead(404);
+    response.end();
     return;
   }
 
@@ -2539,6 +2848,25 @@ assert.notEqual(
   imageAdmissionKey("https://other.example.com/v1", "openai"),
   "different OpenAI hosts must keep separate admission keys",
 );
+// #10192: an OpenAI-style image address is used as typed. Only its last part may be an images endpoint.
+for (const [typed, sent, reason] of [
+  ["https://images.example.com/api/v1", "https://images.example.com/api/v1/images/generations", "an /api/v1 path"],
+  ["https://images.example.com/api/", "https://images.example.com/api/images/generations", "an /api path"],
+  ["https://images.example.com", "https://images.example.com/v1/images/generations", "a bare origin"],
+  [
+    "https://images.example.com/api/v1/images/edits",
+    "https://images.example.com/api/v1/images/generations",
+    "a full endpoint URL",
+  ],
+  [
+    "https://images.example.com/openai/deployments/art?api-version=2025-04-01#top",
+    "https://images.example.com/openai/deployments/art/images/generations?api-version=2025-04-01",
+    "a query string, without the fragment",
+  ],
+  ["https://nano-gpt.com/api/v1", "https://nano-gpt.com/v1/images/generations", "NanoGPT's /api/v1 account path"],
+] as const) {
+  assert.equal(imageAdmissionKey(typed, "openai"), sent, `OpenAI image address with ${reason}`);
+}
 assert.equal(
   imageAdmissionKey("http://127.0.0.1:8188", "comfyui"),
   "http://127.0.0.1:8188",
@@ -3291,9 +3619,19 @@ try {
     for (const [kind, baseUrl, modelsUrl] of hosts) {
       const provider = new GoogleProvider(baseUrl, "test", undefined, undefined, undefined, kind);
 
-      // Every effort maps to one of Argon's three levels. Off sends no thinking config, so Google's default applies.
+      requests.length = 0;
+      await collectProviderOutput(provider, { model: "gemini-helium", stream: true, reasoningEffort: "minimal" });
+      const endpoint = kind === "google" ? "streamGenerateContent?alt=sse" : "generateContent";
+      assert.equal(requests[0]?.url, modelsUrl + "/gemini-helium:" + endpoint);
+      assert.deepEqual(body(0).generationConfig, {
+        maxOutputTokens: 4096,
+        thinkingConfig: { thinkingLevel: "minimal", includeThoughts: true },
+      });
+
+      // Every effort maps to one of Argon's three levels. Argon cannot turn thinking off, so Off sends Google's default,
+      // medium.
       const efforts = [
-        ["none", null],
+        ["none", "medium"],
         ["low", "low"],
         ["medium", "medium"],
         ["high", "high"],
@@ -3399,7 +3737,11 @@ try {
       assert.equal(requests[0]?.url, `${modelsUrl}/gemini-4-argon:streamGenerateContent?alt=sse`);
       assert.deepEqual(body(0), {
         contents: [{ role: "user", parts: [{ text: "test" }] }],
-        generationConfig: { maxOutputTokens: 4096 },
+        generationConfig: {
+          maxOutputTokens: 4096,
+          // Off on Argon sends Google's default level, since thinking cannot be turned off.
+          thinkingConfig: { thinkingLevel: "medium", includeThoughts: true },
+        },
         safety_settings: [...ownSafety, ...safetySettings.slice(1)],
       });
       // Both spellings at once are sent exactly as the user wrote them, so nothing contradicts either list.
@@ -3411,29 +3753,30 @@ try {
       });
       assert.deepEqual(body(1), {
         contents: [{ role: "user", parts: [{ text: "test" }] }],
-        generationConfig: { maxOutputTokens: 4096 },
+        generationConfig: { maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: "medium", includeThoughts: true } },
         safety_settings: ownSafety,
         safetySettings: ownCamelSafety,
       });
 
       // Gemini 3 is unchanged, byte for byte, apart from the safety settings every Gemini request now carries:
       // samplers, penalties, its trailing model turn and its levels all stay.
+      // (3.1 Flash-Lite: 3.5 Flash is now routed to 3.6 Flash on the Gemini API and gets the strict rules below.)
       requests.length = 0;
       await collectProviderOutputForMessages(provider, prefilled, {
-        model: "gemini-3.5-flash",
+        model: "gemini-3.1-flash-lite",
         stream: true,
         ...samplers,
         reasoningEffort: "high",
         enableThinking: true,
       });
       await collectProviderOutput(provider, {
-        model: "gemini-3.5-flash",
+        model: "gemini-3.1-flash-lite",
         stream: false,
         ...samplers,
         reasoningEffort: "none",
       });
       await provider.chatComplete([{ role: "user", content: "test" }], {
-        model: "gemini-3.5-flash",
+        model: "gemini-3.1-flash-lite",
         ...samplers,
         reasoningEffort: "medium",
         enableThinking: true,
@@ -3444,27 +3787,37 @@ try {
         [requests[0]?.url, requests[2]?.url],
         kind === "google"
           ? [
-              `${modelsUrl}/gemini-3.5-flash:streamGenerateContent?alt=sse`,
-              `${modelsUrl}/gemini-3.5-flash:streamGenerateContent?alt=sse`,
+              `${modelsUrl}/gemini-3.1-flash-lite:streamGenerateContent?alt=sse`,
+              `${modelsUrl}/gemini-3.1-flash-lite:streamGenerateContent?alt=sse`,
             ]
-          : [`${modelsUrl}/gemini-3.5-flash:generateContent`, `${modelsUrl}/gemini-3.5-flash:generateContent`],
+          : [
+              `${modelsUrl}/gemini-3.1-flash-lite:generateContent`,
+              `${modelsUrl}/gemini-3.1-flash-lite:generateContent`,
+            ],
         `${kind} Gemini 3 thinking turns keep their endpoint`,
       );
       assert.deepEqual(
         requests.map(({ raw }) => raw),
         [
-          '{"contents":[{"role":"user","parts":[{"text":"test"}]},{"role":"model","parts":[{"text":"Once"}]}],"generationConfig":{"maxOutputTokens":4096,"temperature":0.7,"topP":0.9,"topK":40,"frequencyPenalty":0.3,"presencePenalty":0.4,"thinkingConfig":{"thinkingLevel":"high","includeThoughts":true}},"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"OFF"},{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"OFF"},{"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"OFF"},{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"OFF"}]}',
-          '{"contents":[{"role":"user","parts":[{"text":"test"}]}],"generationConfig":{"maxOutputTokens":4096,"temperature":0.7,"topP":0.9,"topK":40,"frequencyPenalty":0.3,"presencePenalty":0.4},"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"OFF"},{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"OFF"},{"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"OFF"},{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"OFF"}]}',
-          '{"contents":[{"role":"user","parts":[{"text":"test"}]}],"generationConfig":{"temperature":0.7,"maxOutputTokens":4096,"topP":0.9,"topK":40,"frequencyPenalty":0.3,"presencePenalty":0.4,"thinkingConfig":{"thinkingLevel":"medium","includeThoughts":true}},"tools":[{"functionDeclarations":[{"name":"roll_dice","description":"Roll dice","parameters":{"type":"object","properties":{}}}]}],"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"OFF"},{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"OFF"},{"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"OFF"},{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"OFF"}],"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}}}',
+          '{"contents":[{"role":"user","parts":[{"text":"test"}]},{"role":"model","parts":[{"text":"Once"}]}],"generationConfig":{"maxOutputTokens":4096,"thinkingConfig":{"thinkingLevel":"high","includeThoughts":true}},"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"OFF"},{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"OFF"},{"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"OFF"},{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"OFF"}]}',
+          '{"contents":[{"role":"user","parts":[{"text":"test"}]}],"generationConfig":{"maxOutputTokens":4096},"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"OFF"},{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"OFF"},{"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"OFF"},{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"OFF"}]}',
+          '{"contents":[{"role":"user","parts":[{"text":"test"}]}],"generationConfig":{"maxOutputTokens":4096,"thinkingConfig":{"thinkingLevel":"medium","includeThoughts":true}},"tools":[{"functionDeclarations":[{"name":"roll_dice","description":"Roll dice","parameters":{"type":"object","properties":{}}}]}],"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"OFF"},{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"OFF"},{"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"OFF"},{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"OFF"}],"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}}}',
         ],
-        `${kind} Gemini 3 request bodies must not change`,
+        // Google: every general-use Gemini 3.x and 4.x model ignores temperature, top-k and top-p, and penalties are
+        // unsupported (https://firebase.google.com/docs/ai-logic/model-parameters), so none of them are sent.
+        `${kind} Gemini 3 request bodies leave out the samplers Gemini 3 ignores`,
       );
 
-      // Gemini 3.5 Flash-Lite and 3.6 to 3.8 Flash reject a final model turn and both penalties and ignore temperature,
-      // top-p and top-k, like Argon (#7558). They keep their thinking levels, which stay Argon's rules only.
+      // These models reject a final model turn and both penalties and ignore temperature, top-p and top-k (#7558).
       // https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.6
       // https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-flash
-      for (const model of ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"]) {
+      for (const model of [
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-helium",
+      ]) {
         requests.length = 0;
         const options = { model, ...samplers, reasoningEffort: "high" as const, enableThinking: true };
         await collectProviderOutputForMessages(provider, prefilled, { ...options, stream: false });
@@ -3574,6 +3927,7 @@ try {
       [openRouter, "google/gemini-4-argon", {}],
       [nanoGpt, "google/gemini-4-argon", {}],
       [openRouter, "google/gemini-4-argon:online", {}],
+      [openRouter, "google/gemini-helium:online", {}],
       [custom, "gemini-4-argon", allSamplers],
       [openRouter, "google/gemini-3.8-flash", {}],
       [openRouter, "google/gemini-3.6-flash:online", {}],
@@ -3661,8 +4015,8 @@ try {
       ...options,
     });
     assert.deepEqual(raws, [
-      '{"model":"google/gemini-3.5-flash","messages":[{"role":"system","content":"main"},{"role":"user","content":"U1"},{"role":"assistant","content":"<last_message>A1</last_message>"}],"stream":false,"max_tokens":4096,"temperature":0.7,"top_p":0.9,"frequency_penalty":0.3,"presence_penalty":0.4,"reasoning":{"effort":"high"}}',
-      '{"model":"google/gemini-3.1-pro-preview","messages":[{"role":"system","content":"main"},{"role":"user","content":"U1"},{"role":"assistant","content":"<last_message>A1</last_message>"}],"stream":false,"max_tokens":4096,"temperature":0.7,"top_p":0.9,"frequency_penalty":0.3,"presence_penalty":0.4,"reasoning":{"effort":"high"}}',
+      '{"model":"google/gemini-3.5-flash","messages":[{"role":"system","content":"main"},{"role":"user","content":"U1"},{"role":"assistant","content":"<last_message>A1</last_message>"}],"stream":false,"max_tokens":4096,"reasoning":{"effort":"high"}}',
+      '{"model":"google/gemini-3.1-pro-preview","messages":[{"role":"system","content":"main"},{"role":"user","content":"U1"},{"role":"assistant","content":"<last_message>A1</last_message>"}],"stream":false,"max_tokens":4096,"reasoning":{"effort":"high"}}',
       '{"model":"meta-llama/llama-3.3-70b-instruct","messages":[{"role":"system","content":"main"},{"role":"user","content":"U1"},{"role":"assistant","content":"<last_message>A1</last_message>"}],"stream":false,"max_tokens":4096,"temperature":0.7,"top_p":0.9,"frequency_penalty":0.3,"presence_penalty":0.4,"reasoning":{"effort":"high"}}',
       '{"model":"meta-llama/llama-3.3-70b-instruct","messages":[{"role":"system","content":"main"},{"role":"user","content":"U1"},{"role":"assistant","content":"A1"},{"role":"system","content":"note"},{"role":"user","content":"U2"},{"role":"system","content":"post"}],"stream":false,"max_tokens":4096,"temperature":0.7,"top_p":0.9,"frequency_penalty":0.3,"presence_penalty":0.4,"reasoning":{"effort":"high"}}',
     ]);
@@ -3698,7 +4052,7 @@ try {
     );
     // Gemini's own OpenAI-compatible endpoint, and proxies that pass it through, put the call's
     // thought signature on the call itself: it goes back on the call, or the round is refused with
-    // "Function call is missing a thought_signature" (laptop playtest 2026-10-24).
+    // "Function call is missing a thought_signature".
     const signed = {
       ...call,
       extra_content: { google: { thought_signature: "sig-1" } },
@@ -4236,14 +4590,53 @@ try {
         replayMetadata ? identifiedParts : identifiedParts.map(({ functionCall }) => ({ functionCall })),
         "both serialization paths must retain the provider's function-call ids",
       );
+      // Both results go back in one user turn, in call order (Google's parallel-call rule, #9552).
       assert.deepEqual(
         contents.slice(2).map(({ parts }) => parts),
-        ["roll-first", "roll-second"].map((id, index) => [
-          { functionResponse: { id, name: "roll_dice", response: { total: 17 + index } } },
-        ]),
-        "each functionResponse must include the matching provider-issued id",
+        [
+          ["roll-first", "roll-second"].map((id, index) => ({
+            functionResponse: { id, name: "roll_dice", response: { total: 17 + index } },
+          })),
+        ],
+        "each functionResponse must include the matching provider-issued id, all in one user turn",
       );
     }
+    // Results of different rounds stay in their own turns, and a result never joins a text turn.
+    await gemini.chatComplete(
+      [
+        { role: "user", content: "roll twice" },
+        { role: "assistant", content: "", tool_calls: identifiedResult.toolCalls },
+        ...identifiedResult.toolCalls.map((call): ChatMessage => ({
+          role: "tool",
+          tool_call_id: call.id,
+          content: "{}",
+        })),
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "roll-third", type: "function", function: { name: "roll_dice", arguments: "{}" } }],
+        },
+        { role: "tool", tool_call_id: "roll-third", content: "{}" },
+        { role: "user", content: "and once more" },
+        { role: "tool", tool_call_id: "roll-orphan", content: "{}" },
+      ],
+      { model: "gemini-2.0-flash", tools: [rollDiceTool], onToken: () => {} },
+    );
+    assert.deepEqual(
+      (geminiRequestBodies.at(-1)!.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>).map(
+        ({ role, parts }) => `${role}:${parts.map((part) => Object.keys(part)[0]).join("+")}`,
+      ),
+      [
+        "user:text",
+        "model:functionCall+functionCall",
+        "user:functionResponse+functionResponse",
+        "model:functionCall",
+        "user:functionResponse",
+        "user:text",
+        "user:functionResponse",
+      ],
+      "only consecutive results after one model turn share a user turn",
+    );
 
     // Two calls in one response with no ids of their own: the synthesized fallback ids are
     // built from a running index, so they must not collide.
@@ -4698,8 +5091,8 @@ try {
         role: "user",
         content: [
           { type: "text", text: "Hello.\n\nDepth note." },
-          { type: "text", text: "Look." },
           { type: "image_url", image_url: { url: image } },
+          { type: "text", text: "Look." },
         ],
       },
       { role: "assistant", content: "Previous reply.\n\nPrefill" },
@@ -4854,7 +5247,7 @@ try {
 }
 
 // A streamed call keeps the thought signature Gemini's OpenAI-compatible endpoint sends on it, in
-// whichever delta it comes, for the next tool round to send back (laptop playtest 2026-10-24).
+// whichever delta it comes, for the next tool round to send back.
 {
   const signedServer = createServer((request, response) => {
     let body = "";
@@ -4912,7 +5305,7 @@ try {
 
 // A Gemini 3 tool round sent back with no signature on its first call (a gateway that drops it, a
 // call read from reply text) carries Google's placeholder instead of a 400; a signed one goes as it
-// is, and other models get nothing added (laptop playtest 2026-10-25: a custom aggregator).
+// is, and other models get nothing added (a custom aggregator).
 {
   const bodies: Array<Record<string, any>> = [];
   const replayServer = createServer((request, response) => {
@@ -4959,17 +5352,121 @@ try {
       const calls = bodies.at(-1)!.messages.find((message: any) => message.tool_calls).tool_calls;
       return calls.map((call: any) => call.extra_content);
     };
-    assert.deepEqual(await sent("gemini-3.1-pro-preview"), [
-      { google: { thought_signature: "skip_thought_signature_validator" } },
-      undefined,
-    ]);
-    assert.deepEqual(await sent("gemini-3.1-pro-preview", { google: { thought_signature: "sig-1" } }), [
-      { google: { thought_signature: "sig-1" } },
-      undefined,
-    ]);
+    for (const model of ["gemini-3.1-pro-preview", "gemini-helium"]) {
+      assert.deepEqual(await sent(model), [
+        { google: { thought_signature: "skip_thought_signature_validator" } },
+        undefined,
+      ]);
+      assert.deepEqual(await sent(model, { google: { thought_signature: "sig-1" } }), [
+        { google: { thought_signature: "sig-1" } },
+        undefined,
+      ]);
+    }
     assert.deepEqual(await sent("gpt-4o"), [undefined, undefined]);
   } finally {
     await new Promise<void>((resolve) => replayServer.close(() => resolve()));
+  }
+}
+
+// #9097: a base URL saved with a trailing slash must not reach the server as "//chat/completions" (llama.cpp 404s it).
+// #10193: a pasted full "/chat/completions" address must not repeat it either.
+{
+  const paths: string[] = [];
+  const slashServer = createServer(async (request, response) => {
+    for await (const _chunk of request);
+    paths.push(request.url ?? "");
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }));
+  });
+  await new Promise<void>((resolve) => slashServer.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = slashServer.address();
+    assert.ok(address && typeof address === "object");
+    for (const path of ["/v1/", "/v1/chat/completions", "/v1/chat/completions/"]) {
+      const provider = createLLMProvider("custom", `http://127.0.0.1:${address.port}${path}`, "");
+      await provider.chatComplete([{ role: "user", content: "hi" }], { model: "local", stream: false });
+    }
+    assert.deepEqual(paths, ["/v1/chat/completions", "/v1/chat/completions", "/v1/chat/completions"]);
+    // Only OpenAI-style chat accounts are trimmed: a media address keeps its endpoint for its own source to read.
+    assert.equal(
+      resolveBaseUrl({ provider: "image_generation", baseUrl: "https://openrouter.ai/api/v1/chat/completions" }),
+      "https://openrouter.ai/api/v1/chat/completions",
+    );
+    assert.equal(
+      resolveBaseUrl({ provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1/chat/completions" }),
+      "https://openrouter.ai/api/v1",
+    );
+    // CodeQL js/polynomial-redos: a long run of slashes inside the address is trimmed in linear time. The old
+    // /\/+$/ backtracked over it for seconds.
+    const slashRun = `http://127.0.0.1${"/".repeat(100_000)}v1`;
+    const started = performance.now();
+    assert.equal(resolveBaseUrl({ provider: "custom", baseUrl: `${slashRun}///` }), slashRun);
+    assert.ok(performance.now() - started < 1000, "a run of slashes is trimmed in linear time");
+  } finally {
+    await new Promise<void>((resolve) => slashServer.close(() => resolve()));
+  }
+}
+
+// #10391 / #10393: OpenAI-compatible chat completions serialize image_url parts before text so trailing
+// turn context (<Context>, post-history blocks, or <last_message> wrapping) does not shift the KV-cache prefix
+// ahead of the image between the image turn, rerolls, and subsequent turns.
+{
+  const image = "data:image/png;base64,iVBORw0KGgo=";
+  const bodies: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+  const prefixServer = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }));
+  });
+  await new Promise<void>((resolve) => prefixServer.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = prefixServer.address();
+    assert.ok(address && typeof address === "object");
+    const provider = createLLMProvider("custom", `http://127.0.0.1:${address.port}/v1`, "");
+    // Turn 1: user sends an image with trailing <Context> merged into the same user message.
+    await provider.chatComplete(
+      [
+        { role: "system", content: "You are Kai." },
+        {
+          role: "user",
+          content: "[20:04] Look at this.\n\n<Context>\nThe current time and date: 20:04, Mon.\n</Context>",
+          images: [image],
+        },
+      ],
+      { model: "local", stream: false },
+    );
+    // Turn 2: next user turn moves <Context> off the image message.
+    await provider.chatComplete(
+      [
+        { role: "system", content: "You are Kai." },
+        { role: "user", content: "[20:04] Look at this.", images: [image] },
+        { role: "assistant", content: "Nice." },
+        {
+          role: "user",
+          content: "[20:05] Nope.\n\n<Context>\nThe current time and date: 20:05, Mon.\n</Context>",
+        },
+      ],
+      { model: "local", stream: false },
+    );
+    assert.equal(bodies.length, 2);
+    const turn1User = bodies[0]!.messages[1]!.content as Array<{
+      type: string;
+      image_url?: { url: string };
+      text?: string;
+    }>;
+    const turn2User = bodies[1]!.messages[1]!.content as Array<{
+      type: string;
+      image_url?: { url: string };
+      text?: string;
+    }>;
+    assert.deepEqual(turn1User[0], { type: "image_url", image_url: { url: image } });
+    assert.deepEqual(turn2User[0], turn1User[0], "image_url stays first in content across turns");
+    assert.equal(turn1User[1]?.type, "text");
+    assert.equal(turn2User[1]?.type, "text");
+  } finally {
+    await new Promise<void>((resolve) => prefixServer.close(() => resolve()));
   }
 }
 

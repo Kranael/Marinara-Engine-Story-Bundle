@@ -1,5 +1,6 @@
 import { api } from "./api-client";
 import type { CharacterData } from "@marinara-engine/shared";
+import type { CardUpdateMatch } from "../components/characters/CardUpdateChoices";
 
 // The server takes a native .marinara.json as a JSON request up to 256 MiB (IMPORT_BODY_LIMIT_BYTES), less
 // headroom for the fields sent with it. A bigger export, such as a character with a large gallery, is
@@ -145,6 +146,40 @@ export function mergeEmbeddedCharacterCardFields(
   return foundField ? next : null;
 }
 
+/** A card field an embedded card can change, in the order the editor shows them. */
+export type EmbeddedCardField =
+  | "name"
+  | (typeof CHARACTER_CARD_STRING_FIELDS)[number]
+  | "tags"
+  | "alternate_greetings"
+  | "backstory"
+  | "appearance"
+  | "world"
+  | "depth_prompt";
+
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * The fields applying an image's embedded card would actually change (empty when it matches the character, so
+ * re-uploading a card's own picture needs no question). Uses the same rules as `mergeEmbeddedCharacterCardFields`,
+ * except tags: the card update adds the card's tags to yours instead of replacing them.
+ */
+export function listEmbeddedCardChanges(current: CharacterData, raw: Record<string, unknown>): EmbeddedCardField[] {
+  const next = mergeEmbeddedCharacterCardFields(current, raw);
+  if (!next) return [];
+  const changed: EmbeddedCardField[] = [];
+  for (const field of ["name", ...CHARACTER_CARD_STRING_FIELDS] as const) {
+    if (!sameValue(current[field], next[field])) changed.push(field);
+  }
+  // The card update keeps your own tags and adds the card's, so only a tag you don't have yet is a change.
+  if (next.tags.some((tag) => !current.tags.includes(tag))) changed.push("tags");
+  if (!sameValue(current.alternate_greetings, next.alternate_greetings)) changed.push("alternate_greetings");
+  for (const field of ["backstory", "appearance", "world", "depth_prompt"] as const) {
+    if (!sameValue(current.extensions[field], next.extensions[field])) changed.push(field);
+  }
+  return changed;
+}
+
 export function readCharacterCardDetailFields(raw: Record<string, unknown>): CharacterCardDetailFields | null {
   const data = readCharacterCardData(raw);
   const embeddedLorebook = data.character_book;
@@ -183,20 +218,36 @@ export function readEmbeddedLorebookFromCharacterPayload(raw: Record<string, unk
   return readCharacterCardData(raw).character_book;
 }
 
-export async function inspectCharacterFilesForEmbeddedLorebooks(
+/** One file's inspection: its embedded lorebook and the characters it may be a newer release of. */
+export interface CharacterFileInspection extends EmbeddedLorebookImportPreview {
+  creator?: string;
+  version?: string;
+  matches?: CardUpdateMatch[];
+}
+
+/** Matches `MAX_BATCH_IMPORT_FILES` on `/import/st-character/inspect` and `/import/st-character/batch`. */
+export const MAX_CHARACTER_IMPORT_BATCH_FILES = 128;
+
+/** Inspect card files before importing, in the order given, chunked within the server's file limit. */
+export async function inspectCharacterFiles(
   files: File[],
-): Promise<EmbeddedLorebookImportPreview[]> {
+  library?: "character" | "persona",
+): Promise<CharacterFileInspection[]> {
   if (files.length === 0) return [];
 
-  const form = new FormData();
-  for (const file of files) {
-    form.append("files", file);
+  const endpoint = library ? `/import/st-character/inspect?library=${library}` : "/import/st-character/inspect";
+  const allResults: CharacterFileInspection[] = [];
+  for (let offset = 0; offset < files.length; offset += MAX_CHARACTER_IMPORT_BATCH_FILES) {
+    const chunk = files.slice(offset, offset + MAX_CHARACTER_IMPORT_BATCH_FILES);
+    const form = new FormData();
+    for (const file of chunk) {
+      form.append("files", file);
+    }
+    const result = await api.upload<{
+      success: boolean;
+      results: CharacterFileInspection[];
+    }>(endpoint, form);
+    allResults.push(...result.results);
   }
-
-  const result = await api.upload<{
-    success: boolean;
-    results: EmbeddedLorebookImportPreview[];
-  }>("/import/st-character/inspect", form);
-
-  return result.results.filter((item) => item.success && item.hasEmbeddedLorebook);
+  return allResults;
 }

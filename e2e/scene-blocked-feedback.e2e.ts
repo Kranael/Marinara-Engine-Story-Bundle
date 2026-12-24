@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { seedUIState } from "./ui-state-fixture.js";
+import { clickTopbarChats } from "./topbar-navigation.js";
+import { ONE_THEME, seedUIState } from "./ui-state-fixture.js";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 for (const width of [390, 768, 1440]) {
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ONE_THEME) {
     test(`Scene-blocked feedback explains the restriction at ${width}px (${theme})`, async ({
       page,
       request,
@@ -66,7 +67,7 @@ for (const width of [390, 768, 1440]) {
           { chatId: origin.id, version },
         );
         await page.goto("/");
-        await page.getByRole("button", { name: "Chats", exact: true }).click();
+        await clickTopbarChats(page);
         const closeChats = page.getByRole("button", { name: "Close chats", exact: true });
         if (await closeChats.isVisible()) await closeChats.click();
         const composer = page.locator("textarea[data-chat-composer]");

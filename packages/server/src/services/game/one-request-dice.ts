@@ -1,4 +1,3 @@
-// ──────────────────────────────────────────────
 // Game: one-request dice — the chance pass and its wrapper
 //
 // A Game turn that rolls dice costs two provider requests today: the GM writes a
@@ -32,7 +31,6 @@
 // through the same arithmetic a skill check uses. Each arm's grammar and bounded-span
 // walk live in a shared module beside the tag it reads; what lives here is the
 // chat-shaped half — the sheet, the roll, the ledger, the dice history and the log.
-// ──────────────────────────────────────────────
 
 import {
   dropGameBranchBlocks,
@@ -75,23 +73,24 @@ import {
 } from "./skill-check.service.js";
 import type { GameSkillModifierView } from "./gm-prompts.js";
 import {
+  diceAsk,
   inferRulesetCheckWho,
   isResolvableSkillCheckRequest,
   readRulesetDifficulty,
   loadSkillCheckModifierContext,
   resolveSkillCheckWithContext,
   rulesetCheckRollerRefused,
+  rulesetDeclaresPush,
   rulesetGroupCheckRollers,
   resolveRulesetGroupCheck,
   serializeRulesetGroupCheck,
   rulesetRefusesUntrained,
-  takeIssuedD20s,
   type SkillCheckModifierContext,
   type SkillCheckRulesetContext,
   type SkillCheckRequest,
 } from "./skill-check-resolution.service.js";
 
-export { PLACEHOLDER_BODY_MAX, ROLL_UNAVAILABLE_TEXT } from "@marinara-engine/shared";
+export { ROLL_UNAVAILABLE_TEXT } from "@marinara-engine/shared";
 
 /** How much of a refused span is worth carrying into a log line. */
 const LOGGED_SPAN_MAX = 200;
@@ -145,6 +144,16 @@ export interface GameTurnChanceSession {
    * the caller gave none, and every `rolls="N"` is read as it always was.
    */
   readonly issuedD20s: number[] | null;
+  readonly roomD20s?: ReadonlyMap<string, number[]>;
+  /**
+   * The check records a branch arm wrote this turn, as written. The tag pass that follows leaves
+   * these alone: they are the Engine's own rolls, and a second roll could contradict the half of the
+   * branch already kept. Vouching cannot say so for a ruleset whose records are never vouched for.
+   */
+  readonly engineRecords: Map<string, number>;
+  /** The faces those records' dice showed, exactly as this arm put them among the dice thrown this
+   *  turn (`issuedD20s`), so the tag pass can take them back out without reading the records. */
+  readonly engineDice: number[];
 }
 
 export interface GameTurnChanceSessionOptions {
@@ -156,9 +165,10 @@ export interface GameTurnChanceSessionOptions {
   loadModifierContext?: () => Promise<SkillCheckModifierContext>;
   /** The d20 faces the player threw for this turn. Absent keeps every `rolls="N"` as before. */
   playerD20s?: readonly number[];
+  roomD20s?: ReadonlyMap<string, number[]>;
 }
 
-/** Absent means on (2026-10-25): a rolled turn is finished in one request unless the chat turned the
+/** Absent means on: a rolled turn is finished in one request unless the chat turned the
  *  switch off. Only a real `false` turns it off. */
 export function isOneRequestDiceEnabled(chatMeta: Record<string, unknown> | null | undefined): boolean {
   return chatMeta?.gameOneRequestDice !== false;
@@ -198,7 +208,10 @@ export function createGameTurnChanceSession(options: GameTurnChanceSessionOption
     diceRolls: [],
     placeholders: [],
     failed: false,
+    roomD20s: options.roomD20s,
     issuedD20s: options.playerD20s ? [...options.playerD20s] : null,
+    engineRecords: new Map(),
+    engineDice: [],
   };
 }
 
@@ -213,7 +226,9 @@ export type GameBranchArmRefusal =
   | "unrollable-check"
   | "untrained-check"
   /** The claimed check picks out no one party member to roll it. */
-  | "unknown-roller";
+  | "unknown-roller"
+  /** The claimed check is a push (1.826), and an arm has no earlier reply to take the roll from. */
+  | "not-pushable";
 
 /** Plain words for each refusal, so the log says what the model wrote rather than what a flag is called. */
 const BRANCH_REFUSAL_REASONS: Record<GameBranchArmRefusal, string> = {
@@ -227,6 +242,7 @@ const BRANCH_REFUSAL_REASONS: Record<GameBranchArmRefusal, string> = {
   "unrollable-check": "the claimed check is not one this engine rolls",
   "untrained-check": "the claimed check is one the character cannot attempt untrained",
   "unknown-roller": "the claimed check picks out no one party member to roll it",
+  "not-pushable": "the claimed check is a push, and a branch has no earlier roll to push",
 };
 
 /** What the arm decided about one block, before anything is spliced. */
@@ -314,6 +330,7 @@ export function planGameTurnBranches(content: string, blocks: GameBranchBlock[])
               ...(tag.purpose ? { purpose: tag.purpose } : {}),
               threshold: tag.threshold,
               bonusDice: tag.bonusDice,
+              ...diceAsk(tag),
             }
           : null;
       // A difficulty named only by its ladder step is read when the sheet is, below, because that is
@@ -362,6 +379,7 @@ export async function resolveGameTurnBranches(
   const context = plans.some((plan) => plan.check) ? await session.loadModifierContext() : null;
 
   const edits: GameBranchEdit[] = [];
+  const firstEngineDie = session.engineDice.length;
   for (const plan of plans) {
     let result: SkillCheckResult | null = null;
     // Which half happened: one roller's success, or the whole party's in a group check.
@@ -370,21 +388,16 @@ export async function resolveGameTurnBranches(
     if (plan.check && context) {
       const definition = context.ruleset?.definition;
       let asked = plan.check.request;
-      // laptop 2026-10-26: a `rolls="N"` is the player's die only when the player threw N this turn.
-      if (
-        asked.preRolledD20 !== undefined &&
-        session.issuedD20s &&
-        !takeIssuedD20s(session.issuedD20s, [asked.preRolledD20])
-      ) {
-        asked = { ...asked, preRolledD20: undefined };
-      }
       // The same roller the tag pass picks for a check that names nobody.
       const inferredWho =
         context.ruleset && !asked.who ? inferRulesetCheckWho(context.ruleset, content, plan.check) : undefined;
       if (inferredWho) asked = { ...asked, who: inferredWho };
       const request = readRulesetDifficulty(asked, definition);
       // Only a named difficulty is read here; a check that wrote its own number was bounded above.
-      const groupRollers = context.ruleset ? rulesetGroupCheckRollers(context.ruleset, request.who) : undefined;
+      // A push (1.826) has no earlier reply to take its roll from here, whoever it names.
+      const branchPush = !!context.ruleset && !!request.push && rulesetDeclaresPush(context.ruleset.definition);
+      const groupRollers =
+        context.ruleset && !branchPush ? rulesetGroupCheckRollers(context.ruleset, request.who) : undefined;
       if (plan.check.request.dc === undefined && !isResolvableSkillCheckRequest(request, definition)) {
         refusal = "unrollable-check";
       } else if (groupRollers) {
@@ -392,25 +405,30 @@ export async function resolveGameTurnBranches(
         const group = resolveRulesetGroupCheck(context, request, groupRollers, () => session.roll(20));
         outcome = group.success;
         for (const one of group.results) {
-          if (session.issuedD20s && one.resolution === "sum") session.issuedD20s.push(...one.rolls);
+          if (session.issuedD20s && one.resolution === "sum") {
+            session.engineDice.push(...one.rolls);
+          }
         }
-        edits.push({
-          start: plan.check.start,
-          end: plan.check.end,
-          replacement: serializeRulesetGroupCheck(request, group, {
-            ...(request.difficulty ? { difficulty: request.difficulty } : {}),
-            ...(request.withAbility ? { with: request.withAbility } : {}),
-            ...(request.purpose ? { for: request.purpose } : {}),
-          }),
+        const groupRecord = serializeRulesetGroupCheck(request, group, {
+          ...(request.difficulty ? { difficulty: request.difficulty } : {}),
+          ...(request.withAbility ? { with: request.withAbility } : {}),
+          ...(request.purpose ? { for: request.purpose } : {}),
         });
+        // Only what was rolled is the Engine's record; a member's refusal stays an ask the tag pass reads.
+        for (const one of groupRecord.match(/\[skill_check:[^\]]*\]/gi) ?? []) {
+          if (/\srolls="/.test(one)) session.engineRecords.set(one, (session.engineRecords.get(one) ?? 0) + 1);
+        }
+        edits.push({ start: plan.check.start, end: plan.check.end, replacement: groupRecord });
       } else if (
         context.ruleset &&
-        (rulesetCheckRollerRefused(context.ruleset, request.who) || rulesetRefusesUntrained(context.ruleset, request))
+        (rulesetCheckRollerRefused(context.ruleset, request.who) ||
+          branchPush ||
+          rulesetRefusesUntrained(context.ruleset, request))
       ) {
         // Not rolled, and so neither half happened. The ask is written back with the reason on it,
         // which settles it: the client's own fallback never rolls it a second time.
         const noRoller = rulesetCheckRollerRefused(context.ruleset, request.who);
-        refusal = noRoller ? "unknown-roller" : "untrained-check";
+        refusal = branchPush ? "not-pushable" : noRoller ? "unknown-roller" : "untrained-check";
         edits.push({
           start: plan.check.start,
           end: plan.check.end,
@@ -433,20 +451,24 @@ export async function resolveGameTurnBranches(
               ...(request.withAbility ? { with: request.withAbility } : {}),
               ...(request.bonusDice != null ? { bonus: request.bonusDice } : {}),
               ...(request.purpose ? { for: request.purpose } : {}),
-              reason: noRoller ? "unknown-roller" : "untrained",
+              ...diceAsk(request),
+              reason: branchPush ? "not-pushable" : noRoller ? "unknown-roller" : "untrained",
             },
           ),
         });
       } else {
-        result = resolveSkillCheckWithContext(context, request, () => session.roll(20));
+        // The roller handed over stands in for a d20 only. A ruleset's other dice (2d12, 3d6, a pool)
+        // are thrown by the resolver itself at their own size, so a record never holds a face its die
+        // cannot show.
+        result = resolveSkillCheckWithContext(context, request, () => session.roll(20), undefined, session);
         outcome = result.success;
         // The record this writes is the Engine's own, so the tag pass after this one must vouch for it.
-        if (session.issuedD20s && result.resolution === "sum") session.issuedD20s.push(...result.rolls);
-        edits.push({
-          start: plan.check.start,
-          end: plan.check.end,
-          replacement: serializeResolvedSkillCheckTag(result),
-        });
+        if (session.issuedD20s && result.resolution === "sum") {
+          session.engineDice.push(...result.rolls);
+        }
+        const record = serializeResolvedSkillCheckTag(result);
+        session.engineRecords.set(record, (session.engineRecords.get(record) ?? 0) + 1);
+        edits.push({ start: plan.check.start, end: plan.check.end, replacement: record });
       }
     }
 
@@ -474,6 +496,8 @@ export async function resolveGameTurnBranches(
     );
   }
 
+  // The tag pass recognizes these records. A later branch cannot borrow their dice.
+  session.issuedD20s?.push(...session.engineDice.slice(firstEngineDie));
   edits.sort((left, right) => left.start - right.start);
   let next = "";
   let cursor = 0;

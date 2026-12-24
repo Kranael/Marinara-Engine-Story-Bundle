@@ -1,14 +1,12 @@
 import { ConversationSceneInvitation } from "./ConversationSceneInvitation";
 import { useMessagePresetVariables } from "../../hooks/use-message-preset-variables";
-// ──────────────────────────────────────────────
 // Chat: Conversation message shell
 // Resolves character/persona identity, builds render context,
 // and delegates to the appropriate layout component.
-// ──────────────────────────────────────────────
 import { useState, useCallback, useRef, useEffect, memo, useMemo, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChatImageLightbox } from "./ChatImageLightbox";
-import { AlertTriangle, Phone, PhoneIncoming, PhoneOff, Trash2 } from "lucide-react";
+import { AlertTriangle, Eye, Pencil, Phone, PhoneIncoming, PhoneOff, Trash2, Users, VenetianMask } from "lucide-react";
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import {
   formatTextQuotes,
@@ -16,19 +14,29 @@ import {
   parseGroupedSpeakerSegments,
   type Message,
   type MessageReaction,
+  type TurnGameResultRecord,
 } from "@marinara-engine/shared";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { useUIStore, type ConversationMessageStyle } from "../../stores/ui.store";
 import { cn, copyToClipboard, getAvatarCropStyle } from "../../lib/utils";
-import { normalizeAvatarCrop } from "@marinara-engine/shared";
+import { RoleplayDmContextCard } from "./RoleplayDmContextCard";
+import { TurnGameResultCard } from "./TurnGameResultCard";
+import { ConversationPassedToCards, TextedFromRoleplayCard } from "./LinkedChatCard";
 import { resolveMessageMacros } from "../../lib/chat-macros";
 import { readChatVariables } from "../../lib/state-editor/chat-variables-editor-source";
 import { useTranslate } from "../../hooks/use-translate";
+import { useMessageSpeech } from "../../hooks/use-message-speech";
+import { useTTSConfig } from "../../hooks/use-tts";
 import { useApplyRegex } from "../../hooks/use-apply-regex";
+import { useContextMenu } from "../../hooks/use-context-menu";
+import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
+import { useChatContextMenuActions } from "./ChatContextQuickPickers";
 import { api } from "../../lib/api-client";
 import { chatKeys } from "../../hooks/use-chats";
 import { useChatGalleryFilenameIndex } from "../../hooks/use-characters";
 import type { CharacterMap, MessageSelectionToggle, PersonaInfo } from "./chat-area.types";
+import { userMessageAvatar } from "./user-message-avatar";
 import { MESSAGE_SELECTION_SURFACE_CLASS } from "./message-selection-styles";
 import { GenerationReplayDetailsModal, hasGenerationReplayDetails } from "./GenerationReplayDetailsModal";
 import { GenerationFallbackMarker } from "./GenerationFallbackMarker";
@@ -64,6 +72,8 @@ import {
   type ReactionSegmentTarget,
 } from "../../lib/reactions";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { COARSE_POINTER_QUERY, matchesMediaQuery } from "../../hooks/use-match-media";
+import { formatClockTime } from "../../lib/format";
 
 const EMPTY_CUSTOM_EMOJI_MAP = new Map<string, string>();
 const EMPTY_CUSTOM_STICKER_MAP = new Map<string, string>();
@@ -79,14 +89,7 @@ function formatCallDuration(value: unknown): string | null {
   return remaining > 0 ? `${minutes} minutes ${remaining} seconds` : `${minutes} minutes`;
 }
 
-function formatCallTimestamp(value: unknown): string {
-  if (typeof value !== "string") return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-// ── Public props interface (unchanged external API) ──────────────
+// Public props interface (unchanged external API)
 
 interface ConversationMessageProps {
   message: MessageData;
@@ -107,15 +110,15 @@ interface ConversationMessageProps {
   onDelete?: (messageId: string) => void;
   onRegenerate?: (messageId: string) => void;
   onEdit?: (messageId: string, content: string) => void;
-  /** N1: this message's reply failed — renders the quiet "Failed · Retry" line. */
+  /** This message's reply failed — renders the quiet "Failed · Retry" line. */
   failedReply?: boolean;
   failedReplyReason?: string;
   onRetryFailedReply?: () => void;
-  /** R2: the reply checkup's quiet line, set only on the reply it describes. */
+  /** The reply checkup's quiet line, set only on the reply it describes. */
   replyCheckup?: ReactNode;
   onSetActiveSwipe?: (messageId: string, index: number) => void;
   onToggleHiddenFromAI?: (messageId: string, current: boolean) => void;
-  onPeekPrompt?: () => void;
+  onPeekPrompt?: (messageId: string) => void;
   onBranch?: (messageId: string) => void;
   isLastAssistantMessage?: boolean;
   characterMap?: CharacterMap;
@@ -134,7 +137,7 @@ interface ConversationMessageProps {
   translationDisplayOnly?: boolean;
 }
 
-// ── Shell component ──────────────────────────────────────────────
+// Shell component
 
 export const ConversationMessage = memo(function ConversationMessage({
   message,
@@ -180,7 +183,7 @@ export const ConversationMessage = memo(function ConversationMessage({
   translationDisplayOnly = false,
 }: ConversationMessageProps) {
   const { t: localizeUi } = useUiTranslation();
-  // ── Local state ──
+  // Local state
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState(message.content);
   const [showActions, setShowActions] = useState(false);
@@ -198,27 +201,27 @@ export const ConversationMessage = memo(function ConversationMessage({
   const thinkingButtonRef = useRef<HTMLButtonElement>(null);
   const editSwipeIndexRef = useRef<number | null>(null);
 
-  // ── Store selectors ──
+  // Store selectors
   const collapseHiddenMessages = useUIStore((s) => s.summaryPopoverSettings.collapseHiddenMessages);
   const guideGenerations = useUIStore((s) => s.guideGenerations);
   const chatFontSize = useUIStore((s) => s.chatFontSize);
   const chatFontColor = useUIStore((s) => s.chatFontColor);
   const showMessageNumbers = useUIStore((s) => s.showMessageNumbers);
+  const showTimestamps = useUIStore((s) => s.showTimestamps);
   const quoteFormat = useUIStore((s) => s.quoteFormat);
   const conversationAvatarShape = useUIStore((s) => s.conversationAvatarShape);
   const activeChatMetadata = useChatStore((s) => s.activeChat?.metadata);
   const presetVariables = useMessagePresetVariables(`${message.id}:${message.activeSwipeIndex ?? 0}`);
   const scopedRegexMode = useMemo(() => parseChatMetadata(activeChatMetadata).scopedRegexMode, [activeChatMetadata]);
   const chatVariables = useMemo(() => readChatVariables(activeChatMetadata), [activeChatMetadata]);
-  const { applyToAIOutput } = useApplyRegex();
+  const { applyToAIOutput, applyToUserDisplay } = useApplyRegex();
 
-  // ── Translation ──
   const { translate, translations, translationSources, translating } = useTranslate();
   const translatedText = translations[message.id];
   const translationSource = translationSources[message.id];
   const isTranslating = !!translating[message.id];
 
-  // ── Derived flags ──
+  // Derived flags
   const isUser = message.role === "user";
   const isSystem = message.role === "system";
   const isBubbleStyle = messageStyle === "bubble";
@@ -235,7 +238,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     [chatFontSize, chatFontColor],
   );
 
-  // ── Parse extra ──
+  // Parse extra
   const extra = useMemo(() => {
     if (!message.extra) return {} as Record<string, any>;
     return typeof message.extra === "string" ? JSON.parse(message.extra) : message.extra;
@@ -248,6 +251,32 @@ export const ConversationMessage = memo(function ConversationMessage({
     !Array.isArray(extra.conversationCallEvent)
       ? (extra.conversationCallEvent as Record<string, unknown>)
       : null;
+  const roleplayDmContext =
+    isSystem && extra.roleplayDmContext && typeof extra.roleplayDmContext === "object"
+      ? (extra.roleplayDmContext as { sourceChatName?: unknown; sourceChatId?: unknown })
+      : null;
+  const turnGameResult = useMemo<TurnGameResultRecord | null>(() => {
+    if (
+      !isSystem ||
+      !extra.turnGameResult ||
+      typeof extra.turnGameResult !== "object" ||
+      Array.isArray(extra.turnGameResult)
+    ) {
+      return null;
+    }
+    const candidate = extra.turnGameResult as Record<string, unknown>;
+    if (candidate.status !== "finished" && candidate.status !== "resigned") return null;
+    const gameType = typeof candidate.gameType === "string" ? candidate.gameType.trim() : "";
+    const gameLabel = typeof candidate.gameLabel === "string" ? candidate.gameLabel.trim() : "";
+    if (!gameType && !gameLabel) return null;
+    return {
+      gameType,
+      gameLabel,
+      status: candidate.status,
+      winnerName: typeof candidate.winnerName === "string" ? candidate.winnerName : null,
+      resignedBy: typeof candidate.resignedBy === "string" ? candidate.resignedBy : null,
+    };
+  }, [isSystem, extra.turnGameResult]);
   const generationReplay = hasGenerationReplayDetails(extra.generationReplay) ? extra.generationReplay : null;
   const canRegenerate = !isUser || generationReplay !== null;
   const {
@@ -255,6 +284,22 @@ export const ConversationMessage = memo(function ConversationMessage({
     summaryUnavailable: reasoningSummaryUnavailable,
     hasReasoning,
   } = resolveMessageReasoningDisplay(extra);
+
+  const chatContextActions = useChatContextMenuActions();
+  const messageContextMenu = useContextMenu<void>({
+    surface: "chat",
+    disabled: editing || multiSelectMode || Boolean(hideActions && !(hasReasoning && !isUser)),
+  });
+  const avatarContextMenu = useContextMenu<{ anchorElement: HTMLElement | null }>({
+    surface: "chat",
+    disabled: editing || multiSelectMode,
+  });
+  const handleAvatarContextMenu = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      avatarContextMenu.open(event, { anchorElement: event.currentTarget });
+    },
+    [avatarContextMenu],
+  );
 
   useEffect(() => {
     if (!hasReasoning) setShowThinking(false);
@@ -265,7 +310,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     [extra.reactions],
   );
 
-  // ── Character / persona resolution ──
+  // Character / persona resolution
   const scopedCharacterMap = useMemo(() => {
     if (!characterMap) return null;
     if (!chatCharacterIds) return characterMap;
@@ -308,20 +353,9 @@ export const ConversationMessage = memo(function ConversationMessage({
   const galleryIndex = useChatGalleryFilenameIndex(chatCharacterIds);
 
   const msgPersona = isUser && extra.personaSnapshot ? extra.personaSnapshot : null;
-  const avatarUrl = isUser
-    ? plainUserMessages
-      ? null
-      : msgPersona
-        ? (msgPersona.avatarUrl ?? null)
-        : (personaInfo?.avatarUrl ?? null)
-    : (resolvedCharacterInfo?.avatarUrl ?? null);
-  const personaAvatarCrop = isUser
-    ? plainUserMessages
-      ? null
-      : msgPersona
-        ? (normalizeAvatarCrop(msgPersona.avatarCrop) ?? null)
-        : (personaInfo?.avatarCrop ?? null)
-    : null;
+  const userAvatar = isUser && !plainUserMessages ? userMessageAvatar(msgPersona, personaInfo) : null;
+  const avatarUrl = isUser ? (userAvatar?.url ?? null) : (resolvedCharacterInfo?.avatarUrl ?? null);
+  const personaAvatarCrop = userAvatar?.crop ?? null;
   const avatarCropStyle = isUser
     ? getAvatarCropStyle(personaAvatarCrop)
     : getAvatarCropStyle(resolvedCharacterInfo?.avatarCrop);
@@ -399,6 +433,29 @@ export const ConversationMessage = memo(function ConversationMessage({
     ],
   );
 
+  // Speak reads the message with its macros resolved like the display, so {{user}} is spoken as the name.
+  const { data: ttsConfig } = useTTSConfig();
+  const ttsEnabled = ttsConfig?.enabled ?? false;
+  const spokenContent = useMemo(
+    () =>
+      ttsEnabled
+        ? resolveMessageMacros(message.content, macroContext, {
+            randomSeed: `${message.id}:${message.activeSwipeIndex ?? 0}`,
+          })
+        : message.content,
+    [macroContext, message.activeSwipeIndex, message.content, message.id, ttsEnabled],
+  );
+  const speech = useMessageSpeech(message, characterMap, personaInfo, spokenContent);
+  const speechAction = speech.enabled
+    ? {
+        speaking: speech.speaking,
+        loading: speech.loading,
+        hasContent: speech.hasContent,
+        disabled: !speech.hasContent || speech.busyElsewhere,
+        onToggle: speech.toggle,
+      }
+    : undefined;
+
   // #3164: seed display randomness by message identity — this site previously
   // passed no seed, so every {{random}}/{{roll}} re-rolled (Math.random) on
   // every recompute, even for finished messages.
@@ -415,9 +472,19 @@ export const ConversationMessage = memo(function ConversationMessage({
         }),
       );
     }
-    return formatTextQuotes(resolveDisplayMacros(message.content), quoteFormat);
+    const userText = isUser
+      ? applyToUserDisplay(message.content, message.extra, {
+          depth: messageDepth,
+          resolveMacros: resolveDisplayMacros,
+          scopedMode: scopedRegexMode,
+          characterId: message.characterId,
+        })
+      : message.content;
+    return formatTextQuotes(resolveDisplayMacros(userText), quoteFormat);
   }, [
     applyToAIOutput,
+    applyToUserDisplay,
+    message.extra,
     isSystem,
     isUser,
     macroContext,
@@ -445,10 +512,20 @@ export const ConversationMessage = memo(function ConversationMessage({
           }),
         );
       }
-      return formatTextQuotes(resolveDisplayMacros(part), quoteFormat);
+      const userPart = isUser
+        ? applyToUserDisplay(part, message.extra, {
+            depth: messageDepth,
+            resolveMacros: resolveDisplayMacros,
+            scopedMode: scopedRegexMode,
+            characterId: message.characterId,
+          })
+        : part;
+      return formatTextQuotes(resolveDisplayMacros(userPart), quoteFormat);
     });
   }, [
     applyToAIOutput,
+    applyToUserDisplay,
+    message.extra,
     contentParts,
     isSystem,
     isUser,
@@ -469,7 +546,7 @@ export const ConversationMessage = memo(function ConversationMessage({
   const displayedContent = showTranslationOnly ? translatedText : renderedContent;
   const displayedContentParts = showTranslationOnly ? null : renderedContentParts;
 
-  // ── Attachment removal ──
+  // Attachment removal
   const qc = useQueryClient();
   const handleRemoveAttachment = useCallback(
     async (index: number) => {
@@ -494,9 +571,7 @@ export const ConversationMessage = memo(function ConversationMessage({
         await api.patch(`/chats/${message.chatId}/messages/${message.id}/extra`, { attachments: updated });
       } catch (err) {
         qc.setQueryData(msgKey, previous);
-        toast.error(
-          err instanceof Error ? err.message : localizeUi("ui.chat.conversationmessage.failedToRemoveAttachment"),
-        );
+        toastError(err, localizeUi("ui.chat.conversationmessage.failedToRemoveAttachment"));
       } finally {
         await qc.invalidateQueries({ queryKey: msgKey });
       }
@@ -504,7 +579,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     [extra.attachments, message.chatId, message.id, qc, localizeUi],
   );
 
-  // ── Reactions ──
+  // Reactions
   // Persist a new reactions array for this message; optimistic, then PATCH extra
   // (mirrors handleRemoveAttachment). Character reactions are applied server-side.
   const applyReactions = useCallback(
@@ -528,9 +603,7 @@ export const ConversationMessage = memo(function ConversationMessage({
         await api.patch(`/chats/${message.chatId}/messages/${message.id}/extra`, { reactions: next });
       } catch (err) {
         qc.setQueryData(msgKey, previous);
-        toast.error(
-          err instanceof Error ? err.message : localizeUi("ui.chat.conversationmessage.failedToUpdateReaction"),
-        );
+        toastError(err, localizeUi("ui.chat.conversationmessage.failedToUpdateReaction"));
       } finally {
         await qc.invalidateQueries({ queryKey: msgKey });
       }
@@ -566,7 +639,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     [applyReactions, reactions],
   );
 
-  // ── Speaker-segment parsing (for grouped / group-in-bubble) ──
+  // Speaker-segment parsing (for grouped / group-in-bubble)
   // Built as a pair in one pass: CharInfo carries no id, and grouped segments
   // need the speaker's id to resolve portable card://self gallery refs.
   const { charByName, charIdByName } = useMemo(() => {
@@ -636,7 +709,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     [applyReactions, messageReactions, reactions, segmentReactions],
   );
 
-  // ── Staggered reveal for multi-speaker segments ──
+  // Staggered reveal for multi-speaker segments
   const segmentCount = groupedSegments?.length ?? 0;
   const prevContentRef = useRef(displayedContent);
   const prevTranslationOnlyRef = useRef(showTranslationOnly);
@@ -676,7 +749,7 @@ export const ConversationMessage = memo(function ConversationMessage({
   const visibleSegments =
     segmentCount > 0 ? Math.max(1, Math.min(visibleSegmentCount ?? internalVisibleSegments, segmentCount)) : 0;
 
-  // ── Hidden from AI ──
+  // Hidden from AI
   const isHiddenExpanded =
     isHiddenFromAI && (!collapseHiddenMessages || manuallyExpandedHidden || editing || !!isStreaming);
   const isHiddenCollapsed = isHiddenFromAI && collapseHiddenMessages && !isHiddenExpanded;
@@ -688,7 +761,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     />
   ) : null;
 
-  // ── Edit ──
+  // Edit
   const editSourceContent = originalContent ?? message.content;
   const formattedEditSourceContent = useMemo(
     () => formatTextQuotes(editSourceContent, quoteFormat),
@@ -763,24 +836,28 @@ export const ConversationMessage = memo(function ConversationMessage({
     return () => window.removeEventListener("marinara:start-edit-message", handler);
   }, [message.id, onEdit, handleStartEdit]);
 
-  // ── Copy / translate ──
-  const handleCopy = useCallback(() => {
-    copyToClipboard(displayedContent);
+  // Copy / translate
+  const handleCopy = useCallback(async () => {
+    // Show "Copied" only once it really is: the clipboard can refuse (no focus, insecure page).
+    if (!(await copyToClipboard(displayedContent))) {
+      toast.error(localizeUi("markdown.copyFailed"));
+      return;
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
-  }, [displayedContent]);
+  }, [displayedContent, localizeUi]);
 
   const handleTranslate = useCallback(
     () => translate(message.id, renderedContent, message.chatId, [message.content]),
     [message.content, message.id, message.chatId, renderedContent, translate],
   );
 
-  // ── Mobile tap (show actions / multi-select) ──
+  // Mobile tap (show actions / multi-select)
   const handleMobileTap = useCallback(
     (e: React.MouseEvent) => {
       const target = e.target as HTMLElement;
       if (target.closest("button, a, textarea")) return;
-      if (matchMedia("(pointer: coarse)").matches && hasActiveTextSelection()) return;
+      if (matchesMediaQuery(COARSE_POINTER_QUERY) && hasActiveTextSelection()) return;
       if (multiSelectMode) {
         onToggleSelect?.({
           messageId: message.id,
@@ -790,13 +867,13 @@ export const ConversationMessage = memo(function ConversationMessage({
         });
         return;
       }
-      if (!matchMedia("(pointer: coarse)").matches) return;
+      if (!matchesMediaQuery(COARSE_POINTER_QUERY)) return;
       setShowActions((v) => !v);
     },
     [isSelected, message.id, messageOrderIndex, multiSelectMode, onToggleSelect],
   );
 
-  // ── Effects ──
+  // Effects
   useEffect(() => {
     setManuallyExpandedHidden(false);
   }, [message.id]);
@@ -820,7 +897,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     return () => document.removeEventListener("touchstart", handleTouch);
   }, [showActions]);
 
-  // ── Bubble-specific derived values ──
+  // Bubble-specific derived values
   const streamingBubbleDraftContent =
     isBubbleStyle && !!isStreaming && displayedContentParts?.length ? displayedContentParts.join("\n\n") : null;
   const shouldHideUserAvatar = (isUser && !!hideUserAvatar) || (isBubbleStyle && isUser);
@@ -840,7 +917,85 @@ export const ConversationMessage = memo(function ConversationMessage({
           ? "rounded-2xl rounded-l-md"
           : "rounded-2xl rounded-tl-md";
 
-  // ── Build shared render context ──
+  const avatarMenuItems = useMemo<ContextMenuItem[]>(() => {
+    const pos = avatarContextMenu.menu;
+    if (!pos) return [];
+    const anchor = { x: pos.x, y: pos.y, element: pos.data.anchorElement };
+    const ui = useUIStore.getState();
+    const items: ContextMenuItem[] = [];
+    if (isUser) {
+      const player = chatContextActions?.activePlayerCard ?? null;
+      if (player) {
+        items.push({
+          label: localizeUi("ui.contextMenu.editValue1", { value1: player.name }),
+          icon: <Pencil size="0.75rem" />,
+          onSelect: () => {
+            if (player.library === "persona") ui.openPersonaDetail(player.id);
+            else ui.openCharacterDetail(player.id);
+          },
+        });
+      }
+      if (avatarUrl) {
+        items.push({
+          label: localizeUi("ui.contextMenu.viewFullAvatar"),
+          icon: <Eye size="0.75rem" />,
+          dividerBefore: items.length > 0,
+          onSelect: () => setImageLightbox({ url: avatarUrl }),
+        });
+      }
+      if (chatContextActions) {
+        items.push({
+          label: localizeUi("ui.contextMenu.swapPersona"),
+          icon: <VenetianMask size="0.75rem" />,
+          dividerBefore: items.length > 0,
+          onSelect: () => chatContextActions.openSwapPersona(anchor),
+        });
+      }
+    } else {
+      const charId =
+        message.characterId !== null
+          ? charInfo
+            ? message.characterId
+            : (fallbackChatCharacterEntry?.id ?? null)
+          : null;
+      if (charId) {
+        items.push({
+          label: localizeUi("ui.contextMenu.editValue1", { value1: displayName }),
+          icon: <Pencil size="0.75rem" />,
+          onSelect: () => ui.openCharacterDetail(charId),
+        });
+      }
+      if (avatarUrl) {
+        items.push({
+          label: localizeUi("ui.contextMenu.viewFullAvatar"),
+          icon: <Eye size="0.75rem" />,
+          dividerBefore: items.length > 0,
+          onSelect: () => setImageLightbox({ url: avatarUrl }),
+        });
+      }
+      if (chatContextActions) {
+        items.push({
+          label: localizeUi("ui.contextMenu.manageCharacters"),
+          icon: <Users size="0.75rem" />,
+          dividerBefore: items.length > 0,
+          onSelect: () => chatContextActions.openManageCharacters(anchor),
+        });
+      }
+    }
+    return items;
+  }, [
+    avatarContextMenu.menu,
+    avatarUrl,
+    charInfo,
+    chatContextActions,
+    displayName,
+    fallbackChatCharacterEntry?.id,
+    isUser,
+    localizeUi,
+    message.characterId,
+  ]);
+
+  // Build shared render context
   // Convo-only: clicking an avatar opens the about-me viewer for that identity.
   // The component only mounts in conversation mode, so this never applies elsewhere.
   const aboutMeIdentity = msgPersona?.personaId
@@ -925,7 +1080,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     forceShowActions,
     hideActions,
     noHoverGroup,
-    hideTimestamp,
+    hideTimestamp: hideTimestamp || !showTimestamps,
     hideUserAvatar,
     showMessageNumbers,
     messageIndex,
@@ -961,11 +1116,12 @@ export const ConversationMessage = memo(function ConversationMessage({
     onTranslate: handleTranslate,
     onStartEdit: handleStartEdit,
     onImageOpen: (url, prompt, galleryId) => setImageLightbox({ url, prompt, galleryId }),
+    onAvatarContextMenu: handleAvatarContextMenu,
     onRemoveAttachment: handleRemoveAttachment,
     onSetActiveSwipe: handleSetActiveSwipe,
     onRegenerate,
     onToggleHiddenFromAI,
-    onPeekPrompt,
+    onPeekPrompt: onPeekPrompt ? () => onPeekPrompt(message.id) : undefined,
     onDelete,
     onShowGenerationReplay: () => setShowGenerationReplay(true),
     onShowThinking: () => setShowThinking(true),
@@ -982,7 +1138,7 @@ export const ConversationMessage = memo(function ConversationMessage({
     shouldHideUserAvatar,
   };
 
-  // ── Reaction chip row ──
+  // Reaction chip row
   // Rendered by the shell as a sibling of the message row, OUTSIDE the
   // [data-card-css] container, so a character's bubble theme can't restyle it.
   // Sits before the revealable action row, indented under the message body
@@ -1001,7 +1157,7 @@ export const ConversationMessage = memo(function ConversationMessage({
       </div>
     ) : null;
 
-  // ── Shared modals (portals, rendered outside the layout) ──
+  // Shared modals (portals, rendered outside the layout)
   const modals = (
     <>
       {showThinking && hasReasoning && (
@@ -1016,6 +1172,7 @@ export const ConversationMessage = memo(function ConversationMessage({
         <GenerationReplayDetailsModal
           open={showGenerationReplay}
           replay={generationReplay}
+          message={message}
           onClose={() => setShowGenerationReplay(false)}
         />
       )}
@@ -1052,12 +1209,71 @@ export const ConversationMessage = memo(function ConversationMessage({
     </>
   );
 
-  // ── System message ──
+  // System message
   if (isSystem) {
+    if (turnGameResult) {
+      return (
+        <TurnGameResultCard
+          result={turnGameResult}
+          text={message.content}
+          messageId={message.id}
+          messageRef={msgRef}
+          className={cn(multiSelectMode && isSelected && cn("rounded-lg", MESSAGE_SELECTION_SURFACE_CLASS))}
+          showActions={showActions}
+          onClick={handleMobileTap}
+          onDelete={!multiSelectMode && onDelete ? () => onDelete(message.id) : undefined}
+          selection={
+            multiSelectMode && onToggleSelect
+              ? {
+                  selected: !!isSelected,
+                  onToggle: () =>
+                    onToggleSelect({
+                      messageId: message.id,
+                      orderIndex: messageOrderIndex ?? 0,
+                      checked: !isSelected,
+                      shiftKey: false,
+                    }),
+                }
+              : undefined
+          }
+        />
+      );
+    }
+    if (roleplayDmContext) {
+      return (
+        <RoleplayDmContextCard
+          sourceChatName={
+            typeof roleplayDmContext.sourceChatName === "string" ? roleplayDmContext.sourceChatName : null
+          }
+          openChatId={typeof roleplayDmContext.sourceChatId === "string" ? roleplayDmContext.sourceChatId : null}
+          text={message.content}
+          messageId={message.id}
+          messageRef={msgRef}
+          className={cn(multiSelectMode && isSelected && cn("rounded-lg", MESSAGE_SELECTION_SURFACE_CLASS))}
+          showActions={showActions}
+          onClick={handleMobileTap}
+          onDelete={!multiSelectMode && onDelete ? () => onDelete(message.id) : undefined}
+          selection={
+            multiSelectMode && onToggleSelect
+              ? {
+                  selected: !!isSelected,
+                  onToggle: () =>
+                    onToggleSelect({
+                      messageId: message.id,
+                      orderIndex: messageOrderIndex ?? 0,
+                      checked: !isSelected,
+                      shiftKey: false,
+                    }),
+                }
+              : undefined
+          }
+        />
+      );
+    }
     if (conversationCallEvent) {
       const status = typeof conversationCallEvent.status === "string" ? conversationCallEvent.status : "";
       const duration = formatCallDuration(conversationCallEvent.durationMs);
-      const timestamp = formatCallTimestamp(message.createdAt);
+      const timestamp = formatClockTime(message.createdAt);
       const title =
         status === "ended"
           ? "Call Ended"
@@ -1164,33 +1380,58 @@ export const ConversationMessage = memo(function ConversationMessage({
     !isUser && !isStreaming && !editing && !isHiddenCollapsed && extra.sceneRequest ? (
       <ConversationSceneInvitation chatId={message.chatId} request={extra.sceneRequest} />
     ) : null;
+  // What this reply passed on to the linked Roleplay (#10825, #10870).
+  const passedTo =
+    !isUser && !isStreaming && !editing && !isHiddenCollapsed ? (
+      <ConversationPassedToCards
+        chatId={message.chatId}
+        messageId={message.id}
+        extra={extra as Record<string, unknown>}
+      />
+    ) : null;
+  // A text sent from the Roleplay with /dm links back to it, whether or not a story card came with it.
+  const textedFromRoleplay =
+    isUser &&
+    extra.roleplayDmOrigin?.fromPersona === true &&
+    typeof extra.roleplayDmOrigin.sourceChatId === "string" ? (
+      <TextedFromRoleplayCard sourceChatId={extra.roleplayDmOrigin.sourceChatId} />
+    ) : null;
 
   // Conversation replies show no model label, so the marker gets its own line under the reply (#7697).
   const fallback = isUser ? null : extra.generationInfo?.fallback;
 
-  // ── Grouped multi-speaker layout ──
+  // Grouped multi-speaker layout
   if (groupedLayoutActive) {
     return (
       <>
-        <ConversationMessageGrouped ctx={ctx} msgRef={msgRef} reactionRow={reactionRow} />
+        {textedFromRoleplay}
+        <ConversationMessageGrouped ctx={ctx} msgRef={msgRef} reactionRow={reactionRow} speech={speechAction} />
         <GenerationFallbackMarker fallback={fallback} className="flex w-fit px-4" />
         {replyCheckup && <div className="px-4">{replyCheckup}</div>}
         {sceneInvitation}
+        {passedTo}
         {modals}
       </>
     );
   }
 
-  // ── Main layout (bubble or line) ──
+  // Main layout (bubble or line)
   return (
     <>
+      {textedFromRoleplay}
       <div
         ref={msgRef}
         className={cn("min-w-0", !noHoverGroup && "group")}
         tabIndex={0}
         data-message-id={message.id}
+        aria-busy={isStreaming || undefined}
         data-message-role={message.role}
         onClick={handleMobileTap}
+        onContextMenu={(event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          if (!target?.closest("[data-context-menu-message-target]")) return;
+          messageContextMenu.open(event, undefined);
+        }}
       >
         <div
           className={cn(
@@ -1219,6 +1460,7 @@ export const ConversationMessage = memo(function ConversationMessage({
           </div>
 
           {sceneInvitation}
+          {passedTo}
           <ConversationMessageSwipes ctx={ctx} />
         </div>
         <div className="px-4">
@@ -1270,16 +1512,29 @@ export const ConversationMessage = memo(function ConversationMessage({
               onToggleHiddenFromAI={
                 onToggleHiddenFromAI ? () => onToggleHiddenFromAI(message.id, isHiddenFromAI) : undefined
               }
-              onPeekPrompt={onPeekPrompt}
+              onPeekPrompt={onPeekPrompt ? () => onPeekPrompt(message.id) : undefined}
               onDelete={onDelete ? () => onDelete(message.id) : undefined}
               onShowGenerationReplay={() => setShowGenerationReplay(true)}
               onShowThinking={() => setShowThinking(true)}
               onPickReaction={handleToggleReaction}
+              speech={speechAction}
+              contextMenu={messageContextMenu.menu}
+              onCloseContextMenu={messageContextMenu.close}
             />
           )}
         </div>
       </div>
       {modals}
+      {avatarContextMenu.menu && avatarMenuItems.length > 0 && (
+        <ContextMenu
+          x={avatarContextMenu.menu.x}
+          y={avatarContextMenu.menu.y}
+          targetDocument={avatarContextMenu.menu.targetDocument}
+          onClose={avatarContextMenu.close}
+          items={avatarMenuItems}
+          chatStyle
+        />
+      )}
     </>
   );
 });

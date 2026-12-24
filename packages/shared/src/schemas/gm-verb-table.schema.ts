@@ -96,6 +96,7 @@ export const RESERVED_GM_TAG_NAMES = Object.freeze([
   "main",
   "map",
   "map_update",
+  "mrpg_join",
   "music",
   "note",
   "on",
@@ -210,6 +211,7 @@ export const ENGINE_OWNED_METADATA_KEY_PREFIXES = Object.freeze([
   "group",
   "haptic",
   "hide",
+  "historyDropStep",
   "illustrator",
   "image",
   "impersonate",
@@ -219,6 +221,8 @@ export const ENGINE_OWNED_METADATA_KEY_PREFIXES = Object.freeze([
   "internal",
   "knowledge",
   "last",
+  "linked",
+  "location",
   "lorebook",
   "macro",
   "manual",
@@ -229,6 +233,7 @@ export const ENGINE_OWNED_METADATA_KEY_PREFIXES = Object.freeze([
   "noodle",
   "past",
   "persona",
+  "picture",
   "preset",
   "professor",
   "prompt",
@@ -252,6 +257,7 @@ export const ENGINE_OWNED_METADATA_KEY_PREFIXES = Object.freeze([
   "tracker",
   "translate",
   "translation",
+  "wardrobe",
   "week",
   "window",
 ] as const);
@@ -276,7 +282,7 @@ function extendsEngineOwnedPrefix(prefix: string): boolean {
   );
 }
 
-/** The three key-ownership rules (#5798 decision D1), as one reusable check: the key is the
+/** The three key-ownership rules (#5798), as one reusable check: the key is the
  *  package's normalized id followed by a non-empty suffix starting at an uppercase boundary, and
  *  neither the normalized id nor its target key uses an engine-owned namespace. Returns the refusal
  *  reason, or `null` when the key is the package's to write. Keys are flat and top-level because that is what the shipped

@@ -1,0 +1,82 @@
+/**
+ * What a ruleset's weights are counted in (Capability API 1.791), and the playtest's polish around carrying:
+ *
+ *   - `items.carry.unit` ("lb") is said after a weight: the inventory's load, the starting gear
+ *     picker's weights, and each kit option's own weight.
+ *   - The picker says what a kit weighs even where nobody has a limit.
+ *   - Past the most they can carry (Free edit's heavy starting gear), the inventory and the sheet say
+ *     "Over limit"; encumbered, the sheet says so too.
+ *   - Refused where too long, and gated at 1.791.
+ */
+import assert from "node:assert/strict";
+import {
+  gameInventoryBearerStatus,
+  gameInventoryOverLimit,
+  gameInventoryWeightText,
+  parseRulesetDefinition,
+  rulesetItemBook,
+  type GameInventoryStack,
+} from "../../../packages/shared/src/index.js";
+import { fiveEText, getCapabilityPackageInstallIssue, manifest } from "../fixtures/ruleset-harness.js";
+
+const document = (unit?: string) => {
+  const doc = JSON.parse(fiveEText) as Record<string, any>;
+  doc.sheet.fields.push({ id: "carry_max", label: "Carry", type: "number", min: 0, max: 9999, default: 150 });
+  doc.items = {
+    categories: [{ id: "gear", label: "Gear" }],
+    stats: [{ id: "weight", label: "Weight", type: "number", min: 0, max: 9999, integer: false }],
+    carry: {
+      stat: "weight",
+      encumberedAbove: { const: 75 },
+      limit: { field: "carry_max" },
+      ...(unit !== undefined ? { unit } : {}),
+    },
+  };
+  doc.catalogs.push({
+    id: "kit",
+    label: "Kit",
+    holds: "items",
+    entries: [{ id: "anvil", label: "Anvil", item: { category: "gear", stats: { weight: 100 } } }],
+  });
+  return doc;
+};
+
+// ── The key ──
+const parsed = parseRulesetDefinition(document("lb"));
+assert.ok(parsed.ok, parsed.ok ? "" : parsed.issues.join("; "));
+const definition = parsed.definition;
+assert.equal(definition.items?.carry?.unit, "lb");
+const book = rulesetItemBook(
+  definition,
+  Object.fromEntries((definition.catalogs ?? []).map((catalog) => [catalog.id, catalog.entries ?? []])),
+);
+assert.equal(book.weightUnit, "lb");
+const plain = parseRulesetDefinition(document());
+assert.ok(plain.ok);
+assert.equal(rulesetItemBook(plain.definition, {}).weightUnit, undefined, "no unit, none said");
+assert.equal(parseRulesetDefinition(document("pounds and more")).ok, false, "at most 12 letters");
+
+// ── Said after a weight ──
+assert.equal(gameInventoryWeightText(12.345, "lb"), "12.35 lb");
+assert.equal(gameInventoryWeightText(0.25), "0.25");
+
+// ── Over limit ──
+const stacks: GameInventoryStack[] = [{ id: "a", name: "Anvil", item: "kit/anvil", quantity: 2 }];
+const status = gameInventoryBearerStatus(stacks, undefined, book);
+assert.equal(status.load, 200);
+assert.equal(status.limit, 150);
+assert.ok(status.encumbered);
+assert.ok(gameInventoryOverLimit(status));
+assert.ok(!gameInventoryOverLimit({ load: 150, limit: 150 }), "at the limit is not past it");
+assert.ok(!gameInventoryOverLimit({ load: 900 }), "no limit, never over it");
+
+// ── The install gate ──
+const gate =
+  "A ruleset that names what its weights are counted in (items.carry.unit) requires schemaVersion 2 and capabilityApi 1.791 or newer";
+assert.equal(getCapabilityPackageInstallIssue(manifest(379) as never, document("lb")), gate);
+assert.notEqual(getCapabilityPackageInstallIssue(manifest(791) as never, document("lb")), gate);
+assert.notEqual(getCapabilityPackageInstallIssue(manifest(379) as never, document()), gate);
+
+console.log(
+  "Carry unit 1.791: said after every weight, each kit option's weight, Over limit on the bag and the sheet, gated at 1.791.",
+);

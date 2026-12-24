@@ -6,7 +6,7 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture.js";
-import { hideExistingItems, showConnectionsList } from "./connections-panel.js";
+import { hideExistingItems, openJobsPage, panelSearch, showConnectionsList } from "./connections-panel.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -52,7 +52,10 @@ async function hideExisting(page: Page, request: APIRequestContext) {
   return { rows: rows as Row[], hiddenRows, hiddenAccounts };
 }
 
-test("a first run adds a connection from the empty new-chat gate and starts the chat", async ({ page, request }) => {
+test("a first run adds a connection from the empty new-chat gate and starts the chat @desktop-only", async ({
+  page,
+  request,
+}) => {
   const provider = await startProvider();
   const { rows, hiddenRows, hiddenAccounts } = await hideExisting(page, request);
   const previousMain = rows.find((row) => isTrue(row.isDefault));
@@ -77,8 +80,8 @@ test("a first run adds a connection from the empty new-chat gate and starts the 
     await expect(dialog).toBeVisible();
     await expect(page.locator("[data-new-chat-connection-gate]")).toHaveCount(0);
     await expect(dialog.locator('[data-add-connection-service="openrouter"]')).toBeVisible();
-    // Built-in parts are in the list too, until they are set up (decision 32).
-    await expect(dialog.locator('[data-add-connection-service="tts"]')).toBeVisible();
+    // Device engines (built-in model, Whisper, PocketTTS) are no longer tiles here: they live on the "On this device" card.
+    await expect(dialog.locator('[data-add-connection-service="tts"]')).toHaveCount(0);
 
     // A rejected key gets a plain reason and Try again; no way on to the models.
     await page.route("**/api/connections/*/test", (route) =>
@@ -165,7 +168,7 @@ test("a first run adds a connection from the empty new-chat gate and starts the 
   }
 });
 
-test("Add model on a card opens the model screen; a star adds a model and taking it off removes it again", async ({
+test("Add model on a card opens the model screen; a star adds a model and taking it off removes it again @desktop-only", async ({
   page,
   request,
 }) => {
@@ -228,7 +231,7 @@ test("Add model on a card opens the model screen; a star adds a model and taking
   }
 });
 
-test("the panel list shows each Connection's Models open, and its row or toggle folds them shut", async ({
+test("the panel list shows each Connection's Models open, and its row or toggle folds them shut @desktop-only", async ({
   page,
   request,
 }) => {
@@ -263,8 +266,8 @@ test("the panel list shows each Connection's Models open, and its row or toggle 
     await expect(model).toBeVisible();
 
     const panel = page.locator("[data-connections-panel]").filter({ visible: true });
-    const search = panel.getByRole("searchbox", { name: "Search models and accounts" });
-    await search.fill("E2E open models");
+    // With 8 Models or more the fold below runs on a filtered list (panelSearch checks the box either way).
+    await (await panelSearch(panel))?.fill("E2E open models");
     await toggle.click();
     await expect(model).toHaveCount(0);
     await toggle.click();
@@ -349,8 +352,11 @@ for (const dismiss of ["Escape", "the close button"] as const) {
       // The shared server has a Main model, so Main is a quiet link that acts only when pressed.
       await expect(dialog.locator("[data-add-connection-set-main]")).toBeVisible();
 
+      // Closing is blocked while the added model saves; a key press does not wait the way a click does.
+      const close = dialog.getByRole("button", { name: "Close Add models to E2E setup", exact: true });
+      await expect(close).toBeEnabled();
       if (dismiss === "Escape") await page.keyboard.press("Escape");
-      else await dialog.getByRole("button", { name: "Close Add models to E2E setup", exact: true }).click();
+      else await close.click();
       await expect(dialog).toHaveCount(0);
 
       // The added model stays, but only Done or Set as Main changes Main.
@@ -367,7 +373,10 @@ for (const dismiss of ["Escape", "the close button"] as const) {
   });
 }
 
-test("a failed Set as Main keeps the model screen open, and the next try works", async ({ page, request }) => {
+test("a failed Set as Main keeps the model screen open, and the next try works @desktop-only", async ({
+  page,
+  request,
+}) => {
   const provider = await startProvider();
   const dropMain = await ensureMain(request);
   const before = await getRows(request);
@@ -493,11 +502,14 @@ test("the Add window lists providers by what they give; one search finds a provi
   const dialog = page.getByRole("dialog", { name: "Add account", exact: true });
   const tile = (id: string) => dialog.locator(`[data-add-connection-service="${id}"]`);
 
-  // Before typing: the providers, in sections by what they give.
-  await expect(dialog.getByRole("heading", { name: "Chat", exact: true })).toBeVisible();
+  // Before typing: one provider list, with type chips for what each one gives.
+  const chips = dialog.getByRole("group", { name: "Filter services by kind" });
+  await expect(chips.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await chips.getByRole("button", { name: "Text", exact: true }).click();
   await expect(tile("openrouter")).toBeVisible();
   await expect(tile("anthropic")).toBeVisible();
 
+  await chips.getByRole("button", { name: "All", exact: true }).click();
   const search = dialog.getByRole("searchbox");
   await search.fill("anthropic");
   await expect(tile("anthropic")).toBeVisible();
@@ -506,6 +518,29 @@ test("the Add window lists providers by what they give; one search finds a provi
   // A word that is not in the name still finds it (Codex is the ChatGPT sign-in).
   await search.fill("codex");
   await expect(tile("openai_chatgpt")).toBeVisible();
+
+  // AI Horde and BeaverNet are online OpenAI-compatible services: their tiles fill in the address, and AI Horde its
+  // anonymous key, whose note goes away once the user pastes a key of their own.
+  await page.route("**/api/connections/check", (route) => route.fulfill({ json: { supported: false } }));
+  await search.fill("stable horde");
+  await expect(tile("aihorde")).toContainText("Free models");
+  await tile("aihorde").click();
+  const key = dialog.getByLabel("API key", { exact: true });
+  await expect(key).toHaveValue("0000000000");
+  await expect(dialog.getByText(/The anonymous key is filled in/)).toBeVisible();
+  await expect(dialog.getByLabel("Address", { exact: true })).toHaveValue("https://oai.aihorde.net/v1");
+  await expect(dialog.getByRole("link", { name: /Where do I find my key\?/ })).toHaveAttribute(
+    "href",
+    "https://aihorde.net/register",
+  );
+  await key.fill("own-horde-key");
+  await expect(dialog.getByText(/The anonymous key is filled in/)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Back", exact: true }).click();
+  await search.fill("beaver");
+  await tile("beavernet").click();
+  await expect(dialog.getByLabel("API key", { exact: true })).toHaveValue("");
+  await expect(dialog.getByLabel("Address", { exact: true })).toHaveValue("https://net.beaverai.org/v1");
+  await dialog.getByRole("button", { name: "Back", exact: true }).click();
 
   // No match says so and offers the custom address.
   await search.fill("zzzz");
@@ -517,7 +552,7 @@ test("the Add window lists providers by what they give; one search finds a provi
   await expect(dialog).toHaveCount(0);
 });
 
-test("Defaults: a catalog model picked for Main is saved and becomes Main, and Undo gives Main back", async ({
+test("Defaults: a catalog model picked for Main is saved and becomes Main, and Undo gives Main back @desktop-only", async ({
   page,
   request,
 }) => {
@@ -530,10 +565,8 @@ test("Defaults: a catalog model picked for Main is saved and becomes Main, and U
       data: { provider: "custom", name: "E2E catalog", baseUrl: provider.baseUrl, model: "local/seed" },
     });
     await openApp(page);
-    await showConnectionsList(page);
+    await openJobsPage(page);
     const mainTile = page.locator('[data-defaults-tile="main"]').filter({ visible: true });
-    if (!(await mainTile.count()))
-      await page.locator('[data-connections-row="defaults"]').filter({ visible: true }).click();
     await mainTile.click();
     // The picker lists the account's catalog; a model nobody saved yet is saved under its account when picked.
     const dialog = page.getByRole("dialog", { name: "Model for Main" });
@@ -553,6 +586,47 @@ test("Defaults: a catalog model picked for Main is saved and becomes Main, and U
     await expect(mainTile).toContainText(/alpha/i);
     await toast.getByRole("button", { name: "Undo", exact: true }).click();
     await expect.poll(mainId).toBe(previousMain.id);
+  } finally {
+    await removeAdded(request, before);
+    await dropMain();
+    await provider.close();
+  }
+});
+
+test("Defaults: a Main pick whose save fails says so, not that Main now uses it (#10474) @desktop-only", async ({
+  page,
+  request,
+}) => {
+  const provider = await startProvider();
+  const dropMain = await ensureMain(request);
+  const before = await getRows(request);
+  const previousMain = before.find((row) => isTrue(row.isDefault))!;
+  try {
+    await request.post("/api/connection-accounts", {
+      data: { provider: "custom", name: "E2E catalog", baseUrl: provider.baseUrl, model: "local/seed" },
+    });
+    // The page's job saves fail; saving the picked model itself, and the test's own requests, still reach the server.
+    await page.route("**/api/connections/*", (route) =>
+      route.request().method() === "PATCH" ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.continue(),
+    );
+    await openApp(page);
+    await openJobsPage(page);
+    await page.locator('[data-defaults-tile="main"]').filter({ visible: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Model for Main" });
+    await expect(dialog.locator("[data-switcher-search]")).toBeVisible();
+    if (await dialog.locator("[data-switcher-back]").isVisible()) await dialog.locator("[data-switcher-back]").click();
+    await dialog.locator("[data-switcher-pane]").filter({ hasText: "E2E catalog" }).click();
+    await dialog.locator('[data-switcher-entry="local/alpha"]').click();
+
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Could not save." })).toBeVisible();
+    // Counted once: an absence check that retries would only wait for an 8-second toast to expire.
+    expect(
+      await page
+        .locator("[data-sonner-toast]")
+        .filter({ hasText: /Main now uses/ })
+        .count(),
+    ).toBe(0);
+    expect((await getRows(request)).find((row) => isTrue(row.isDefault))?.id).toBe(previousMain.id);
   } finally {
     await removeAdded(request, before);
     await dropMain();

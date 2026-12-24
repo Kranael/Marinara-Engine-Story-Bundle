@@ -1,23 +1,22 @@
-// ──────────────────────────────────────────────
-// Server Entry Point
-// ──────────────────────────────────────────────
-import "./lib/compromised-certificate-authorities.js";
-import { dirname, resolve } from "path";
-import { fileURLToPath } from "url";
+import "./platform/compromised-certificate-authorities.js";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildApp } from "./app.js";
 import { StorageWriterLeaseError } from "./db/file-backed-store.js";
 import { logger } from "./lib/logger.js";
+import { serveStorageBlocked, storageBlockedReason } from "./platform/storage-blocked-server.js";
 import { startup } from "./lib/startup-timeline.js";
 import { startFreezeDetector, stopFreezeDetector } from "./lib/freeze-detector.js";
-import { finalizeSessionExit, noteSessionExitKind, startSessionPostmortem } from "./lib/session-postmortem.js";
-import { armShutdownDeadline } from "./lib/shutdown-deadline.js";
+import { finalizeSessionExit, noteSessionExitKind, startSessionPostmortem } from "./platform/session-postmortem.js";
+import { armShutdownDeadline } from "./platform/shutdown-deadline.js";
 import {
   createShutdownSignalController,
   installShutdownSignalHandlers,
   runtimeStopBudgetFor,
   shutdownDeadlinesFor,
-} from "./lib/shutdown-signals.js";
+} from "./platform/shutdown-signals.js";
 import { setRuntimeStopBudgetMs } from "./lib/shutdown-steps.js";
+import { setRestartHandler } from "./platform/server-restart.js";
 import { isSharpLoaderRejection } from "./services/image/sharp-runtime.js";
 import { flushDB } from "./db/connection.js";
 import {
@@ -31,10 +30,10 @@ import {
 import { logCsrfTrustSummary } from "./middleware/csrf-protection.js";
 import { dockerTrustWarning, getPasswordlessPeers, isLoopbackBind } from "./middleware/ip-allowlist.js";
 import { enableLoginSetupCode } from "./config/login-credential.js";
-import { startEnvWatcher } from "./config/env-watcher.js";
-import { migrateTaskbarShortcuts } from "./services/setup/taskbar-shortcut-migration.js";
-import { sidecarProcessService } from "./services/sidecar/sidecar-process.service.js";
-import { startRuntimeMemoryMonitor } from "./utils/runtime-memory.js";
+import { startEnvWatcher } from "./platform/env-file-watcher.js";
+import { migrateTaskbarShortcuts } from "./platform/taskbar-shortcut-migration.js";
+import { localModels } from "./services/sidecar/local-models.js";
+import { startRuntimeMemoryMonitor } from "./platform/runtime-memory.js";
 import { startModelCatalogRefresh } from "./services/connections/model-catalog.js";
 
 function isAddressInUseError(err: unknown): err is NodeJS.ErrnoException {
@@ -75,7 +74,15 @@ function stopDevelopmentWatcherAfterLeaseConflict(error: unknown): void {
 async function main() {
   const tls = await startup.phase("config.tls", () => loadTlsOptions());
   await startup.phase("storage.diagnostics", () => logStorageDiagnostics());
-  const app = await startup.phase("app.build", () => buildApp(tls ?? undefined));
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  try {
+    app = await startup.phase("app.build", () => buildApp(tls ?? undefined));
+  } catch (err) {
+    const blocked = storageBlockedReason(err);
+    if (!blocked) throw err;
+    await serveStorageBlocked(blocked, tls);
+    return;
+  }
   const envWatcher = startEnvWatcher();
   const protocol = tls ? "https" : getServerProtocol();
   const port = getPort();
@@ -85,7 +92,7 @@ async function main() {
   let stopModelCatalogRefresh: () => void = () => undefined;
 
   const reapSidecar = () => {
-    sidecarProcessService.killCurrentChildForProcessExit();
+    localModels.killForProcessExit();
   };
 
   process.once("exit", reapSidecar);
@@ -116,7 +123,7 @@ async function main() {
     process.exit(1);
   });
 
-  const shutdown = async (signal: NodeJS.Signals) => {
+  const shutdown = async (signal: NodeJS.Signals | "restart", exitCode = 0) => {
     if (isShuttingDown) {
       logger.warn("Received %s while shutdown is already in progress", signal);
       return;
@@ -124,13 +131,17 @@ async function main() {
 
     isShuttingDown = true;
     logger.info("Received %s; shutting down Marinara Engine", signal);
+    // #5506 diagnostics: name an in-app restart so the next startup reports it instead of an external kill.
+    if (signal === "restart") noteSessionExitKind("restart");
     // #5838: bound the whole close - sever connections at 4 s, force-exit at
     // 8 s - so a supervisor's stop window (earlyoom ~10 s, Docker 10 s) never
     // expires on a connection-wait and escalates to a write-dropping SIGKILL.
     // A Windows console close gets a tighter budget (see shutdownDeadlinesFor);
     // every other signal keeps the defaults above.
-    armShutdownDeadline(app, signal, shutdownDeadlinesFor(signal));
-    setRuntimeStopBudgetMs(runtimeStopBudgetFor(signal));
+    // A restart stops like a supervisor's SIGTERM, then exits with the code that brings the server back.
+    const stopSignal = signal === "restart" ? "SIGTERM" : signal;
+    armShutdownDeadline(app, signal, { ...shutdownDeadlinesFor(stopSignal), exitCode });
+    setRuntimeStopBudgetMs(runtimeStopBudgetFor(stopSignal));
 
     // Opt-in (SHUTDOWN_EARLY_FLUSH): start writing pending saves now, while
     // app.close() may still be waiting on open connections; the store close
@@ -147,7 +158,7 @@ async function main() {
       stopModelCatalogRefresh();
       await app.close();
       logger.info("Shutdown complete");
-      process.exit(0);
+      process.exit(exitCode);
     } catch (err) {
       logger.error(err, "Shutdown failed");
       process.exit(1);
@@ -158,6 +169,7 @@ async function main() {
   // SHUTDOWN_WINDOWS_CONSOLE_SIGNALS adds Ctrl+Break and the console close on
   // Windows, SHUTDOWN_FORCE_EXIT_ON_REPEAT lets a deliberate second Ctrl+C
   // force the exit.
+  setRestartHandler((exitCode) => void shutdown("restart", exitCode));
   installShutdownSignalHandlers(
     createShutdownSignalController({
       onShutdown: (signal) => {

@@ -3,7 +3,7 @@ import {
   assertCompleteGameJson,
   gameGenOptions,
   resolveStoredGameGenerationParameters,
-} from "../../packages/server/src/routes/game.routes.js";
+} from "../../packages/server/src/services/game/game-generation-runtime.js";
 import { resolveGenerationProviderRuntime } from "../../packages/server/src/services/generation/provider-generation-runtime.js";
 import { resolveModelAccessPolicy } from "../../packages/server/src/services/generation/model-access-policy.js";
 
@@ -24,7 +24,6 @@ const runtime = (model = "gpt-4.1", maxTokensOverride: number | null = null) =>
     connection: { provider: "openai", model, apiKey: "synthetic", defaultParameters: parameters, maxTokensOverride },
     baseUrl: "https://api.openai.com/v1",
     chatMode: "game",
-    isSceneChat: false,
     chatParameters: {},
     managedParameterDefinitions: [],
     modelAccessPolicy: resolveModelAccessPolicy({ provider: "openai", model }),
@@ -81,6 +80,36 @@ const noReasoning = gameGenOptions("gpt-5.5", {}, { reasoningEffort: null, verbo
 assert.equal(noReasoning.reasoningEffort, "none");
 assert.equal(noReasoning.enableThinking, false);
 assert.equal(noReasoning.verbosity, undefined);
+// Game helpers reserve room for thinking even when no level is saved.
+for (const provider of ["google", "google_vertex"]) {
+  for (const [model, level] of [
+    ["gemini-4-argon", "medium"],
+    ["gemini-4-carbon", "medium"],
+    ["gemini-4-neon", "high"],
+    ["gemini-helium", "high"],
+    ["gemini-4-hydrogen", "high"],
+  ] as const) {
+    const unsaved = gameGenOptions(model, { maxTokens: 1200, enableThinking: false }, null, provider);
+    assert.equal(unsaved.reasoningEffort, level, `${provider} ${model} helper level`);
+    assert.equal(unsaved.enableThinking, true, `${provider} ${model} helper with nothing saved thinks`);
+    assert.ok(unsaved.maxTokens! > 1200, `${provider} ${model} helper with nothing saved keeps room for thinking`);
+    // With Send off, the model still thinks at its default level.
+    const unsent = gameGenOptions(
+      model,
+      { maxTokens: 1200 },
+      { enabledParameters: { reasoningEffort: false } },
+      provider,
+    );
+    assert.equal(unsent.reasoningEffort, undefined, `${provider} ${model} sends no level with the switch off`);
+    assert.ok(unsent.maxTokens! > 1200, `${provider} ${model} keeps room for its default thinking with the switch off`);
+  }
+  const gemini3 = gameGenOptions("gemini-3-pro-preview", { maxTokens: 1200 }, { reasoningEffort: "high" }, provider);
+  assert.equal(gemini3.reasoningEffort, "high");
+  assert.equal(gemini3.maxTokens, 1200, `${provider} Gemini 3 helper keeps its budget`);
+}
+const routedHelium = gameGenOptions("google/gemini-helium", { maxTokens: 1200 }, null, "openrouter");
+assert.equal(routedHelium.reasoningEffort, "medium");
+assert.ok(routedHelium.maxTokens! > 1200, "Helium on OpenRouter leaves room for its default thinking");
 const claude = gameGenOptions("claude-opus-4-7", {}, { temperature: 0.3, topP: 0.6 }, "anthropic");
 assert.equal(claude.temperature, undefined, "provider sampling restrictions still apply");
 assert.equal(claude.topP, undefined);

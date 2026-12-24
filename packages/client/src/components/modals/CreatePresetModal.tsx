@@ -1,13 +1,14 @@
-// ──────────────────────────────────────────────
-// Modal: Create Preset (name + description only)
-// ──────────────────────────────────────────────
 import { useState } from "react";
 import { Modal } from "../ui/Modal";
+import { presetKeys } from "../../hooks/use-presets";
+import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_QUIET } from "../ui/neutral-surface-styles";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api-client";
 import { useUIStore } from "../../stores/ui.store";
-import { Loader2, FileText } from "lucide-react";
+import { useAsideOpener } from "../../hooks/use-panel-aside";
+import { FileText } from "lucide-react";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
 
 const DEFAULT_PARAMS = {
   temperature: 0.9,
@@ -24,12 +25,16 @@ interface Props {
   open: boolean;
   onClose: () => void;
   defaultName?: string;
+  /** Opened from its library's floating window: that window steps aside for the new editor too (#10122). */
+  stepAside?: boolean;
 }
 
-export function CreatePresetModal({ open, onClose, defaultName = "" }: Props) {
+export function CreatePresetModal({ open, onClose, defaultName = "", stepAside = false }: Props) {
   const { t: localizeUi } = useUiTranslation();
   const qc = useQueryClient();
-  const openPresetDetail = useUIStore((s) => s.openPresetDetail);
+  const openPresetDetailInStore = useUIStore((s) => s.openPresetDetail);
+  const openPresetDetailAside = useAsideOpener("presets", openPresetDetailInStore);
+  const openPresetDetail = stepAside ? openPresetDetailAside : openPresetDetailInStore;
   const [name, setName] = useState(defaultName);
   const [description, setDescription] = useState("");
   const [wasOpen, setWasOpen] = useState(open);
@@ -40,7 +45,7 @@ export function CreatePresetModal({ open, onClose, defaultName = "" }: Props) {
 
   const createPreset = useMutation({
     mutationFn: (data: Record<string, unknown>) => api.post("/prompts", data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["presets"] }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: presetKeys.all }),
   });
 
   const reset = () => {
@@ -71,6 +76,28 @@ export function CreatePresetModal({ open, onClose, defaultName = "" }: Props) {
       onClose={onClose}
       title={localizeUi("ui.modals.createpresetmodal.createPreset")}
       width="max-w-sm"
+      closeButtonClassName="max-sm:hidden"
+      footer={
+        <>
+          <button
+            onClick={handleCreate}
+            disabled={!name.trim() || createPreset.isPending}
+            className={SHEET_BUTTON_PRIMARY}
+          >
+            {createPreset.isPending ? <Spinner size="sm" /> : <FileText size="0.75rem" />}
+            {localizeUi("ui.modals.createpresetmodal.createPreset")}
+          </button>
+          <button
+            onClick={() => {
+              onClose();
+              reset();
+            }}
+            className={SHEET_BUTTON_QUIET}
+          >
+            {localizeUi("chat.delete.dialog.cancel")}
+          </button>
+        </>
+      }
     >
       <div className="flex flex-col gap-3">
         <div className="flex items-center gap-3">
@@ -96,7 +123,7 @@ export function CreatePresetModal({ open, onClose, defaultName = "" }: Props) {
             onKeyDown={(e) => {
               if (e.key === "Enter") handleCreate();
             }}
-            className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-sm outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]"
+            className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-sm outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)] max-sm:text-base"
           />
         </label>
 
@@ -111,29 +138,9 @@ export function CreatePresetModal({ open, onClose, defaultName = "" }: Props) {
             onKeyDown={(e) => {
               if (e.key === "Enter") handleCreate();
             }}
-            className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-sm outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]"
+            className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-sm outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)] max-sm:text-base"
           />
         </label>
-
-        <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
-          <button
-            onClick={() => {
-              onClose();
-              reset();
-            }}
-            className="rounded-lg px-4 py-2 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)]"
-          >
-            {localizeUi("chat.delete.dialog.cancel")}
-          </button>
-          <button
-            onClick={handleCreate}
-            disabled={!name.trim() || createPreset.isPending}
-            className="flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-medium text-[var(--primary-foreground)] transition-all hover:opacity-90 disabled:opacity-50"
-          >
-            {createPreset.isPending ? <Loader2 size="0.75rem" className="animate-spin" /> : <FileText size="0.75rem" />}
-            {localizeUi("ui.modals.createcharactermodal.create")}
-          </button>
-        </div>
       </div>
     </Modal>
   );

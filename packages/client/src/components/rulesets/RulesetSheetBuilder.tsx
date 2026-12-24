@@ -3,6 +3,7 @@
 // beside them. Everything it writes goes through the shared builder, which keeps the build the one
 // sheet the rest of the Engine reads and takes back what an unpicked entry gave.
 import { Check, ChevronLeft, ChevronRight, Dices, Minus, Plus, Trash2 } from "lucide-react";
+import { SearchInput } from "../ui/SearchInput";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { useTranslation as useUiTranslation } from "react-i18next";
@@ -71,6 +72,7 @@ import {
   type RulesetBuilderRatingTarget,
   rulesetListRollNotation,
   workOutRulesetListRow,
+  clamp,
 } from "@marinara-engine/shared";
 import { rulesetCatalogQuery } from "../../hooks/use-capability-packages";
 import { rulesetPoolLevels, rulesetSheetAttacks } from "../../lib/ruleset-sheet-view";
@@ -79,8 +81,11 @@ import { visibleCatalogEntries } from "../../lib/ruleset-catalog";
 import { rulesetCheckValueText } from "../../lib/ruleset-resolution";
 import { useRulesetText } from "../../lib/ruleset-text";
 import { DraftNumberInput } from "../ui/DraftNumberInput";
-import { clamp, inputClass, labelClass, rulesetPickCount, TypedInput } from "./RulesetTypedInput";
+import { inputClass, labelClass, rulesetPickCount, TypedInput } from "./RulesetTypedInput";
 import { RollCellButton, rollRulesetCell } from "./RulesetRollCellButton";
+import { Checkbox } from "../ui/Checkbox";
+import { Select } from "../ui/Select";
+import { showConfirmDialog } from "../../lib/app-dialogs";
 
 /** A bonus with its sign, as a sheet prints one. */
 const signed = (value: number) => (value > 0 ? `+${value}` : String(value));
@@ -157,7 +162,7 @@ function ChoiceSlot({
   /** Whether the sheet already has it from somewhere else (a dwarf's Dwarvish), so it is no pick. */
   held?: (id: string) => boolean;
   filterLabelOf?: (id: string) => string;
-  /** What an option is, for its Info (laptop class builds 2026-10-24): a Fighting Style's summary, as
+  /** What an option is, for its Info: a Fighting Style's summary, as
    *  a catalog step's card shows it. */
   infoOf?: (id: string) => string | undefined;
 }) {
@@ -488,7 +493,7 @@ export function RulesetSheetBuilder({
   // A rows step that asks for a count of rows (1.799, 5e's hit point rolls: one per level after 1st)
   // starts with that many when it is shown, each as "add row" makes it; it never takes a row away,
   // and a row the player removes there stays removed until the step is shown again. A character being
-  // described is not written to by looking at it. 5e ship-readiness re-test 2026-10-24.
+  // described is not written to by looking at it.
   useEffect(() => {
     if (!ready || describing || step.kind !== "rows" || !step.countFrom) return;
     const filled = rulesetBuilderFillRows(definition, step, latest.current.build, build);
@@ -738,13 +743,11 @@ export function RulesetSheetBuilder({
             </button>
           )}
           {searching && (
-            <input
-              type="search"
+            <SearchInput
               value={searches[current.id] ?? ""}
-              onChange={(event) => setSearches({ ...searches, [current.id]: event.target.value })}
+              onChange={(value) => setSearches({ ...searches, [current.id]: value })}
+              label={t("ui.rulesets.builder.search", { count: options.length })}
               placeholder={t("ui.rulesets.builder.search", { count: options.length })}
-              aria-label={t("ui.rulesets.builder.search", { count: options.length })}
-              className={inputClass}
             />
           )}
           {searching && listed.length === 0 && (
@@ -831,7 +834,7 @@ export function RulesetSheetBuilder({
                         className={`${chipClass} ${on ? chipOn : chipOff}`}
                       >
                         {on ? (
-                          // Removing it says so, not only a tick (laptop 2026-10-26).
+                          // Removing it says so, not only a tick.
                           <span className="inline-flex items-center gap-1">
                             <Check size={12} aria-hidden="true" />
                             {t("ui.rulesets.builder.remove")}
@@ -1110,12 +1113,7 @@ export function RulesetSheetBuilder({
             return (
               <li key={ref}>
                 <label className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-xs text-[var(--foreground)]">
-                  <input
-                    type="checkbox"
-                    checked={on}
-                    disabled={!on && marked.length >= most}
-                    onChange={() => toggle(ref)}
-                  />
+                  <Checkbox checked={on} disabled={!on && marked.length >= most} onChange={() => toggle(ref)} />
                   {String((name && row[name]) || ref)}
                 </label>
               </li>
@@ -1310,23 +1308,20 @@ export function RulesetSheetBuilder({
           </span>
         )}
         {copies.length > 0 && (
-          <select
-            value=""
-            disabled={full}
-            aria-label={t("ui.rulesets.builder.rowsFromCatalog")}
-            onChange={(event) => {
-              const entry = copies.find((each) => each.id === event.target.value);
-              if (entry) write([...rawRows, { ...entry.values }]);
-            }}
-            className={`${inputClass} ml-2 inline-block w-auto max-w-full`}
-          >
-            <option value="">{t("ui.rulesets.builder.rowsFromCatalog")}</option>
-            {copies.map((entry) => (
-              <option key={entry.id} value={entry.id}>
-                {rt(entry.label)}
-              </option>
-            ))}
-          </select>
+          <span className="ml-2 inline-block max-w-full align-middle">
+            <Select
+              value={null}
+              placeholder={t("ui.rulesets.builder.rowsFromCatalog")}
+              disabled={full}
+              label={t("ui.rulesets.builder.rowsFromCatalog")}
+              onChange={(next) => {
+                const entry = copies.find((each) => each.id === next);
+                if (entry) write([...rawRows, { ...entry.values }]);
+              }}
+              className={inputClass}
+              options={copies.map((entry) => ({ value: entry.id, label: rt(entry.label) }))}
+            />
+          </span>
         )}
       </div>
     );
@@ -1548,38 +1543,39 @@ export function RulesetSheetBuilder({
               } else {
                 const index = state.assign?.[id];
                 control = (
-                  <select
+                  <Select
                     value={index !== undefined && takenBy.get(index) === id ? String(index) : ""}
                     disabled={values.length === 0}
-                    onChange={(event) => {
+                    onChange={(next) => {
                       const assign = { ...state.assign };
-                      if (event.target.value === "") delete assign[id];
+                      if (next === "") delete assign[id];
                       else {
-                        const chosen = Number(event.target.value);
+                        const chosen = Number(next);
                         // The value moves here from whichever score had it.
                         for (const [other, at] of Object.entries(assign)) if (at === chosen) delete assign[other];
                         assign[id] = chosen;
                       }
                       update({ ...state, assign });
                     }}
-                    aria-label={t("ui.rulesets.builder.baseFor", { name: rt(ability.label) })}
+                    label={t("ui.rulesets.builder.baseFor", { name: rt(ability.label) })}
                     className={inputClass}
-                  >
-                    <option value="">{t("ui.rulesets.builder.unassigned")}</option>
-                    {values.map((value, valueIndex) => (
-                      <option key={valueIndex} value={String(valueIndex)}>
-                        {takenBy.has(valueIndex) && takenBy.get(valueIndex) !== id
-                          ? t("ui.rulesets.builder.valueTaken", {
-                              value,
-                              by: rt(
-                                definition.sheet.abilities.find((each) => each.id === takenBy.get(valueIndex))?.short ??
-                                  "",
-                              ),
-                            })
-                          : String(value)}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "", label: t("ui.rulesets.builder.unassigned") },
+                      ...values.map((value, valueIndex) => ({
+                        value: String(valueIndex),
+                        label:
+                          takenBy.has(valueIndex) && takenBy.get(valueIndex) !== id
+                            ? t("ui.rulesets.builder.valueTaken", {
+                                value,
+                                by: rt(
+                                  definition.sheet.abilities.find((each) => each.id === takenBy.get(valueIndex))
+                                    ?.short ?? "",
+                                ),
+                              })
+                            : String(value),
+                      })),
+                    ]}
+                  />
                 );
               }
               return (
@@ -1638,17 +1634,17 @@ export function RulesetSheetBuilder({
             <fieldset key={group.id} className="min-w-0 space-y-2">
               <legend className="text-xs font-semibold text-[var(--foreground)]">{rt(group.label)}</legend>
               {current.priorities && (
-                <label className={labelClass}>
+                <div className={labelClass}>
                   {t("ui.rulesets.builder.priorityFor", { name: rt(group.label) })}
-                  <select
+                  <Select
                     className={inputClass}
-                    value={assigned ?? ""}
-                    aria-label={t("ui.rulesets.builder.priorityFor", { name: rt(group.label) })}
-                    onChange={(event) => {
+                    value={assigned === undefined ? "" : String(assigned)}
+                    label={t("ui.rulesets.builder.priorityFor", { name: rt(group.label) })}
+                    onChange={(next) => {
                       const priorities = { ...saved.priorities };
-                      if (event.target.value === "") delete priorities[group.id];
+                      if (next === "") delete priorities[group.id];
                       else {
-                        const index = Number(event.target.value);
+                        const index = Number(next);
                         for (const [other, slot] of Object.entries(priorities)) {
                           if (other !== group.id && slot === index) {
                             if (assigned !== undefined) priorities[other] = assigned;
@@ -1659,15 +1655,15 @@ export function RulesetSheetBuilder({
                       }
                       change({ ...saved, priorities });
                     }}
-                  >
-                    <option value="">{t("ui.rulesets.builder.unassigned")}</option>
-                    {current.priorities.map((budget, index) => (
-                      <option key={index} value={index}>
-                        {priorityLabel(index, budget)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={[
+                      { value: "", label: t("ui.rulesets.builder.unassigned") },
+                      ...current.priorities.map((budget, index) => ({
+                        value: String(index),
+                        label: priorityLabel(index, budget),
+                      })),
+                    ]}
+                  />
+                </div>
               )}
               <p role="status" className="text-[0.6875rem] text-[var(--muted-foreground)]">
                 {allocation.notConfigured
@@ -2025,7 +2021,7 @@ export function RulesetSheetBuilder({
         <p className="text-xs text-[var(--muted-foreground)]">{t("ui.rulesets.builder.gearHint")}</p>
         {current.strict && (
           <label className="flex items-center gap-2 text-xs text-[var(--foreground)]">
-            <input type="checkbox" checked={freeEdit} onChange={(event) => setFreeEdit(event.target.checked)} />
+            <Checkbox checked={freeEdit} onChange={(event) => setFreeEdit(event.target.checked)} />
             {t("ui.rulesets.builder.freeEditGear")}
           </label>
         )}
@@ -2151,9 +2147,9 @@ export function RulesetSheetBuilder({
       {ready && !rulesetSheetBuildIsBlank(definition, rawBuild) && (
         <button
           type="button"
-          onClick={() => {
+          onClick={async () => {
             // Everything typed and picked goes, so it is asked first.
-            if (!window.confirm(t("ui.rulesets.builder.startOverConfirm"))) return;
+            if (!(await showConfirmDialog({ message: t("ui.rulesets.builder.startOverConfirm") }))) return;
             setMoreWanted(new Set());
             onApply(defaultRulesetSheetBuild(definition), {});
           }}
@@ -2286,8 +2282,7 @@ export function RulesetSheetBuilder({
                       ` · ${t("game.ruleset.sheet.poolLevel", { level: poolLevels[pool.key]! })}`}
                   </dt>
                   <dd className="text-xs font-semibold tabular-nums text-[var(--foreground)]">
-                    {/* A tally counts uses (1.801), as the game sheet says it (ship readiness 2026-10-25:
-                        Relentless Rage read "20"). */}
+                    {/* A tally counts uses (1.801), as the game sheet says it (Relentless Rage read "20"). */}
                     {pool.tally
                       ? t("game.ruleset.sheet.tallyUsed", { count: 0 })
                       : pool.start === "empty"
@@ -2301,7 +2296,7 @@ export function RulesetSheetBuilder({
           {gearNote && (
             <p className="text-[0.6875rem] text-[var(--muted-foreground)]">{t("ui.rulesets.sheet.gearInGame")}</p>
           )}
-          {/* Its attacks as a fight works them out (laptop class builds 2026-10-24): Unarmed Strike,
+          {/* Its attacks as a fight works them out: Unarmed Strike,
               and Martial Arts' Dexterity on a quarterstaff. */}
           {attacks.length > 0 && (
             <p className="text-[0.6875rem] text-[var(--foreground)]">

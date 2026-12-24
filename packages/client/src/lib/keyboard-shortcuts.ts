@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Keyboard shortcuts catalog (shown by the "?" overlay)
-// ──────────────────────────────────────────────
 // Every entry mirrors a binding that exists in the code; the comment above it
 // names where. Keep this list in sync when adding or removing a shortcut.
 // "Mod" renders as Ctrl, or as the Command key on Apple devices.
@@ -11,6 +9,8 @@ export interface KeyboardShortcut {
   keys: string[][];
   /** Localization key of the description. */
   labelKey: string;
+  /** Works only while this setting is on; the list dims the row and links to the setting when it is off. */
+  setting?: "intuitiveSwipeNavigation";
 }
 
 export interface KeyboardShortcutGroup {
@@ -34,6 +34,8 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
       { keys: [["Tab"]], labelKey: "shortcuts.general.omnibarComplete" },
       // QuickConnectionSwitcher (the composer's model chip; not while a dialog is open)
       { keys: [["Alt", "M"]], labelKey: "shortcuts.general.quickPicker" },
+      // ChatCommonOverlays (roleplay chats whose preset has variables; toggles popped-out window or modal)
+      { keys: [["Alt", "V"]], labelKey: "shortcuts.general.presetVariables" },
       // GlobalOmnibarHost (ignored while typing or while a dialog is open)
       { keys: [["?"]], labelKey: "shortcuts.general.help" },
       // Modal.tsx and every popover's Escape listener
@@ -47,7 +49,7 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
       // ChatInput / ConversationInput / GameInput with "Send on Enter" on
       { keys: [["Enter"]], labelKey: "shortcuts.composer.send" },
       { keys: [["Shift", "Enter"]], labelKey: "shortcuts.composer.newline" },
-      // ConversationInput / GameInput / Professor Mari with "Send on Enter" off
+      // ChatInput / ConversationInput / GameInput / Professor Mari with "Send on Enter" off
       { keys: [["Mod", "Enter"]], labelKey: "shortcuts.composer.sendModifier" },
       // ChatArea handleArrowUp ("Up arrow edits last message")
       { keys: [["↑"]], labelKey: "shortcuts.composer.editLast" },
@@ -61,7 +63,7 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
     titleKey: "shortcuts.groups.messages",
     shortcuts: [
       // ChatArea intuitive swipe navigation
-      { keys: [["←"], ["→"]], labelKey: "shortcuts.messages.swipe" },
+      { keys: [["←"], ["→"]], labelKey: "shortcuts.messages.swipe", setting: "intuitiveSwipeNavigation" },
       // ChatMessage edit textarea
       { keys: [["Mod", "Enter"]], labelKey: "shortcuts.messages.saveEdit" },
       { keys: [["Esc"]], labelKey: "shortcuts.messages.cancelEdit" },
@@ -116,6 +118,14 @@ export function isQuickPickerShortcut(event: HelpKeyEvent & { code?: string; shi
   return event.code === "KeyM" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat;
 }
 
+/**
+ * Alt+V (Option+V on a Mac). Read from the key's position, since Option+V types "√".
+ * Free in browsers without colliding with Paste (Mod+V) or Paste without formatting (Mod+Shift+V).
+ */
+export function isPresetVariablesShortcut(event: HelpKeyEvent & { code?: string; shiftKey?: boolean }): boolean {
+  return event.code === "KeyV" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat;
+}
+
 interface TargetLike {
   tagName?: string;
   isContentEditable?: boolean;
@@ -135,6 +145,26 @@ export function isTypingTarget(target: unknown): boolean {
   }
   if (element.isContentEditable) return true;
   return !!element.closest?.('[contenteditable=""], [contenteditable="true"], [role="textbox"]');
+}
+
+/**
+ * True when `target` takes the letter keys itself: a text field, or a Select (role="combobox") that jumps to the
+ * option starting with the letter. Not for layout code, which asks isTypingTarget: a Select raises no software keyboard.
+ */
+export function takesLetterKeys(target: unknown): boolean {
+  if (isTypingTarget(target)) return true;
+  const element = target as TargetLike | null;
+  return !!element?.closest?.('[role="combobox"]');
+}
+
+/**
+ * #9129: a modifier letter that the page-level handler would steal must not reach a field that is being
+ * typed in - a Japanese IME's Ctrl+J (SKK's on switch), not a request to open a panel. The path is read,
+ * not the event's target, because a package's shadow root retargets the event to its host.
+ */
+export function shortcutKeyTypesText(event: { composedPath?: () => ArrayLike<unknown> }): boolean {
+  const path = typeof event.composedPath === "function" ? Array.from(event.composedPath()) : [];
+  return path.some(takesLetterKeys);
 }
 
 export function formatShortcutKey(key: string, apple = isApplePlatform()): string {

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Ban, Bot, BookOpen, FileText, Image, Link, UserPlus, VenetianMask } from "lucide-react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { useTranslation } from "react-i18next";
-import { isAgentConfigDeleted, type Chat, type Lorebook } from "@marinara-engine/shared";
+import { BACKGROUND_CHOICE_NOTE_KEY, isAgentConfigDeleted, type Chat, type Lorebook } from "@marinara-engine/shared";
 import { useUpdateChat, useUpdateChatMetadata } from "../../hooks/use-chats";
-import { usePersona } from "../../hooks/use-characters";
+import { fetchAllCharacterPages, fetchPersonaList, usePersona } from "../../hooks/use-characters";
 import { useLorebooks } from "../../hooks/use-lorebooks";
 import { usePresets } from "../../hooks/use-presets";
 import { useConnections } from "../../hooks/use-connections";
@@ -203,15 +204,13 @@ async function readAvailableResourceIds(
     };
   }
 
-  const endpoint =
+  // #9114: the character list answers one page at a time; the rest of the registry routes answer whole lists.
+  const rows =
     kind === "character"
-      ? "/characters"
+      ? ((await fetchAllCharacterPages()) as ResourceRegistryRow[])
       : kind === "persona"
-        ? "/characters/personas/list"
-        : kind === "lorebook"
-          ? "/lorebooks"
-          : "/backgrounds";
-  const rows = await api.get<ResourceRegistryRow[]>(endpoint);
+        ? ((await fetchPersonaList()) as ResourceRegistryRow[])
+        : await api.get<ResourceRegistryRow[]>(kind === "lorebook" ? "/lorebooks" : "/backgrounds");
   const field = kind === "background" ? "url" : "id";
   return {
     ids: new Set(rows.map((row) => row[field]).filter((id): id is string => typeof id === "string" && id.length > 0)),
@@ -227,7 +226,7 @@ export function ChatResourceDropOverlay({ chat }: { chat: Chat }) {
   const { t } = useTranslation();
   const updateChat = useUpdateChat();
   const updateMetadata = useUpdateChatMetadata();
-  const { data: currentPersona } = usePersona(chat.personaId);
+  const { data: currentPersona } = usePersona(chat.personaId, { inChat: true });
   const { data: presets = [], refetch: refetchPresets } = usePresets();
   const { data: connections = [], refetch: refetchConnections } = useConnections();
   const { data: lorebooks = [] } = useLorebooks(undefined, { includeHidden: true });
@@ -322,7 +321,7 @@ export function ChatResourceDropOverlay({ chat }: { chat: Chat }) {
           payload.kind === "lorebook" ? (availableResources.rows as unknown as Lorebook[]) : lorebooks;
         latestAction = resolveChatResourceDropAction(payload, currentChat, availableResources.ids, validatedLorebooks);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : t("ui.chat.chatresourcedropoverlay.failed"));
+        toastError(error, t("ui.chat.chatresourcedropoverlay.failed"));
         return;
       }
       if (!latestAction) {
@@ -380,7 +379,7 @@ export function ChatResourceDropOverlay({ chat }: { chat: Chat }) {
           if (payload.kind === "connection") validatedConnectionRows = availableResources.rows;
           latestAction = resolveChatResourceDropAction(payload, currentChat, availableResources.ids, lorebooks);
         } catch (error) {
-          toast.error(error instanceof Error ? error.message : t("ui.chat.chatresourcedropoverlay.failed"));
+          toastError(error, t("ui.chat.chatresourcedropoverlay.failed"));
           return;
         }
         if (!latestAction) return;
@@ -496,7 +495,12 @@ export function ChatResourceDropOverlay({ chat }: { chat: Chat }) {
           const nextBackground = chatBackgroundUrlToMetadata(latestAction.id);
           useUIStore.getState().setChatBackground(latestAction.id);
           try {
-            await updateMetadata.mutateAsync({ id: currentChat.id, background: nextBackground });
+            await updateMetadata.mutateAsync({
+              id: currentChat.id,
+              background: nextBackground,
+              // Dropped by hand: the agent's "why" line no longer applies.
+              [BACKGROUND_CHOICE_NOTE_KEY]: null,
+            });
           } catch (error) {
             useUIStore.getState().setChatBackground(previousBackgroundUrl);
             throw error;
@@ -574,7 +578,7 @@ export function ChatResourceDropOverlay({ chat }: { chat: Chat }) {
           });
         }
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : t("ui.chat.chatresourcedropoverlay.failed"));
+        toastError(error, t("ui.chat.chatresourcedropoverlay.failed"));
       }
     },
     [
@@ -598,7 +602,7 @@ export function ChatResourceDropOverlay({ chat }: { chat: Chat }) {
       setAssigning(true);
       void applyAction(payload)
         .catch((error) => {
-          toast.error(error instanceof Error ? error.message : t("ui.chat.chatresourcedropoverlay.failed"));
+          toastError(error, t("ui.chat.chatresourcedropoverlay.failed"));
         })
         .finally(() => setAssigning(false));
     },
@@ -705,7 +709,7 @@ export function ChatResourceDropOverlay({ chat }: { chat: Chat }) {
       {overlay &&
         createPortal(
           <div
-            className={`mari-chat-drop-zone pointer-events-none fixed z-[10010] flex items-center justify-center p-8 ${
+            className={`mari-chat-drop-zone pointer-events-none fixed z-(--mari-layer-drop-zone) flex items-center justify-center p-8 ${
               overlay.action.type === "blocked"
                 ? "mari-chat-drop-zone--blocked"
                 : CHAT_RESOURCE_ACTION_ACCENT_CLASS[overlay.action.type]

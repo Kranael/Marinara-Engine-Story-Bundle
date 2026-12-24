@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { AgentContext, AgentTaskProgress } from "@marinara-engine/shared";
 import { extractLeadingThinkingBlocks } from "@marinara-engine/shared";
 import {
@@ -41,6 +40,8 @@ export async function completeAgentCall(
       (signal) => {
         callSignal = signal;
         return provider.chatComplete(messages, {
+          // Before-reply agents go ahead of the reply on the built-in model; the rest go after it.
+          localPriority: agents.some((agent) => agent.phase === "pre_generation") ? "prepare" : "turn",
           ...requestOptions,
           // Keep upstream thinking/pings flowing even when the UI wants only a final answer.
           stream: true,
@@ -115,7 +116,7 @@ export async function completeAgentCall(
   if (!context.agentProgress && !sceneCheck) return complete(options);
   const startedAt = Date.now();
   const progress: AgentTaskProgress = {
-    callId: randomUUID(),
+    callId: crypto.randomUUID(),
     agents: [
       ...agents.map(({ id, type, name, phase }) => ({ id, type, name, phase })),
       ...(sceneCheck

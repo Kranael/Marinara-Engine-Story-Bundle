@@ -10,6 +10,8 @@ interface DraftNumberInputOptions {
   disabled?: boolean;
   ariaLabel?: string;
   ariaDescribedBy?: string;
+  /** Marks the field invalid for assistive tech, alongside the error that `ariaDescribedBy` names. */
+  ariaInvalid?: boolean;
   placeholder?: string;
   title?: string;
   id?: string;
@@ -18,9 +20,10 @@ interface DraftNumberInputOptions {
 }
 
 type DraftNumberInputProps = DraftNumberInputOptions &
+  // `typed` is true when the user changed the draft since the last commit, false when a focus only passed through.
   (
-    | { allowEmpty: true; value: number | null; onCommit: (value: number | null) => void }
-    | { allowEmpty?: false; value: number; onCommit: (value: number) => void }
+    | { allowEmpty: true; value: number | null; onCommit: (value: number | null, typed: boolean) => void }
+    | { allowEmpty?: false; value: number; onCommit: (value: number, typed: boolean) => void }
   );
 
 export function DraftNumberInput({
@@ -36,6 +39,7 @@ export function DraftNumberInput({
   disabled = false,
   ariaLabel,
   ariaDescribedBy,
+  ariaInvalid = false,
   placeholder,
   title,
   id,
@@ -43,6 +47,8 @@ export function DraftNumberInput({
 }: DraftNumberInputProps) {
   const [draft, setDraft] = useState(value === null ? "" : String(value));
   const focusedRef = useRef(false);
+  // Whether the user changed the draft since the last commit or abandoned draft.
+  const typedRef = useRef(false);
 
   useLayoutEffect(() => {
     // While the user is editing, the draft belongs to them: a value-prop
@@ -59,7 +65,7 @@ export function DraftNumberInput({
     const trimmed = raw.trim();
     if (!trimmed) return null;
 
-    const numericPattern = integer ? /^-?\d+$/ : /^-?(?:\d+\.?\d*|\.\d+)$/;
+    const numericPattern = integer ? /^-?\d+$/ : /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
     if (!numericPattern.test(trimmed)) return null;
 
     const parsed = Number(trimmed);
@@ -76,16 +82,25 @@ export function DraftNumberInput({
   };
 
   const commit = () => {
+    const typed = typedRef.current;
+    typedRef.current = false;
+    // A focus that passed through commits nothing: the parent must not hear about a value the user never chose, and a
+    // change that arrived while the field was focused (a batch edit, a refetch) wins over the untouched draft.
+    if (!typed) {
+      setDraft(value === null ? "" : String(value));
+      return;
+    }
     if (allowEmpty && !draft.trim()) {
-      onCommit(null);
-      setDraft("");
+      onCommit(null, typed);
+      // Show what the parent stores, which may be a fallback number rather than nothing.
+      setDraft(value === null ? "" : String(value));
       return;
     }
     const parsed = parseDraft(draft);
 
     if (parsed !== null) {
       const next = clampValue(parsed);
-      onCommit(next);
+      onCommit(next, typed);
       setDraft(String(next));
       return;
     }
@@ -113,6 +128,7 @@ export function DraftNumberInput({
     // rather than flashing back to the not-yet-echoed prop.
     if (!disabled || !focusedRef.current) return;
     focusedRef.current = false;
+    typedRef.current = false;
     setDraft(value === null ? "" : String(value));
   }, [disabled, value]);
 
@@ -137,6 +153,7 @@ export function DraftNumberInput({
       value={draft}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
+      aria-invalid={ariaInvalid || undefined}
       placeholder={placeholder}
       title={title}
       disabled={disabled}
@@ -148,9 +165,12 @@ export function DraftNumberInput({
       onChange={(e) => {
         const nextDraft = e.target.value;
         setDraft(nextDraft);
+        typedRef.current = true;
         if (commitOnValidChange) {
           const parsed = parseDraft(nextDraft);
-          if (parsed !== null) onCommit(clampValue(parsed));
+          if (parsed !== null) onCommit(clampValue(parsed), true);
+          // A cleared field reaches the parent now, so a save shortcut that never blurs the field stores the empty value.
+          else if (allowEmpty && !nextDraft.trim()) onCommit(null, true);
         }
       }}
       onBlur={() => {

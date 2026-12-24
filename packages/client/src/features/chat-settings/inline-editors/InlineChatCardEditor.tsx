@@ -24,6 +24,8 @@ interface InlineChatCardEditorProps {
   entityKind: InlineCardKind;
   displayName: string;
   onClose: () => void;
+  /** Hands the drawer a function that saves any unsaved edit and resolves once every queued save is done (true if they all succeeded). */
+  onFlushChange?: (flush: (() => Promise<boolean>) | null) => void;
 }
 
 type SaveState = "saved" | "dirty" | "saving" | "error";
@@ -143,16 +145,30 @@ function CompactCardTextarea({
   );
 }
 
-export function InlineChatCardEditor({ entityId, entityKind, displayName, onClose }: InlineChatCardEditorProps) {
+export function InlineChatCardEditor({
+  entityId,
+  entityKind: requestedKind,
+  displayName,
+  onClose,
+  onFlushChange,
+}: InlineChatCardEditorProps) {
   const { t } = useTranslation();
-  const characterQuery = useCharacter(entityKind === "character" ? entityId : null);
-  const personaQuery = usePersona(entityKind === "persona" ? entityId : null);
+  // The card's library decides how it is edited (#10015): a chat persona moved to Characters saves through the
+  // character routes, which the persona routes would refuse. Until the card loads, nothing is edited.
+  const cardQuery = useCharacter(entityId);
+  const cardLibrary = (cardQuery.data as { library?: unknown } | undefined)?.library;
+  const entityKind: InlineCardKind =
+    cardLibrary === "persona" ? "persona" : cardLibrary === "character" ? "character" : requestedKind;
+  const kindKnown = cardQuery.data !== undefined;
+  const characterQuery = useCharacter(kindKnown && entityKind === "character" ? entityId : null);
+  const personaQuery = usePersona(kindKnown && entityKind === "persona" ? entityId : null);
   const updateCharacter = useUpdateCharacter();
   const updatePersona = useUpdatePersona();
   const formatQuotes = useQuoteFormatter();
   const rawEntity = entityKind === "character" ? characterQuery.data : personaQuery.data;
-  const isLoading = entityKind === "character" ? characterQuery.isLoading : personaQuery.isLoading;
-  const isError = entityKind === "character" ? characterQuery.isError : personaQuery.isError;
+  const isLoading =
+    cardQuery.isLoading || (entityKind === "character" ? characterQuery.isLoading : personaQuery.isLoading);
+  const isError = cardQuery.isError || (entityKind === "character" ? characterQuery.isError : personaQuery.isError);
   const [draft, setDraft] = useState<InlineCardDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [expandedField, setExpandedField] = useState<CardTextField | null>(null);
@@ -163,6 +179,7 @@ export function InlineChatCardEditor({ entityId, entityKind, displayName, onClos
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const lastSubmittedCharacterRef = useRef("");
   const savedPersonaFieldsRef = useRef<Partial<Record<CardTextField, string>>>({});
+  const lastSaveFailedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -211,6 +228,7 @@ export function InlineChatCardEditor({ entityId, entityKind, displayName, onClos
           await task();
           if (mountedRef.current) setSaveState("saved");
         } catch {
+          lastSaveFailedRef.current = true;
           if (mountedRef.current) setSaveState("error");
         }
       });
@@ -269,6 +287,19 @@ export function InlineChatCardEditor({ entityId, entityKind, displayName, onClos
     },
     [enqueueSave, entityId, entityKind, updateCharacter, updatePersona],
   );
+
+  useEffect(() => {
+    if (!onFlushChange) return;
+    onFlushChange(async () => {
+      // Any save that fails from here on keeps the drawer open, even if a later one succeeds (Dottore on #8937).
+      lastSaveFailedRef.current = false;
+      // Every field, so an edit still in its box is saved too; unchanged ones queue nothing.
+      for (const field of CARD_FIELD_ORDER) commitField(field);
+      await saveQueueRef.current;
+      return !lastSaveFailedRef.current;
+    });
+    return () => onFlushChange(null);
+  }, [commitField, onFlushChange]);
 
   const updateTextField = useCallback(
     (field: CardTextField, value: string) => {

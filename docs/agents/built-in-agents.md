@@ -16,6 +16,12 @@ A run interval makes an agent run once every few user and assistant messages ins
 
 In Roleplay, Illustrator's run interval is set per chat, in its card in **Chat Settings**. The value in its setup is the default for chats without their own. Illustrator also accepts **0**: it never runs automatically and stays available for Gallery actions.
 
+### Activation Keywords and questions
+
+Most pipeline agents have the same **Activation Keywords** section as [custom agents](custom-agents.md#activation-keywords). Fill it in to skip the agent on turns where it has nothing to do. For example, give Prose Guardian the same words as its **Banned Words** list, and set **Scan Depth** to 1: it then runs only when one of them appears in the new reply. Keywords match anywhere in a word, ignoring case, so `voss` also matches `Vossberg`; that only costs an extra run. An [activation question](custom-agents.md#activation-questions) can gate it on a yes-or-no question to your Decision model instead.
+
+Leave the section empty and the agent runs as before. A tracker that skips a turn keeps its last state until it runs again. Storyboard, Illustrator, Knowledge Retrieval and Knowledge Router have their own activation rules and don't show the section.
+
 ## Apps
 
 Apps have their own tab in **Home**. You use them on their own instead of adding them to a chat. Each asks for a restart after you install it.
@@ -68,6 +74,26 @@ A book you write together with the model. Set up the story, cast and lorebooks i
 - **Availability**: needs a Marinara Engine newer than **v2.5.1** (the next release or a current staging build).
 - **Key settings**: install it, restart when prompted, then open **Home → Story Writer** and pick a text connection in its sidebar. Stories are saved on your Marinara server. You can start new ones, return to old ones and download them as Markdown or plain text.
 - **Full guide**: [Story Writer package guide](https://github.com/Pasta-Devs/Marinara-Agents/blob/staging/packages/story-writer/README.md).
+
+### Otome Hearth
+
+A single-player otome game made from your characters. Love interests remember what you chose, send you messages, go on dates, and unlock side stories and outfits using Starlight you earn by playing, with no real-money payments or stamina timers.
+
+- **Integration**: App in its own **Otome Hearth** tab in **Home**.
+- **Where it works**: Home.
+- **Availability**: requires Engine **2.5.1+** (below 4.0.0). Requests access to network connections, server routes, local storage, and a **Home** tab interface.
+- **Key settings**: install it, restart when prompted, then open **Home → Otome Hearth**. Configure character bibles, **Lines & Veils** content limits, and optional **Remind Me** tracking inside the app.
+- **Full guide**: [Otome Hearth package guide](https://github.com/Pasta-Devs/Marinara-Agents/blob/main/packages/otome-forge/README.md).
+
+### Saucelings
+
+A virtual pet in **Home → Saucelings** and on Home widgets. Choose one of your characters as caretaker to feed, play with, and cuddle a pet on their own schedule while you cover the gaps they miss.
+
+- **Integration**: App in its own **Saucelings** tab and Home widgets in **Home**.
+- **Where it works**: Home.
+- **Availability**: requires Engine **2.5.0+** (below 4.0.0). Requests access to chat prompt context, server routes, local storage, and **Home** tab and widget interfaces.
+- **Key settings**: install it, restart when prompted, then open **Home → Saucelings** to manage the pet across **Nook**, **Journal**, **Album**, **Menagerie**, and **Settings**.
+- **Full guide**: [Saucelings package guide](https://github.com/Pasta-Devs/Marinara-Agents/blob/main/packages/saucelings/README.md).
 
 ## Writer agents
 
@@ -167,7 +193,7 @@ When a character returns after leaving the scene, the tracker reuses their lates
 
 - **Phase**: Post-Processing.
 - **Where it works**: Roleplay.
-- **Key settings**: **Add as Prompt Section** (on by default) and an optional **Auto-Generate NPC Avatars** setting with its own image connection picker. **Include the outfit in portraits** is on by default. Turn it off to draw portraits from the look alone.
+- **Key settings**: **Add as Prompt Section** (on by default) and an optional **Auto-Generate NPC Avatars** setting with its own image connection picker. **Include the outfit in portraits** is on by default. Turn it off to draw portraits from the look alone. **Change outfits and forms from the story** (off by default, under **Wardrobe**) lets the tracker switch a chat character to the matching outfit or form from their card's wardrobe when the story changes their clothes or transforms them, or take it off again, so their sprites follow (see [Dress a character with the wardrobe](../characters/creating-and-editing-characters.md#dress-a-character-with-the-wardrobe)). Its **Wardrobe instruction** is added after the tracker's prompt and can be edited. A custom agent that returns Character Tracker results and may edit trackers has the same setting. **Character fields** has a switch for **Emoji**, **Mood**, **Look**, **Outfit**, **Thoughts** and **Stats**, all on by default. A field you turn off is left out of the tracker's prompt, the character cards, the Game Mode party cards and the tracker state sent to chat, agent and custom tool prompts, in every chat (Storyboard still reads saved values). Values saved before stay and come back when you turn the field on again. New NPC portraits are drawn from the **Look**, so keep it on if you use **Auto-Generate NPC Avatars**. **Default custom fields** takes one name per line. Characters the tracker adds from then on get these custom fields, and the tracker is asked to fill them in the update that adds them. Characters it already tracks keep the fields they have.
 
 ### Beholder
 
@@ -183,11 +209,11 @@ Tracks each character's clothing by body slot, held items, wounds, missing body 
 
 ### Persona Stats
 
-Tracks status bars for your own character, such as Satiety, Energy, and Hygiene, plus any custom bars you add. Use it for survival or life-sim style play.
+Tracks status bars for your own character, such as Satiety, Energy, and Hygiene, plus any custom bars you add, and a status line. It can also track your persona's RPG pools, an outfit and custom fields. Use it for survival or life-sim style play.
 
 - **Phase**: Post-Processing.
 - **Where it works**: Roleplay.
-- **Key settings**: **Add as Prompt Section** (on by default). See [Character colors and stats](../characters/colors-and-stats.md).
+- **Key settings**: **Add as Prompt Section** (on by default). **Change outfits and forms from the story** (off by default, under **Wardrobe**) lets it switch your persona to the matching outfit or form from the persona's wardrobe when the story changes their clothes or transforms them, the way the Character Tracker does for characters (see [Dress a character with the wardrobe](../characters/creating-and-editing-characters.md)). **Persona fields** has a switch for **Status**, **Status bars**, **RPG pools**, **Outfit** and **Custom fields**. **Status** and **Status bars** are on by default, the others off. **RPG pools** tracks HP, MP and the other pools from your persona's Roleplay Stats in each chat, starting from the values on the persona; attributes stay as set there. **Outfit** is a short line about what your persona wears, separate from the wardrobe. **Custom fields** takes one name per line under **Custom field names**; a chat without persona fields starts with these, and the agent fills them in. A field you turn off is left out of the agent's prompt, the trackers and the tracker state sent to prompts, in every chat. Values saved before stay and come back when you turn the field on again. See [Character colors and stats](../characters/colors-and-stats.md).
 
 ### Custom Tracker
 
@@ -322,7 +348,7 @@ Adds clickable "What will you do?" choice buttons after each reply, for a choose
 
 - **Phase**: Post-Processing.
 - **Where it works**: Roleplay.
-- **Key settings**: **Edit** to rewrite the choices and **Re-roll** to generate new ones. Turn on **Add CYOA choices to the message box instead of sending them** in **Settings → General → Input & Editing** to have clicked choices go into your message box.
+- **Key settings**: **Edit** to rewrite the choices and **Re-roll** to generate new ones. **Guided** opens a window where you type what the new choices should do, then re-rolls them to follow it. Turn on **Add CYOA choices to the message box instead of sending them** in **Settings → General → Input & Editing** to have clicked choices go into your message box.
 
 ### Storyboard
 
@@ -411,6 +437,22 @@ Adds a one-on-one match where both choices stay hidden until the reveal.
 - **Integration**: Conversation game package.
 - **Where it works**: Conversation.
 - **Key settings**: start it from the games picker or with `/rps`, then choose the opponent and a best-of-three, five or seven match. Installing or removing it needs a restart.
+
+### Blackjack
+
+Adds a Blackjack table against the house for Conversation characters.
+
+- **Integration**: Conversation game package.
+- **Where it works**: Conversation.
+- **Key settings**: start a table with `/blackjack` or from a character prompt, and enable **Blackjack** under **Chat Settings → Agents → Commands** so characters can start a game on their own. Installing it needs a restart. Removing it does not.
+
+### Wordle
+
+Adds a daily Wordle word race with Conversation characters.
+
+- **Integration**: Conversation game package.
+- **Where it works**: Conversation.
+- **Key settings**: start today's game with `/wordle`, and enable **Wordle** under **Chat Settings → Agents → Commands** so characters can start today's game on their own. Installing it needs a restart. Removing it does not.
 
 ## Related guides
 
