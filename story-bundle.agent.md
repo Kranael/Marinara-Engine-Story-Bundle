@@ -145,6 +145,7 @@ For extensions, read these neighbors as templates:
 - **TopBar labels** go through `useLocalizedUiText()` — the English label text therefore needs an en.json key (here: `navigation.topbar.storyBundles`).
 - **Detail surfaces are mutually exclusive:** every new `open*Detail` action must set all other detail IDs to `null` in `ui.store.ts` (and vice versa) + be added to `hasAnyDetailOpen`, `closeAllDetails`, `requestChatModeShortcut`.
 - **Register new tables:** every new `fileTable` must be added to `FILE_BACKED_TABLES` (`packages/server/src/db/file-table-rows.ts`), otherwise the file store throws `Unsupported table: <name>` on every insert/select (exactly what happened on the first story-bundle create — the error only surfaced on the actual API call, not at server start).
+- **Downgrade copy:** add the table to `SHARDED_TABLES` in `scripts/protect-launcher-data.mjs` too, otherwise a downgrade silently drops its rows (`launcher/format-guard` checks this).
 - **Cascade rules:** when a table references another via FK, a cascade rule must be added to `CASCADES` (`file-table-rows.ts`) so deleting the parent also deletes child rows.
 - **Styling:** only CSS variables (`var(--border)`, `var(--card)`, `var(--destructive)` …) + `mari-panel-gradient-surface mari-panel-gradient--<name>`; no hard-coded hex colors outside `globals.css`.
 - **data-testid:** every new component/interactive element gets one; catalog in `story-bundle.technical.md` § 5.

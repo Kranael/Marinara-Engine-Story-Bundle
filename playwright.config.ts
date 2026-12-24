@@ -46,9 +46,8 @@ const skippedOnPhones = {
 };
 
 export default defineConfig({
-  // Story Bundle Playwright suites live under tests/ (see regression:story-bundle).
-  testDir: ".",
-  testMatch: ["e2e/**/*.e2e.ts", "tests/**/*.test.ts"],
+  testDir: "./e2e",
+  testMatch: "**/*.e2e.ts",
   timeout: 60_000,
   expect: {
     timeout: 10_000,

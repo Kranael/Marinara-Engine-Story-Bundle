@@ -52,7 +52,7 @@
     "regression:security": "node ./scripts/pnpm-runner.mjs build:shared && node ./scripts/pnpm-runner.mjs regression:security:run",
     "regression:release": "node ./scripts/regressions/tooling/release-tag-version.regression.mjs",
     "regression:launcher-update": "node ./scripts/run-launcher-regressions.mjs",
-    "regression:story-bundle": "playwright test -c playwright.config.ts tests/story-bundle/tests/",
+    "regression:story-bundle": "playwright test -c playwright.story-bundle.config.ts",
     "smoke:ui": "playwright test -c playwright.config.ts --project=desktop-chromium --grep @smoke --workers=1",
     "smoke:production": "playwright test -c playwright.production.config.ts --workers=1",
     "test": "node ./scripts/check-windows-installer-layout.mjs && node ./scripts/pnpm-runner.mjs regression",

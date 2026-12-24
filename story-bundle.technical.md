@@ -609,7 +609,7 @@ dedicated pnpm script:
 pnpm regression:story-bundle   # all story-bundle tests (desktop + mobile)
 ```
 
-The script invokes `playwright test -c playwright.config.ts tests/story-bundle/tests/`
+The script invokes `playwright test -c playwright.story-bundle.config.ts`
 and starts the web servers (desktop 5178/7971, mobile 5179/7972) automatically
 via `config.webServer`. Current status: **246 passed** (123 tests × 2 projects).
 
@@ -663,9 +663,9 @@ Execution notes:
 - Playwright runs **headless** by default — no visible browser window opens.
   This is expected behavior (also in the VS Code Playwright extension). For a
   visible window append `--headed`:
-  `pnpm exec playwright test -c playwright.config.ts tests/story-bundle/tests/ --headed`
+  `pnpm exec playwright test -c playwright.story-bundle.config.ts --headed`
 - For watching the flows by eye, run the suite headed, one test at a time:
-  `pnpm exec playwright test -c playwright.config.ts tests/story-bundle/tests/ --headed --workers=1 --project=desktop-chromium`
+  `pnpm exec playwright test -c playwright.story-bundle.config.ts --headed --workers=1 --project=desktop-chromium`
 - The tests intentionally write nothing to stdout; a "The test case did not
   report any output" in the extension is therefore normal. The result is in the
   Test Explorer or the summary (`2 passed`).
