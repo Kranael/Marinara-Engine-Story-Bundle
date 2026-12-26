@@ -20,6 +20,7 @@ import {
   shouldSuppressUnknownModelParameters,
   type GenerationParameterSendMap,
   type ManagedGenerationParameterDefinition,
+  readChatRatingPolicy,
 } from "@marinara-engine/shared";
 import type { BaseLLMProvider } from "../llm/base-provider.js";
 import { createLLMProvider } from "../llm/provider-registry.js";
@@ -50,6 +51,7 @@ import { withConnectionFallbackProvider, type FallbackConnection } from "../llm/
 import type { GenerationFallbackNotifier } from "./fallback-notification.js";
 import { resolveKnownMaxOutputTokens } from "./output-token-limits.js";
 import { trimmedStringOrNull } from "../../utils/large-json.js";
+import { activeChatRatingPolicy } from "./content-rating-context.js";
 import type { DB } from "../../db/connection.js";
 import { createAgentsStorage } from "../storage/agents.storage.js";
 import { createConnectionsStorage } from "../storage/connections.storage.js";
@@ -126,6 +128,19 @@ export function resolveAgentConnectionRequest(args: {
   chatMetadata?: Record<string, unknown>;
   localSidecarAvailable: boolean;
 }): string | null | "skip-local-sidecar" {
+  // A rated chat's agents all run on the connection chosen for them at the start, or on the chat's Model when none
+  // was. Only the Illustrator prompt Model, itself a choice of this chat, still comes first.
+  const ratingPolicy = readChatRatingPolicy(args.chatMetadata);
+  if (ratingPolicy) {
+    return resolveAgentConnectionId({
+      requestedConnectionId:
+        (args.agentType === "illustrator"
+          ? trimmedStringOrNull(args.chatMetadata?.illustratorPromptConnectionId)
+          : null) ?? ratingPolicy.agentConnectionId,
+      defaultAgentConnectionId: null,
+      localSidecarAvailable: args.localSidecarAvailable,
+    });
+  }
   if (args.agentType !== "illustrator") {
     return resolveAgentConnectionId({
       requestedConnectionId: args.configuredConnectionId,
@@ -176,6 +191,8 @@ export async function resolveIllustratorPromptDefaultConnectionId(args: {
   db: DB;
   chatConnectionId: string | null | undefined;
 }): Promise<string | null> {
+  const ratingPolicy = await activeChatRatingPolicy(args.db);
+  if (ratingPolicy) return ratingPolicy.agentConnectionId ?? trimmedStringOrNull(args.chatConnectionId);
   const illustrator = await createAgentsStorage(args.db).getByType("illustrator");
   return (
     trimmedStringOrNull(illustrator?.connectionId) ??
@@ -807,7 +824,13 @@ export async function resolveAgentPipelineAgents({
   }
 
   // A saved row is a paid-by-default risk; the built-in model bills nothing, so it is never worth a warning.
-  if (defaultAgentConn && !isLocalSidecarConnectionId(defaultAgentConn.id) && defaultAgentConnectionAgents.length > 0) {
+  // Nor is a rated chat's agents connection: it was chosen for this chat, within what its rating allows.
+  if (
+    defaultAgentConn &&
+    !readChatRatingPolicy(chatMetadata) &&
+    !isLocalSidecarConnectionId(defaultAgentConn.id) &&
+    defaultAgentConnectionAgents.length > 0
+  ) {
     agentConnectionWarnings.push(
       buildDefaultAgentConnectionWarning({
         agentNames: defaultAgentConnectionAgents,

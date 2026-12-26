@@ -132,6 +132,7 @@ import { ChatRequestError } from "../chats/chat-request-error.js";
 import type { DB } from "../../db/connection.js";
 import { createChatSummaryEntries } from "../chat-summary/summary-entries.js";
 import { resolveChatCharacterIds, resolveEntryStateOverrides, type ChatsStorage } from "../chats/chat-records.js";
+import { withActiveContentFrame } from "../generation/content-rating-context.js";
 
 type TrackerWrapFormat = "xml" | "markdown" | "none";
 
@@ -191,11 +192,19 @@ function toPeekPromptMessages(messages: PeekMessage[]): Array<{ role: string; co
 
 export type PeekPromptBody = { messageId?: unknown; current?: unknown };
 
+/** Peek Prompt, with the content frame a rated chat sends first. A saved request already carries it. */
+export async function peekChatPrompt(...args: Parameters<typeof assemblePeekPrompt>) {
+  const preview = await assemblePeekPrompt(...args);
+  return preview.source === "cached"
+    ? preview
+    : { ...preview, messages: await withActiveContentFrame(args[0], preview.messages) };
+}
+
 /**
  * The prompt Peek Prompt shows for a chat. With Advanced Memory on, generation's own dry run assembles it, which
  * `previewAdvancedMemory` reaches for the route.
  */
-export async function peekChatPrompt(
+async function assemblePeekPrompt(
   db: DB,
   storage: ChatsStorage,
   chatId: string,

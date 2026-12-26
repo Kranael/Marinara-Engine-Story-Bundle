@@ -258,6 +258,7 @@ import {
   wrapConversationHistoryAndLastMessageInPlace,
   type DryRunPromptMessage,
 } from "./dry-run-prompt-wrapping.js";
+import { withActiveContentFrame } from "../content-rating-context.js";
 
 export type { DryRunFailure } from "./dry-run-connection.js";
 
@@ -1873,6 +1874,7 @@ export async function prepareDryRun(
 
   let advancedContext: Awaited<ReturnType<typeof prepareAdvancedMemoryContext>> | null = null;
   if (!advancedMemoryService) finalMessages = resolveAdvancedMemoryPrompt(finalMessages, advancedMemoryPlacements, {});
+  finalMessages = await withActiveContentFrame(db, finalMessages);
   try {
     if (advancedMemoryService) {
       advancedContext = await prepareAdvancedMemoryContext({

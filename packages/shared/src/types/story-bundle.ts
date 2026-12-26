@@ -3,6 +3,7 @@
 // ──────────────────────────────────────────────
 import type { AvatarCrop } from "./avatar-crop.js";
 import type { StoryBundleGameModeFields } from "./story-bundle-game.js";
+import type { ContentRating } from "../utils/content-rating.js";
 
 /**
  * A Scenario is only a starting situation: a title, an opening chat message,
@@ -53,6 +54,10 @@ export interface StoryBundle extends StoryBundleGameModeFields {
   presetIds: string[];
   /** IDs of agents pre-configured for this story bundle. */
   agentIds: string[];
+  /** SFW or NSFW for the whole world. `null` until the user rates the bundle; an unrated bundle cannot be started. */
+  rating: ContentRating | null;
+  /** Extra lines for the content frame every request of this world starts with. */
+  ratingNote: string;
   /** Starting-situation scenarios that can be selected as the first RP message. */
   scenarios: StoryBundleScenario[];
   createdAt: string;

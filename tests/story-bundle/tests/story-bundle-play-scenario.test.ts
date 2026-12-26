@@ -23,6 +23,18 @@ import { HomePage } from "../../pages/home.page.js";
 import { StoryBundlesPanelPage } from "../pages/story-bundles-panel.page.js";
 import { StoryBundleEditorPage } from "../pages/story-bundle-editor.page.js";
 import { StoryBundleAPI } from "../helpers/story-bundle-api.js";
+import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
+import { createTestConnection, deleteTestConnection, type TestConnection } from "../helpers/start-connection.js";
+
+let startConnection: TestConnection;
+
+test.beforeEach(async ({ page }) => {
+  startConnection = await createTestConnection(page);
+});
+
+test.afterEach(async ({ page }) => {
+  await deleteTestConnection(page, startConnection);
+});
 
 test.describe("Story Bundle Play — Scenario First Message", () => {
   test("picking a scenario shows its opening message in the chat after Play", async ({ page }) => {
@@ -46,6 +58,8 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
       await editor.waitFor();
 
       await editor.playButton.click();
+
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       const scenarioCard = page.getByTestId("story-bundle-rp-scenario-tavern-start");
@@ -81,6 +95,8 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
       await editor.waitFor();
 
       await editor.playButton.click();
+
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       const customButton = page.getByTestId("story-bundle-rp-custom-scenario-button");
@@ -120,6 +136,8 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
       await editor.waitFor();
 
       await editor.playButton.click();
+
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       const scenarioCard = page.getByTestId("story-bundle-rp-scenario-cancel-start");
@@ -153,6 +171,8 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
       await editor.waitFor();
 
       await editor.playButton.click();
+
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       const wizardCancel = page.getByTestId("story-bundle-rp-wizard-cancel");
       await expect(wizardCancel).toBeVisible();
       await wizardCancel.click();

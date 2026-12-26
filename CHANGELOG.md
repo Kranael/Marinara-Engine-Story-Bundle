@@ -9,6 +9,9 @@ This file is the release-notes source of truth for Marinara Engine. Reuse these 
 - Story Bundle line: merged upstream v2.5.2; the Story Bundle Playwright suite now runs next to upstream's `e2e/` layout (`pnpm regression:story-bundle`).
 - Story Bundle line: merged upstream v2.5.4. Story Bundle archives keep the flat persona format, so personas survive export and import now that Marinara stores them as character cards.
 
+- Story Bundles have a content rating, SFW or NSFW, for the whole world. Starting a bundle asks for its main, agents and fallback connection and offers only what the rating allows: NSFW never runs on a Claude, ChatGPT or Grok subscription or Anthropic's API, SFW never on a connection billed per use. The server refuses a blocked connection before anything is saved or sent. Bundles without a rating ask for one at the next start; existing chats stay as they are until you rate them.
+- Every request of a rated chat starts with standard rules for its rating, which you can edit, plus optional lines from the bundle. `{{rating}}` and `{{isNsfw}}` are available in prompts, lorebooks and agent prompts.
+
 ## [2.5.4] - 2026-12-20
 
 ### Before you update

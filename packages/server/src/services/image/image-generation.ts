@@ -379,9 +379,10 @@ async function generateImageResult(
   baseUrl: string,
   apiKey: string,
   serviceHint: string,
-  request: ImageGenRequest,
+  requested: ImageGenRequest,
   target?: GalleryImageTarget,
 ): Promise<ImageGenResult | SavedImageGenResult> {
+  const request = { ...requested, negativePrompt: ratedNegativePrompt(requested.negativePrompt) };
   const resolvedSource = resolveImageBackend(source, baseUrl, serviceHint, request.model);
   const normalizedBaseUrl = normalizeImageUrl(baseUrl);
   const editError = imageEditValidationError(
@@ -704,6 +705,7 @@ export function removeSavedImageFromDisk(filePath: string): void {
 }
 
 import type { StagedGalleryImage } from "@marinara-engine/shared";
+import { ratedNegativePrompt } from "../generation/content-rating-context.js";
 
 /** Noodle's staged images, inside the gallery folder so a promotion is a rename. */
 const NOODLE_STAGING_FOLDER = ".staging/noodle";

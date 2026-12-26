@@ -1,3 +1,4 @@
+import type { ChatRatingPolicy } from "@marinara-engine/shared";
 import { useCallback, useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -236,6 +237,7 @@ export function useCreateGame() {
       connectionId?: string;
       promptPresetId?: string;
       chatId?: string;
+      ratingPolicy?: ChatRatingPolicy;
     }) => api.post<CreateGameResponse>("/game/create", data),
     onSuccess: (res) => {
       store.getState().setActiveGame(res.gameId, res.sessionChat.id, null);

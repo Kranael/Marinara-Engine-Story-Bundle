@@ -66,6 +66,9 @@ export interface BundleManifest {
   presetIds: string[];
   agents: BundleManifestAgentRef[];
   scenarios: BundleManifestScenario[];
+  /** Absent in archives written before bundles carried a rating; import then takes an "nsfw" from `gameConfig`. */
+  rating?: "sfw" | "nsfw" | null;
+  ratingNote?: string;
   gameConfig: StoryBundleGameConfig | null;
   assetSelection: StoryBundleAssetSelection | null;
 }

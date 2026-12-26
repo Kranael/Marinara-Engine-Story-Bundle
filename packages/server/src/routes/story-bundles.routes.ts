@@ -7,7 +7,12 @@ import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { createStoryBundleSchema, storyBundleIdParamsSchema, updateStoryBundleSchema } from "@marinara-engine/shared";
+import {
+  createStoryBundleSchema,
+  isContentRating,
+  storyBundleIdParamsSchema,
+  updateStoryBundleSchema,
+} from "@marinara-engine/shared";
 import type { StoryBundle, StoryBundleScenario } from "@marinara-engine/shared";
 import { createStoryBundlesStorage } from "../services/storage/story-bundles.storage.js";
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
@@ -118,6 +123,8 @@ export function serializeBundle(row: Record<string, unknown>): StoryBundle {
     agentIds: parseJsonArray(row.agentIds),
     scenarios: parseScenarioArray(row.scenarios),
     partyCharacterIds: parseJsonArray(row.partyCharacterIds),
+    rating: isContentRating(row.rating) ? row.rating : null,
+    ratingNote: (row.ratingNote as string) ?? "",
     gameConfig: parseJsonObject(row.gameConfig) as StoryBundle["gameConfig"],
     gameAssetSelection: parseJsonObject(row.gameAssetSelection) as StoryBundle["gameAssetSelection"],
     createdAt: row.createdAt as string,

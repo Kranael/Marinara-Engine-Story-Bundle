@@ -8,6 +8,7 @@ import {
   MAX_PINNED_MODELS,
   connectionAccountFolder,
   connectionBilling,
+  contentRatingConflict,
   isAccountCatalogAnchor,
   CHAT_MODEL_OVERRIDE_KEY,
   CHAT_RECENT_MODELS_KEY,
@@ -47,6 +48,7 @@ import { logger } from "../../lib/logger.js";
 import { localModels } from "../sidecar/local-models.js";
 import { createLocalSidecarGenerationConnection } from "../generation/local-sidecar-generation-connection.js";
 import { LOCAL_SIDECAR_CONNECTION_ID } from "@marinara-engine/shared";
+import { activeChatRatingPolicy, assertConnectionFitsActiveChat } from "../generation/content-rating-context.js";
 
 type ConnectionDefaultCategory =
   "image_generation" | "video_generation" | "audio_generation" | "audio" | "decision" | "language";
@@ -557,6 +559,8 @@ export function createConnectionsStorage(db: DB) {
   >(
     row: T,
   ) => {
+    // The one place every language key passes: a rated chat never gets one its rating rules out.
+    await assertConnectionFitsActiveChat(db, row);
     await syncAccountBudget(db, row);
     const keyed = withDecryptedKey(row);
     // A decision Model speaks the protocol of its Connection's vendor (resolveDecisionConnection).
@@ -652,6 +656,8 @@ export function createConnectionsStorage(db: DB) {
 
     /** Get the language connection used after a main generation failure. */
     async getFallbackForMain() {
+      const policy = await activeChatRatingPolicy(db);
+      if (policy) return policy.fallbackConnectionId ? this.getWithKey(policy.fallbackConnectionId) : null;
       const rows = await db
         .select()
         .from(apiConnections)
@@ -665,6 +671,9 @@ export function createConnectionsStorage(db: DB) {
 
     /** Get the connection marked as default for agents (with decrypted key). */
     async getDefaultForAgents() {
+      // A rated chat brings its own agents connection; without one its agents use the chat's Model.
+      const policy = await activeChatRatingPolicy(db);
+      if (policy) return policy.agentConnectionId ? this.getWithKey(policy.agentConnectionId) : null;
       // The built-in model has no row to flag: while it is the agents default and has a model, it answers as one,
       // exactly as `getDefault()` does for Main and as agent runs resolve it (#5539). A stale row flag loses.
       if (localModels.chat.getConfig().useAsAgentsDefault && localModels.chat.getConfiguredModelRef() !== null) {
@@ -685,6 +694,8 @@ export function createConnectionsStorage(db: DB) {
 
     /** Get the language connection used after an agent generation failure. */
     async getFallbackForAgents() {
+      const policy = await activeChatRatingPolicy(db);
+      if (policy) return policy.fallbackConnectionId ? this.getWithKey(policy.fallbackConnectionId) : null;
       const rows = await db
         .select()
         .from(apiConnections)
@@ -1479,7 +1490,11 @@ export function createConnectionsStorage(db: DB) {
         db,
         rows.filter((r: any) => isChatProvider(r.provider)),
       );
-      return Promise.all(available.map((r: any) => withKey(r)));
+      const policy = await activeChatRatingPolicy(db);
+      const allowed = policy
+        ? available.filter((r: any) => contentRatingConflict(r, policy.rating) === null)
+        : available;
+      return Promise.all(allowed.map((r: any) => withKey(r)));
     },
 
     /** `keepChatPicks`: chats that use this Model keep it as a catalog pick on a sibling Model (unstar). */

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { chatRatingPolicySchema } from "./story-bundle.schema.js";
 import { TTS_VOICE_MAX_LENGTH } from "../types/tts.js";
 import { GAME_COMBAT_STYLE_ID_PATTERN } from "../types/game.js";
 import { TACTICAL_BATTLEFIELD_SIZES, TERRAIN_DATA } from "../features/tactical-combat/types.js";
@@ -414,6 +415,8 @@ export const gameRouteSetupConfigSchema = z.object({
 
 export const gameRouteCreateGameSchema = z.object({
   name: z.string().min(1).max(200),
+  /** The rating and connections of the Story Bundle the game starts from. */
+  ratingPolicy: chatRatingPolicySchema.optional(),
   setupConfig: gameRouteSetupConfigSchema,
   preferences: z.string().max(5000).default(""),
   shareLabels: z

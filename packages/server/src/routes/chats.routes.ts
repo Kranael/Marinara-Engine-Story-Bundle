@@ -30,6 +30,7 @@ import {
   MAX_CHAT_VARIABLES,
   MAX_CHAT_VARIABLE_VALUE_LENGTH,
   validateChatVariableName,
+  chatRatingMetadata,
   createChatSchema,
   createMessageSchema,
   mariReplyIdsSchema,
@@ -591,7 +592,7 @@ export async function chatsRoutes(app: FastifyInstance) {
   });
 
   app.post("/", chatResourceRequestOptions, async (req, reply) => {
-    const { playerCardId, ...parsedInput } = createChatSchema.parse(req.body);
+    const { playerCardId, ratingPolicy, ...parsedInput } = createChatSchema.parse(req.body);
     const player = await playerCardWrite(app.db, req.body, playerCardId);
     if ("error" in player) return reply.status(400).send({ error: player.error });
     const input = { ...parsedInput, ...player.fields };
@@ -616,6 +617,10 @@ export async function chatsRoutes(app: FastifyInstance) {
       }),
     );
     if (!chat) return chat;
+    if (ratingPolicy) {
+      await storage.patchMetadata(chat.id, chatRatingMetadata(ratingPolicy));
+      chat = (await storage.getById(chat.id)) ?? chat;
+    }
     // No Model picked: the chat follows Main. Without this flag generation treats the empty id as a deleted Model.
     if (!input.connectionId) {
       await storage.patchMetadata(chat.id, { [CHAT_FOLLOWS_MAIN_KEY]: true });

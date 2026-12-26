@@ -6,6 +6,7 @@ import {
 } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { logger } from "../../lib/logger.js";
+import { activeChatRatingPolicy } from "../generation/content-rating-context.js";
 import { createAppSettingsStorage } from "./app-settings.storage.js";
 
 export const DEFAULT_FEATURE_MODEL_CONNECTIONS: FeatureModelConnections = {
@@ -23,6 +24,8 @@ export const DEFAULT_FEATURE_MODEL_CONNECTIONS: FeatureModelConnections = {
 
 /** The stored choices with defaults filled in. A missing or unreadable value is the defaults. */
 export async function readFeatureModelConnections(db: DB): Promise<FeatureModelConnections> {
+  // These choices are global. A rated chat answers with its own connections instead.
+  if (await activeChatRatingPolicy(db)) return DEFAULT_FEATURE_MODEL_CONNECTIONS;
   const raw = await createAppSettingsStorage(db).get(FEATURE_MODEL_CONNECTIONS_SETTINGS_KEY);
   if (!raw) return DEFAULT_FEATURE_MODEL_CONNECTIONS;
   try {

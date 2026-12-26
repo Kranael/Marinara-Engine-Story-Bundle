@@ -38,6 +38,9 @@ export function createStoryBundlesStorage(db: DB) {
         agentIds: JSON.stringify(input.agentIds ?? []),
         scenarios: JSON.stringify(input.scenarios ?? []),
         partyCharacterIds: JSON.stringify(input.partyCharacterIds ?? []),
+        // As in migrateStoryBundleRatingRow: an old setup's "sfw" was filled in by the editor, never chosen.
+        rating: input.rating ?? (input.gameConfig?.rating === "nsfw" ? "nsfw" : null),
+        ratingNote: input.ratingNote ?? "",
         gameConfig: input.gameConfig != null ? JSON.stringify(input.gameConfig) : null,
         gameAssetSelection: input.gameAssetSelection != null ? JSON.stringify(input.gameAssetSelection) : null,
         createdAt: timestamp,
@@ -69,6 +72,8 @@ export function createStoryBundlesStorage(db: DB) {
           ...(data.partyCharacterIds !== undefined && {
             partyCharacterIds: JSON.stringify(data.partyCharacterIds),
           }),
+          ...(data.rating !== undefined && { rating: data.rating }),
+          ...(data.ratingNote !== undefined && { ratingNote: data.ratingNote }),
           ...(data.gameConfig !== undefined && {
             gameConfig: data.gameConfig != null ? JSON.stringify(data.gameConfig) : null,
           }),

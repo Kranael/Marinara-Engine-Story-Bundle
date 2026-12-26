@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { chatRatingPolicySchema } from "./story-bundle.schema.js";
 import { partialInput } from "../utils/zod-input.js";
 import { musicPlayerSourceSchema } from "../utils/music-player-source.js";
 import { pendingSpatialTransitionSchema } from "./spatial-context.schema.js";
@@ -69,6 +70,8 @@ export const createChatSchema = z.object({
   playerCardId: z.string().min(1).nullable().optional(),
   promptPresetId: z.string().nullable().default(null),
   connectionId: z.string().nullable().default(null),
+  /** Set when the chat starts from a rated Story Bundle, so it is never without its rating, not even for a moment. */
+  ratingPolicy: chatRatingPolicySchema.optional(),
 });
 
 export const createMessageSchema = z.object({

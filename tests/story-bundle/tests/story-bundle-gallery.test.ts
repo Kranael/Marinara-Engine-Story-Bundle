@@ -19,6 +19,8 @@ import { StoryBundleGalleryPage } from "../pages/story-bundle-gallery.page.js";
 import { DeleteStoryBundleDialogPage } from "../pages/delete-story-bundle-dialog.page.js";
 import { importStoryBundleFixture } from "../helpers/story-bundle-fixture.js";
 import { StoryBundleAPI } from "../helpers/story-bundle-api.js";
+import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
+import { createTestConnection, deleteTestConnection } from "../helpers/start-connection.js";
 
 const DATA_DIR = path.resolve(import.meta.dirname, "..", "data");
 
@@ -133,12 +135,14 @@ test.describe("Story Bundle Gallery — Actions", () => {
   test("Play from the gallery starts a roleplay and shows the success toast", async ({ page }) => {
     const api = new StoryBundleAPI(page);
     const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title);
+    const startConnection = await createTestConnection(page);
     let chatId: string | null = null;
 
     try {
       const gallery = await openGallery(page);
       await gallery.clickCard(bundle.name);
       await gallery.playButton().click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
       await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
@@ -151,6 +155,7 @@ test.describe("Story Bundle Gallery — Actions", () => {
       if (chatId) {
         await page.request.delete(`/api/chats/${chatId}?force=true`);
       }
+      await deleteTestConnection(page, startConnection);
       await api.delete(bundle.id);
     }
   });

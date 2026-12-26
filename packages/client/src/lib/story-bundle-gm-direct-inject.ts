@@ -17,11 +17,10 @@ import { getStoryBundleNpcCharacterIds, getStoryBundlePartyCharacterIds } from "
 import { useCreateGame, useGameSetup } from "../hooks/use-game";
 import { useCharacters } from "../hooks/use-characters";
 import { useUpdateChatMetadata } from "../hooks/use-chats";
-import { useConnections } from "../hooks/use-connections";
-import { getPreferredConnectionId } from "./connection-filters";
 import { useChatStore } from "../stores/chat.store";
 import { useUIStore } from "../stores/ui.store";
 import { useGameModeStore } from "../stores/game-mode.store";
+import { useStoryBundleStartStore, type StoryBundleStartConnections } from "../stores/story-bundle-start.store";
 
 /**
  * Map a bundle's frozen `gameConfig` + character/lorebook assignments into the
@@ -46,7 +45,7 @@ export function buildGameSetupConfigFromBundle(bundle: StoryBundle, personaId: s
     difficulty: gameConfig?.difficulty || "Normal",
     playerGoals: gameConfig?.playerGoals ?? "",
     gmMode: gameConfig?.gmMode ?? "standalone",
-    rating: gameConfig?.rating ?? "sfw",
+    rating: bundle.rating ?? gameConfig?.rating ?? "sfw",
     combatStyle: gameConfig?.combatStyle,
     gameWorldMapMode: gameConfig?.gameWorldMapMode,
     // Blank means "no preference" — the game setup default (English) applies.
@@ -178,7 +177,6 @@ export function useDirectInjectStoryBundle() {
   const createGame = useCreateGame();
   const gameSetup = useGameSetup();
   const updateChatMetadata = useUpdateChatMetadata();
-  const { data: connections } = useConnections();
   const { data: characters } = useCharacters();
   const [step, setStep] = useState<DirectInjectStep | null>(null);
 
@@ -186,17 +184,18 @@ export function useDirectInjectStoryBundle() {
     async (
       bundle: StoryBundle,
       personaId: string | null,
+      connections: StoryBundleStartConnections,
       openingGuideOverride?: string | null,
     ): Promise<DirectInjectResult> => {
-      const setupConfig = buildGameSetupConfigFromBundle(bundle, personaId);
-      const conns = (connections ?? []) as Array<{ id: string; isDefault?: boolean | string }>;
-      const connectionId = getPreferredConnectionId(conns) ?? undefined;
+      const { connectionId, ratingPolicy } = connections;
+      const setupConfig = buildGameSetupConfigFromBundle({ ...bundle, rating: ratingPolicy.rating }, personaId);
 
       setStep("creating");
       const { gameId, sessionChat } = await createGame.mutateAsync({
         name: bundle.name,
         setupConfig,
         connectionId,
+        ratingPolicy,
         promptPresetId: setupConfig.promptPresetId ?? undefined,
       });
 
@@ -233,7 +232,7 @@ export function useDirectInjectStoryBundle() {
 
       return { gameId, sessionChatId: sessionChat.id };
     },
-    [createGame, gameSetup, updateChatMetadata, connections, characters],
+    [createGame, gameSetup, updateChatMetadata, characters],
   );
 
   const reset = useCallback(() => setStep(null), []);
@@ -252,11 +251,21 @@ export function useStartStoryBundleAdventure() {
   const { t } = useTranslation();
   const { start, reset, step, isStarting } = useDirectInjectStoryBundle();
   const [pendingBundle, setPendingBundle] = useState<StoryBundle | null>(null);
+  const [startConnections, setStartConnections] = useState<StoryBundleStartConnections | null>(null);
 
   /** Click 1 — "Start Adventure" on the Bundle Card. */
   const requestStart = useCallback(
-    (bundle: StoryBundle) => {
+    async (bundle: StoryBundle) => {
+      const connections = await useStoryBundleStartStore.getState().chooseConnections({
+        bundleId: bundle.id,
+        bundleName: bundle.name,
+        mode: "game",
+        rating: bundle.rating,
+        ratingNote: bundle.ratingNote,
+      });
+      if (!connections) return;
       reset();
+      setStartConnections(connections);
       setPendingBundle(bundle);
     },
     [reset],
@@ -267,9 +276,9 @@ export function useStartStoryBundleAdventure() {
   /** Click 2 — the wizard's final Scenario step confirmed persona + opening-guide override. */
   const confirmPersona = useCallback(
     async (personaId: string | null, openingGuideOverride: string | null) => {
-      if (!pendingBundle) return null;
+      if (!pendingBundle || !startConnections) return null;
       try {
-        return await start(pendingBundle, personaId, openingGuideOverride);
+        return await start(pendingBundle, personaId, startConnections, openingGuideOverride);
       } catch (err) {
         console.error("[directInjectStoryBundle]", err);
         toast.error(t("storyBundles.gmFailed", "Failed to start the game from this story bundle."));
@@ -278,7 +287,7 @@ export function useStartStoryBundleAdventure() {
         setPendingBundle(null);
       }
     },
-    [pendingBundle, start, t],
+    [pendingBundle, startConnections, start, t],
   );
 
   return {

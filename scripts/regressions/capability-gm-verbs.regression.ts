@@ -846,10 +846,14 @@ assert.deepEqual(
 // The map routes (#10341) remove two: /game/map/generate and /game/map/move no longer write their whole
 // pre-read metadata back through updateMetadata; each patches only gameMap, gameMaps, activeGameMapId,
 // gameJournal and gameNpcs through the queued patchMetadata.
+// The Story Bundle content rating adds two: chats.routes.ts writes chatRatingMetadata() on a new chat, and
+// roleplay-dm-command-runtime.ts copies inheritedChatRating() to a new DM. Both commit only contentRating,
+// contentRatingNote, ratingAgentConnectionId and ratingFallbackConnectionId, under the reserved `content` and
+// `rating` namespaces; story-bundles/content-rating.regression.ts checks that their keys stay reserved.
 assert.equal(
   unreadableWriteCalls,
-  20,
-  `chat-metadata writes this sweep cannot read statically changed: expected 20, found ${unreadableWriteCalls}. ` +
+  22,
+  `chat-metadata writes this sweep cannot read statically changed: expected 22, found ${unreadableWriteCalls}. ` +
     "This count is a boundary marker, not a budget, so do not simply edit the number to match. Read the " +
     "call this added by hand — the sites are listed below — and decide what it writes: if it commits a key " +
     "under a namespace that is not already in ENGINE_OWNED_METADATA_KEY_PREFIXES, add that namespace (or " +

@@ -102,6 +102,24 @@ The first tab holds the bundle's identity:
   individually or all at once.
 - **Bundle ID** — shown read-only for reference.
 
+### Content rating
+
+Every bundle is rated **SFW** or **NSFW**. The rating decides two things for every chat started from it:
+
+- **Which connections it may use.** An NSFW world never uses a Claude, ChatGPT or Grok subscription or Anthropic's
+  API. An SFW world uses subscriptions and local models only, so harmless stories don't spend money per request.
+  Pictures, speech and embeddings are not part of this rule.
+- **Which rules are sent first.** Each request starts with the standard text for the rating. **Edit the SFW rules** /
+  **Edit the NSFW rules** changes that text for all worlds with the rating; **Extra rules for this world** adds lines
+  for one bundle.
+
+A badge shows the rating in the panel, the gallery, and on the chats started from the bundle. The gallery can filter
+by it. Bundles saved before ratings existed show **Not rated** and ask for one at the next start, unless their GM
+Settings already said NSFW.
+
+In prompts, lorebooks and agent prompts, `{{rating}}` is `sfw` or `nsfw` and `{{isNsfw}}` is `true` or `false`, for
+example `{{#if isNsfw}}…{{/if}}`.
+
 ### Description tab
 
 Write an optional description for the bundle. The description supports HTML
@@ -188,6 +206,15 @@ editor header, or the panel:
 - **CONVO** — start a conversation-mode chat.
 - **GM** — start a Game Mode session.
 
+### Choose the connections
+
+Each start first asks which connections the world runs on: **Main model**, **Agents and summaries**, and **Fallback if
+one fails**. Only connections the rating allows are offered, and your last choice for that rating is filled in. The
+choice belongs to the new chat; your global agent and fallback settings stay as they are and are not used by it.
+
+You can change it later under **Content rating** in the chat's settings. If the chat's model no longer fits the
+rating, sending stops before anything is saved or sent, and a message names the connection.
+
 ### Start a roleplay (RP)
 
 Playing turns the bundle into a fresh roleplay chat. You can start from three
@@ -205,7 +232,7 @@ What happens when you play:
    of the new chat (a custom scenario is turned into an AI-generated opening
    message).
 2. A new roleplay chat is created with the bundle's characters, persona,
-   prompt preset, and your first active connection.
+   prompt preset, and the connections you chose.
 3. The bundle's lorebooks and agents are activated on the chat.
 4. If the selected preset has configurable variables, a choice dialog opens
    where you pick an option for each variable before you start writing.

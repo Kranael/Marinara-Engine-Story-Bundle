@@ -29,6 +29,7 @@ import {
   type WardrobeSpriteLink,
   type PersonaWardrobeChoices,
   type MusicPlayerSource,
+  readChatRatingPolicy,
 } from "@marinara-engine/shared";
 import {
   resolveAgentConnectionParameters,
@@ -885,7 +886,13 @@ export async function resolveRetryAgents(args: {
   }
 
   // A saved row is a paid-by-default risk; the built-in model bills nothing, so it is never worth a warning.
-  if (defaultAgentConn && !isLocalSidecarConnectionId(defaultAgentConn.id) && defaultAgentConnectionAgents.length > 0) {
+  // Nor is a rated chat's agents connection: it was chosen for this chat, within what its rating allows.
+  if (
+    defaultAgentConn &&
+    !readChatRatingPolicy(chatMeta) &&
+    !isLocalSidecarConnectionId(defaultAgentConn.id) &&
+    defaultAgentConnectionAgents.length > 0
+  ) {
     warnings.push(
       buildDefaultAgentConnectionWarning({
         agentNames: defaultAgentConnectionAgents,

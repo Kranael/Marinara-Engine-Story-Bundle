@@ -43,6 +43,9 @@ import { HOME_CHAT_MODE_ACCENTS } from "../../lib/home-chat-mode-style";
 import { StoryBundleDescription } from "./StoryBundleDescription";
 import { StoryBundleMetadata } from "./StoryBundleMetadata";
 import { StoryBundleGameConfigForm } from "./StoryBundleGameConfigForm";
+import { StoryBundleRatingForm } from "./StoryBundleRatingForm";
+import { useStoryBundleStartStore, type StoryBundleStartConnections } from "../../stores/story-bundle-start.store";
+import type { ContentRating } from "@marinara-engine/shared";
 import { StoryBundleCharacters } from "./StoryBundleCharacters";
 import { StoryBundlePersonas } from "./StoryBundlePersonas";
 import { StoryBundleLorebooks } from "./StoryBundleLorebooks";
@@ -87,6 +90,7 @@ type TabId = (typeof TABS)[number]["id"];
 
 /** Draft snapshot captured when Play is clicked (Click 1), consumed once the wizard confirms (Click 2). */
 interface PendingPlayDraft extends StoryBundleRpStartBundle {
+  start: StoryBundleStartConnections;
   name: string;
   characterIds: string[];
   lorebookIds: string[];
@@ -167,6 +171,8 @@ export function StoryBundleEditor() {
   const [excludedAssetFolders, setExcludedAssetFolders] = useState<string[]>([]);
   const [scenarios, setScenarios] = useState<StoryBundleScenario[]>([]);
   const [gameConfig, setGameConfig] = useState<StoryBundleGameConfig | null>(null);
+  const [rating, setRating] = useState<ContentRating | null>(null);
+  const [ratingNote, setRatingNote] = useState("");
   const [previewDescription, setPreviewDescription] = useState(true);
   const [activeTab, setActiveTab] = useState<TabId>("metadata");
   const [saving, setSaving] = useState(false);
@@ -220,6 +226,7 @@ export function StoryBundleEditor() {
       setExcludedAssetFolders(bundle.gameAssetSelection?.excludedFolders ?? []);
       setScenarios(bundle.scenarios ?? []);
       setGameConfig(bundle.gameConfig ?? null);
+      setRatingNote(bundle.ratingNote ?? "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bundle?.id]);
@@ -234,11 +241,17 @@ export function StoryBundleEditor() {
     setAvatarCrop((bundle.avatarCrop as unknown as Record<string, unknown>) ?? null);
   }, [bundle?.imagePath, bundle?.avatarCrop]);
 
+  // The start dialog can rate an unrated bundle and saves that at once, so the saved rating is mirrored the same way.
+  useEffect(() => {
+    if (bundle) setRating(bundle.rating ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bundle?.id, bundle?.rating]);
+
   /** Sets one gameConfig field, filling in the schema-required remaining
    * gameConfig fields with the same defaults DirectInject already falls back to
    * (Normal / standalone / sfw) the first time a creator touches this form. */
   const updateGameConfigField = useCallback(
-    <K extends "genre" | "setting" | "tone" | "rating" | "language">(field: K, value: StoryBundleGameConfig[K]) => {
+    <K extends "genre" | "setting" | "tone" | "language">(field: K, value: StoryBundleGameConfig[K]) => {
       setGameConfig(
         (prev) =>
           ({
@@ -305,7 +318,11 @@ export function StoryBundleEditor() {
   const scenariosDirty = bundle ? JSON.stringify(scenarios) !== JSON.stringify(bundle.scenarios ?? []) : false;
   const avatarCropDirty = bundle ? JSON.stringify(avatarCrop) !== JSON.stringify(bundle.avatarCrop ?? null) : false;
   const gameConfigDirty = bundle ? JSON.stringify(gameConfig) !== JSON.stringify(bundle.gameConfig ?? null) : false;
+  const ratingDirty = bundle ? rating !== (bundle.rating ?? null) : false;
+  const ratingNoteDirty = bundle ? ratingNote !== (bundle.ratingNote ?? "") : false;
   const isDirty =
+    ratingDirty ||
+    ratingNoteDirty ||
     nameDirty ||
     descriptionDirty ||
     commentDirty ||
@@ -349,7 +366,11 @@ export function StoryBundleEditor() {
         partyCharacterIds?: string[];
         gameAssetSelection?: { excludedFolders: string[] } | null;
         gameConfig?: StoryBundleGameConfig | null;
+        rating?: ContentRating | null;
+        ratingNote?: string;
       } = {};
+      if (ratingDirty) payload.rating = rating;
+      if (ratingNoteDirty) payload.ratingNote = ratingNote;
       if (nameDirty) payload.name = name.trim();
       if (descriptionDirty) payload.description = description || null;
       if (avatarCropDirty) payload.avatarCrop = avatarCrop;
@@ -394,6 +415,12 @@ export function StoryBundleEditor() {
     partyCharacterIdsDirty,
     assetSelectionDirty,
     scenariosDirty,
+    gameConfigDirty,
+    gameConfig,
+    ratingDirty,
+    rating,
+    ratingNoteDirty,
+    ratingNote,
     updateMutation,
     name,
     description,
@@ -417,8 +444,10 @@ export function StoryBundleEditor() {
   // preset/party change should be honored, not silently dropped.
   const handleStartGm = useCallback(() => {
     if (!bundle) return;
-    requestStartGm({
+    void requestStartGm({
       ...bundle,
+      rating,
+      ratingNote,
       name: name.trim() || bundle.name,
       characterIds,
       partyCharacterIds,
@@ -440,16 +469,27 @@ export function StoryBundleEditor() {
     agentIds,
     scenarios,
     excludedAssetFolders,
+    rating,
+    ratingNote,
     requestStartGm,
   ]);
 
-  const handlePlay = useCallback(() => {
+  const handlePlay = useCallback(async () => {
     if (!bundle || playing) return;
+    const start = await useStoryBundleStartStore.getState().chooseConnections({
+      bundleId: bundle.id,
+      bundleName: name.trim() || bundle.name,
+      mode: "roleplay",
+      rating,
+      ratingNote,
+    });
+    if (!start) return;
     // Play what the user sees: use the current editor draft rather than the
     // last saved server state, so unsaved changes (e.g. a freshly added
     // preset) are honored when starting the roleplay. Snapshotted here so
     // the wizard's later confirm can't race a live edit to these fields.
     setPendingPlayDraft({
+      start,
       id: bundle.id,
       name: name.trim() || bundle.name,
       characterIds,
@@ -459,7 +499,19 @@ export function StoryBundleEditor() {
       agentIds,
       scenarios,
     });
-  }, [bundle, playing, name, characterIds, personaIds, lorebookIds, presetIds, agentIds, scenarios]);
+  }, [
+    bundle,
+    playing,
+    name,
+    characterIds,
+    personaIds,
+    lorebookIds,
+    presetIds,
+    agentIds,
+    scenarios,
+    rating,
+    ratingNote,
+  ]);
 
   const handleConfirmPlay = useCallback(
     async (
@@ -479,13 +531,13 @@ export function StoryBundleEditor() {
           );
         }
 
-        const conns = (connections ?? []) as Array<{ id: string; isDefault?: boolean | string }>;
         const chat = await createChat.mutateAsync({
           name: draft.name,
           mode: "roleplay",
           characterIds: draft.characterIds,
           personaId,
-          connectionId: getPreferredConnectionId(conns) ?? undefined,
+          connectionId: draft.start.connectionId,
+          ratingPolicy: draft.start.ratingPolicy,
           promptPresetId: draft.presetId,
         });
 
@@ -570,7 +622,7 @@ export function StoryBundleEditor() {
         setPendingPlayDraft(null);
       }
     },
-    [pendingPlayDraft, connections, createChat, updateChatMetadata, generate, qc, t],
+    [pendingPlayDraft, createChat, updateChatMetadata, generate, qc, t],
   );
 
   // Start a Conversation chat from this bundle's current draft: persona,
@@ -579,8 +631,10 @@ export function StoryBundleEditor() {
   // silently dropped, same as GM.
   const handleStartConvo = useCallback(() => {
     if (!bundle) return;
-    requestStartConvo({
+    void requestStartConvo({
       ...bundle,
+      rating,
+      ratingNote,
       name: name.trim() || bundle.name,
       characterIds,
       personaIds,
@@ -588,7 +642,7 @@ export function StoryBundleEditor() {
       presetIds,
       agentIds,
     });
-  }, [bundle, name, characterIds, personaIds, lorebookIds, presetIds, agentIds, requestStartConvo]);
+  }, [bundle, name, characterIds, personaIds, lorebookIds, presetIds, agentIds, rating, ratingNote, requestStartConvo]);
 
   const handleDelete = useCallback(async () => {
     if (!storyBundleDetailId || !bundle) return;
@@ -741,6 +795,12 @@ export function StoryBundleEditor() {
                   avatarCrop={avatarCrop}
                   onAvatarCropChange={setAvatarCrop}
                 />
+                <StoryBundleRatingForm
+                  rating={rating}
+                  onRatingChange={setRating}
+                  note={ratingNote}
+                  onNoteChange={setRatingNote}
+                />
                 <StoryBundleGameConfigForm
                   genre={gameConfig?.genre ?? ""}
                   onGenreChange={(value) => updateGameConfigField("genre", value)}
@@ -748,8 +808,6 @@ export function StoryBundleEditor() {
                   onSettingChange={(value) => updateGameConfigField("setting", value)}
                   tone={gameConfig?.tone ?? ""}
                   onToneChange={(value) => updateGameConfigField("tone", value)}
-                  rating={gameConfig?.rating ?? "sfw"}
-                  onRatingChange={(value) => updateGameConfigField("rating", value)}
                   language={gameConfig?.language ?? ""}
                   onLanguageChange={(value) => updateGameConfigField("language", value)}
                   characters={assignedCharactersForGeneration}

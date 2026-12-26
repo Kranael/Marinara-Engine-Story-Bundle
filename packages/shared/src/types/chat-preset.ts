@@ -82,6 +82,11 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "appliedChatPresetId",
   // The story-bundle origin is per-chat identity, never reusable setup.
   "storyBundleId",
+  // So are its rating and the connections chosen for it at the start.
+  "contentRating",
+  "ratingAgentConnectionId",
+  "ratingFallbackConnectionId",
+  "contentRatingNote",
   "branchName",
   "branchParentChatId",
   "branchParentMessageId",

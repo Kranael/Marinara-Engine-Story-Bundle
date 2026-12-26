@@ -27,6 +27,7 @@ import {
   type RPGStatsConfig,
   type ResolveMacroOptions,
   type WrapFormat,
+  readChatRatingPolicy,
 } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { loadLorebookIncludes, processLorebooks, type LorebookScanResult } from "../lorebook/index.js";
@@ -60,6 +61,7 @@ import {
   readPersonaFields,
   type PersonaFields as StoredPersonaFields,
 } from "@marinara-engine/shared";
+import { parseChatRatingMetadata } from "../generation/content-rating-context.js";
 
 /** A persona card row read as its fields (null when missing). */
 const personaFieldsOrNull = <T extends Parameters<typeof readPersonaFields>[0]>(row: T | null) =>
@@ -1139,6 +1141,7 @@ export async function buildPromptMacroContext(input: BuildPromptMacroContextInpu
     lastInput: input.lastInput,
     chatId: input.chatId,
     model: input.model,
+    contentRating: chat ? (readChatRatingPolicy(parseChatRatingMetadata(chat.metadata))?.rating ?? null) : null,
     reasoning: input.reasoning,
     lastGenerationType: input.lastGenerationType,
     idleDuration: input.idleDuration,

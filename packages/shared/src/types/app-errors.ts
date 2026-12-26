@@ -4,6 +4,7 @@
 import type { RequestTimeoutKey } from "../constants/request-timeouts.js";
 import { REQUEST_TIMEOUTS } from "../constants/request-timeouts.js";
 import { isJsonRecord } from "../utils/json-record.js";
+import { CONTENT_RATING_CONFLICTS, type ContentRatingConflict } from "../utils/content-rating.js";
 
 /** What was being generated when the time limit ran out; picks the sentence the user reads. */
 export const GENERATION_TIMEOUT_TASKS = ["text", "imagePrompt", "image", "sprite", "video"] as const;
@@ -16,6 +17,11 @@ export interface AppErrorParamsByCode {
     task: GenerationTimeoutTask;
     /** The Settings → Request timeouts row that raises this limit, when there is one. */
     setting?: RequestTimeoutKey;
+  };
+  /** A rated chat would have used a connection its rating rules out; nothing was sent. */
+  content_rating_connection_blocked: {
+    connection: string;
+    conflict: ContentRatingConflict;
   };
 }
 
@@ -45,6 +51,12 @@ export function readAppError(body: unknown): AppErrorInfo | null {
         ...(validSetting ? { setting: setting as RequestTimeoutKey } : {}),
       },
     };
+  }
+  if (body.code === "content_rating_connection_blocked") {
+    const { connection, conflict } = params;
+    if (typeof connection !== "string") return null;
+    const known = CONTENT_RATING_CONFLICTS.find((entry) => entry === conflict);
+    return known ? { code: "content_rating_connection_blocked", params: { connection, conflict: known } } : null;
   }
   return null;
 }

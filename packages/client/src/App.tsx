@@ -45,6 +45,7 @@ import {
   selectSettingsShown,
   useUIStore,
 } from "./stores/ui.store";
+import { useStoryBundleStartStore } from "./stores/story-bundle-start.store";
 import { normalizeUiStyleOverride } from "./lib/ui-style-overrides";
 import { useSidecarStore } from "./stores/sidecar.store";
 import { useDialogStore } from "./stores/dialog.store";
@@ -93,6 +94,11 @@ const VERSION_CHECK_INTERVAL_MS = 5 * 60_000;
 // until the browser's per-host connection pool is saturated (#5658).
 const VERSION_CHECK_TIMEOUT_MS = 10_000;
 const CLIENT_BUILD = formatRuntimeBuild(APP_VERSION, BUILD_COMMIT);
+const LazyStoryBundleStartConnectionsModal = lazy(() =>
+  import("./components/story-bundles/StoryBundleStartConnectionsModal").then((module) => ({
+    default: module.StoryBundleStartConnectionsModal,
+  })),
+);
 const LazyModalRenderer = lazy(() =>
   import("./components/layout/ModalRenderer").then((module) => ({ default: module.ModalRenderer })),
 );
@@ -539,6 +545,7 @@ export function App() {
   // holds still while one is on screen rather than drifting as if something changed.
   const fightOnScreen = useCombatScreenStore((state) => state.round !== null || state.tacticalShowing);
   const chatChromeTextColor = useUIStore((s) => s.chatChromeTextColor);
+  const startingStoryBundle = useStoryBundleStartStore((state) => state.request !== null);
   const hasModalOpen = useUIStore((s) => s.modal !== null);
   useRestartSheetFromOtherTabs();
   const restartModal = useUIStore((s) => (s.modal?.type === "server-restart" ? s.modal : null));
@@ -1417,6 +1424,11 @@ export function App() {
         )
       )}
       <AppDialogRenderer />
+      {startingStoryBundle && (
+        <Suspense fallback={null}>
+          <LazyStoryBundleStartConnectionsModal />
+        </Suspense>
+      )}
       <AppBannerHost />
       <div
         ref={toasterHostRef}

@@ -15,6 +15,8 @@ export * from "./utils/wardrobe.js";
 export * from "./utils/wardrobe-json.js";
 export * from "./utils/wardrobe-sprites.js";
 export * from "./utils/local-server-address.js";
+export * from "./utils/content-rating.js";
+export * from "./constants/content-frames.js";
 export * from "./utils/mari-editor-fields.js";
 export * from "./utils/game-character-name-match.js";
 export * from "./types/character-catalog.js";

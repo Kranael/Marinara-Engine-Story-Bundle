@@ -43,6 +43,8 @@ try {
 
   const source = await createStoryBundlesStorage(db).create({
     name: "Round trip",
+    rating: "nsfw",
+    ratingNote: "Alle Figuren sind über 30.",
     characterIds: [party.id, npc.id],
     partyCharacterIds: [party.id],
     personaIds: [persona.id],
@@ -53,6 +55,11 @@ try {
   const archivePath = join(dataDir, "bundle.storybundle");
   assert.equal(await buildBundleArchive(source.id, db, createWriteStream(archivePath)), true);
   const { bundle } = await unpackAndBootstrapBundle(archivePath, db);
+
+  assert.equal(bundle.rating, "nsfw");
+  assert.equal(bundle.ratingNote, "Alle Figuren sind über 30.");
+  // Connections are local to one install: a shared bundle must neither point into the void nor reveal the setup.
+  assert.equal(/connectionId/iu.test(JSON.stringify(bundle)), false);
 
   assert.equal(bundle.personaIds.length, 1);
   assert.notEqual(bundle.personaIds[0], persona.id, "import creates its own persona");

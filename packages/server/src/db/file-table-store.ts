@@ -12,7 +12,10 @@ import { takeRateLimitedSlot } from "../lib/log-rate-limit.js";
 import { inArray, isFileCondition, type FileCondition } from "./file-query.js";
 import { migrateLegacyNoodleAccountRow } from "./noodle-platform-migration.js";
 import { migrateLegacyNoodlePostAccessRow } from "./noodle-access-migration.js";
-import { migrateLegacyStoryBundleScenariosRow } from "./story-bundle-scenario-migration.js";
+import {
+  migrateLegacyStoryBundleScenariosRow,
+  migrateStoryBundleRatingRow,
+} from "./story-bundle-scenario-migration.js";
 import { migrateRetiredChatModeRow, RETIRED_CHAT_MODE_TABLES } from "./retired-chat-mode-migration.js";
 import { migrateLegacyPersonaRow, personaRowNeedsCardMigration } from "./persona-card-migration.js";
 import { isFileTable, type FileColumnValue } from "./file-schema.js";
@@ -432,7 +435,7 @@ export function migrateFileBackedRow(table: string, row: Row): Row {
   if (table === "noodle_posts") return migrateLegacyNoodlePostAccessRow(row);
   if ((RETIRED_CHAT_MODE_TABLES as readonly string[]).includes(table)) return migrateRetiredChatModeRow(row);
   if (table === "personas") return migrateLegacyPersonaRow(row);
-  if (table === "story_bundles") return migrateLegacyStoryBundleScenariosRow(row);
+  if (table === "story_bundles") return migrateStoryBundleRatingRow(migrateLegacyStoryBundleScenariosRow(row));
   return row;
 }
 

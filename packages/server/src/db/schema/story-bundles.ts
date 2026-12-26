@@ -20,6 +20,8 @@ export const storyBundles = fileTable("story_bundles", {
   agentIds: text("agent_ids"),
   scenarios: text("scenarios"),
   partyCharacterIds: text("party_character_ids"),
+  rating: text("rating"),
+  ratingNote: text("rating_note"),
   gameConfig: text("game_config"),
   gameAssetSelection: text("game_asset_selection"),
   createdAt: text("created_at").notNull(),

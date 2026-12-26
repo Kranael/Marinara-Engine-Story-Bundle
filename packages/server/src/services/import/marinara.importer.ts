@@ -12,6 +12,7 @@ import {
   type ChatImageGenerationRecord,
   type GalleryTagKind,
   withoutScheduleRunState,
+  isContentRating,
 } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { readGalleryTagPayload } from "../image/gallery-tag-payload.js";
@@ -1240,6 +1241,7 @@ async function importStoryBundle(data: unknown, db: DB) {
     presetIds?: unknown;
     agentIds?: unknown;
     scenarios?: unknown;
+    rating?: unknown;
     intros?: unknown;
     embeddedCharacters?: unknown;
     embeddedPersonas?: unknown;
@@ -1521,6 +1523,7 @@ async function importStoryBundle(data: unknown, db: DB) {
     presetIds: finalPresetIds,
     agentIds: finalAgentIds,
     scenarios: finalScenarios,
+    rating: isContentRating(d.rating) ? d.rating : null,
   });
   if (!result) {
     return { success: false, type: "marinara_story_bundle" as const, error: "Failed to create story bundle" };

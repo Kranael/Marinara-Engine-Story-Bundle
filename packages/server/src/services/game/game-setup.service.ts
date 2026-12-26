@@ -35,6 +35,7 @@ import {
   extractLeadingThinkingBlocks,
   gameRouteJsonRepairApplySchema,
   gameRouteGameStartSchema,
+  chatRatingMetadata,
 } from "@marinara-engine/shared";
 import { type StoredChatRecord, parseMeta, parseJSON, parseChatCharacterIds } from "./game-chat-records.js";
 import { createCharactersStorage } from "../storage/characters.storage.js";
@@ -571,7 +572,8 @@ export function createGameSetup(db: DB, getActiveGenerations: () => Map<string, 
         code: "overworld_locked",
       });
     }
-    const { name, connectionId, promptPresetId, chatId, preferences, shareLabels } = parsedCreateGameInput;
+    const { name, connectionId, promptPresetId, chatId, preferences, shareLabels, ratingPolicy } =
+      parsedCreateGameInput;
     const normalizedSpatialMapDraftOptions =
       parsedCreateGameInput.setupConfig.spatialMapDraftSize !== undefined ||
       parsedCreateGameInput.setupConfig.spatialMapTargetLocationCount !== undefined
@@ -830,6 +832,7 @@ export function createGameSetup(db: DB, getActiveGenerations: () => Map<string, 
     }
     await chats.updateMetadata(sessionChat.id, {
       ...sessionMeta,
+      ...(ratingPolicy ? chatRatingMetadata(ratingPolicy) : {}),
       gameId,
       gameSessionNumber: 1,
       gameSessionStatus: "setup",

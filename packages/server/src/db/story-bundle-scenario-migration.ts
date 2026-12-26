@@ -1,6 +1,24 @@
 type Row = Record<string, unknown>;
 
 /**
+ * The rating used to exist only inside the Game Mode setup. A bundle saved before it moved to the bundle takes it
+ * from there, but only "nsfw": the old editor filled in "sfw" by itself, so that value is no choice, and trusting it
+ * could send an NSFW world to a subscription. Everything else stays unrated until the user chooses. Idempotent: a
+ * row that has the column, even as null, is left alone.
+ */
+export function migrateStoryBundleRatingRow(row: Row): Row {
+  if ("rating" in row) return row;
+  const gameConfig = row.gameConfig ?? row.game_config;
+  if (typeof gameConfig !== "string") return row;
+  try {
+    const rating = (JSON.parse(gameConfig) as { rating?: unknown } | null)?.rating;
+    return rating === "nsfw" ? { ...row, rating } : row;
+  } catch {
+    return row;
+  }
+}
+
+/**
  * Story Bundle "Intros" were renamed to "Scenarios": `name`/`text` became
  * `title`/`openingMessage`, and an optional `imagePath`/`avatarCrop` pair was
  * added. Existing installs still hold rows written under the legacy `intros`

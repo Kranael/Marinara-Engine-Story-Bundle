@@ -21,6 +21,8 @@ import {
   type EntityRef,
   type AgentRef,
 } from "../helpers/story-bundle-entities.js";
+import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
+import { createTestConnection, deleteTestConnection, type TestConnection } from "../helpers/start-connection.js";
 
 /**
  * Story Bundle Happy Path — one suite, three mode tests.
@@ -149,6 +151,16 @@ async function cleanupAssembled(page: Page, assembled: AssembledBundle, chatId: 
   for (const agent of assembled.agents) await deleteAgent(page.request, agent.id);
 }
 
+let startConnection: TestConnection;
+
+test.beforeEach(async ({ page }) => {
+  startConnection = await createTestConnection(page);
+});
+
+test.afterEach(async ({ page }) => {
+  await deleteTestConnection(page, startConnection);
+});
+
 test.describe("Story Bundle Happy Path", () => {
   test("CONVO mode: one character starts a group conversation chat", async ({ page }) => {
     const assembled = await assembleStoryBundle(page, { withScenario: false });
@@ -157,6 +169,7 @@ test.describe("Story Bundle Happy Path", () => {
     try {
       const editor = await openEditorForBundle(page, assembled.bundle.name);
       await editor.convoButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
 
       // The picker modal appears (never auto-starts with all characters).
       const picker = new StoryBundleConvoCharacterPickerModalPage(page);
@@ -182,6 +195,7 @@ test.describe("Story Bundle Happy Path", () => {
     try {
       const editor = await openEditorForBundle(page, assembled.bundle.name);
       await editor.playButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
 
       // Persona step → Next → Scenario step → Surprise Me (the default).
       await page.getByTestId("story-bundle-rp-wizard-next").click();
@@ -206,6 +220,7 @@ test.describe("Story Bundle Happy Path", () => {
     try {
       const editor = await openEditorForBundle(page, assembled.bundle.name);
       await editor.gmButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();

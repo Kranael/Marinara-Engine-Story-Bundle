@@ -28,6 +28,7 @@ import {
   gameRouteRegenerateSessionLorebookSchema,
   gameRouteRegenerateSessionConclusionSchema,
   gameRouteUpdateCampaignProgressionSchema,
+  inheritedChatRating,
 } from "@marinara-engine/shared";
 import { withWorldLock, loadGameWorld } from "./game-world.service.js";
 import {
@@ -356,6 +357,7 @@ export function createGameSessions(
         const updatedNewMeta: Record<string, unknown> = {
           ...parseMeta(newChat.metadata),
           ...sessionMeta,
+          ...inheritedChatRating(prevMeta),
           ...(carriedInventory.length > 0 ? { gameInventory: carriedInventory } : {}),
           // The items the Game Master invented come along while anyone still holds them: one nothing
           // holds is never read again. Without the ruleset to read them they are kept as saved, by the

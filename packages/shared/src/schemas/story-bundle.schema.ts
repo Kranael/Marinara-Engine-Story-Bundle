@@ -7,6 +7,17 @@ import { GAME_COMBAT_STYLE_ID_PATTERN } from "../types/game.js";
 const nonEmptyIdSchema = z.string().min(1);
 const storyBundleNameSchema = z.string().trim().min(1, "Title is required").max(200);
 
+/** The world's content rating. `null` means the user has not rated the bundle yet; it cannot be started until then. */
+export const contentRatingSchema = z.enum(["sfw", "nsfw"]);
+
+/** The rating a chat is created with, and the connections picked for it in the start dialog. */
+export const chatRatingPolicySchema = z.object({
+  rating: contentRatingSchema,
+  agentConnectionId: z.string().min(1).nullable().default(null),
+  fallbackConnectionId: z.string().min(1).nullable().default(null),
+  note: z.string().max(4000).nullable().optional(),
+});
+
 export const storyBundleScenarioSchema = z.object({
   id: nonEmptyIdSchema,
   title: z.string().trim().min(1, "Scenario title is required").max(200),
@@ -26,7 +37,7 @@ export const storyBundleGameConfigSchema = z.object({
   difficulty: z.string(),
   playerGoals: z.string(),
   gmMode: z.enum(["standalone", "character"]),
-  rating: z.enum(["sfw", "nsfw"]),
+  rating: contentRatingSchema,
   // Built-in or client-registered combat style id (see GameCombatStyle).
   combatStyle: z.string().regex(GAME_COMBAT_STYLE_ID_PATTERN).optional(),
   gameWorldMapMode: z.enum(["standard", "hierarchical"]).optional(),
@@ -61,6 +72,8 @@ export const createStoryBundleSchema = z.object({
   agentIds: z.array(z.string()).optional(),
   scenarios: z.array(storyBundleScenarioSchema).optional(),
   partyCharacterIds: z.array(z.string()).optional(),
+  rating: contentRatingSchema.nullable().optional(),
+  ratingNote: z.string().max(4000).optional(),
   gameConfig: storyBundleGameConfigSchema.nullable().optional(),
   gameAssetSelection: storyBundleAssetSelectionSchema.nullable().optional(),
 });
@@ -81,6 +94,8 @@ export const updateStoryBundleSchema = z.object({
   agentIds: z.array(z.string()).optional(),
   scenarios: z.array(storyBundleScenarioSchema).optional(),
   partyCharacterIds: z.array(z.string()).optional(),
+  rating: contentRatingSchema.nullable().optional(),
+  ratingNote: z.string().max(4000).optional(),
   gameConfig: storyBundleGameConfigSchema.nullable().optional(),
   gameAssetSelection: storyBundleAssetSelectionSchema.nullable().optional(),
 });

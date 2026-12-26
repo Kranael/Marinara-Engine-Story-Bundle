@@ -71,6 +71,7 @@ import { useGameRuleset } from "../../hooks/use-game-ruleset";
 import { isRulesetCombatFight } from "../../lib/ruleset-combat-bridge";
 import { resolvePersonaInlineNames } from "../../lib/inline-name-colors";
 import { ConnectionSection, type ChatConnectionOption } from "./sections/ConnectionSection";
+import { ContentRatingSection } from "./sections/ContentRatingSection";
 import { ConversationPromptSection } from "./sections/ConversationPromptSection";
 import { FunctionCallingSection } from "./sections/FunctionCallingSection";
 import { GameExtraPromptSection } from "./sections/GameExtraPromptSection";
@@ -1857,6 +1858,13 @@ export function ChatSettingsDrawer({
             contextBudget={gameContextBudget}
             isGame={isGame}
             onConnectionChange={setConnection}
+          />
+
+          <ContentRatingSection
+            chatId={chat.id}
+            connectionId={chat.connectionId ?? null}
+            metadata={metadata}
+            connections={chatGenerationConnectionsList}
           />
 
           {/* Roleplay prompt preset */}

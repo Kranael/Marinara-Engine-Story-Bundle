@@ -120,6 +120,7 @@ import {
   trackerSectionsForAgentTypes,
   type TrackerContextSections,
 } from "./agent-tracker-context.js";
+import { rememberedContentRating } from "../generation/content-rating-context.js";
 
 // Kept exported from here: regressions and older callers import it from the executor.
 export { compactGameStateForAgentContext } from "./agent-tracker-context.js";
@@ -412,6 +413,7 @@ export function buildAgentPromptMacroContext(
       : null,
     lastInput: latestUserMessage ? value(latestUserMessage.content) : "",
     chatId: value(context.chatId),
+    contentRating: rememberedContentRating(),
     idleDuration: context.idleDuration,
     timeZone: context.timeZone,
     characterProfiles: context.characters.map((character) => ({

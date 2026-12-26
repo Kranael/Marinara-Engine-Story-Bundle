@@ -147,6 +147,8 @@ import { LibraryFolderActions } from "../ui/LibraryFolderHeader";
 import { Button, IconButton } from "../ui/Button";
 import { handleMenuKeyDown, MenuItems } from "../ui/Popover";
 import { Input } from "../ui/Input";
+import { isContentRating } from "@marinara-engine/shared";
+import { ContentRatingBadge } from "../story-bundles/ContentRatingBadge";
 
 // Opened from a menu only, so it loads on first use instead of weighing on the AppShell chunk.
 const CharacterScheduleManagerModal = lazy(async () => ({
@@ -1731,6 +1733,10 @@ export function ChatSidebar() {
               </span>
             )}
           </div>
+
+          {isContentRating(chat.metadata?.contentRating) && (
+            <ContentRatingBadge rating={chat.metadata.contentRating} testId={`chat-rating-badge-${chat.id}`} />
+          )}
 
           {/* Last-activity time — conversation chats only */}
           {relativeTime && (

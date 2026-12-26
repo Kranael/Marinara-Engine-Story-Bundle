@@ -14,6 +14,7 @@ import { useStoryBundleActions } from "../../hooks/use-story-bundle-actions";
 import { useUIStore } from "../../stores/ui.store";
 import { showPromptDialog } from "../../lib/app-dialogs";
 import { cn } from "../../lib/utils";
+import { ContentRatingBadge } from "../story-bundles/ContentRatingBadge";
 
 export function StoryBundlesPanel() {
   const { t } = useTranslation();
@@ -157,6 +158,7 @@ export function StoryBundlesPanel() {
                       {bundle.comment ? bundle.comment : new Date(bundle.createdAt).toLocaleDateString()}
                     </div>
                   </div>
+                  <ContentRatingBadge rating={bundle.rating} testId={`story-bundle-rating-badge-${bundle.id}`} />
                   {/* Row action pill (visible on hover / always on mobile) */}
                   <div className="absolute right-2 top-1/2 flex shrink-0 -translate-y-1/2 items-center gap-0.5 rounded-lg bg-[var(--sidebar)] px-1 py-0.5 opacity-0 shadow-sm ring-1 ring-[var(--border)] transition-opacity group-hover:opacity-100 max-md:opacity-100">
                     <button

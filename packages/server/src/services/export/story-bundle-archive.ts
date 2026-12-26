@@ -326,6 +326,8 @@ export async function gatherBundleArchiveSources(bundleId: string, db: DB): Prom
     presetIds: bundle.presetIds,
     agents: manifestAgents,
     scenarios: manifestScenarios,
+    rating: bundle.rating,
+    ratingNote: bundle.ratingNote,
     gameConfig: bundle.gameConfig,
     assetSelection: bundle.gameAssetSelection,
   };

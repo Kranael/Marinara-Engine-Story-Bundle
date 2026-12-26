@@ -17,6 +17,8 @@ import { StoryBundleEditorPage } from "../pages/story-bundle-editor.page.js";
 import { StoryBundlePresetsTabPage } from "../pages/story-bundle-presets-tab.page.js";
 import { importStoryBundleFixture } from "../helpers/story-bundle-fixture.js";
 import { StoryBundleAPI } from "../helpers/story-bundle-api.js";
+import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
+import { createTestConnection, deleteTestConnection, type TestConnection } from "../helpers/start-connection.js";
 
 const DATA_DIR = path.resolve(import.meta.dirname, "..", "data");
 
@@ -39,6 +41,16 @@ async function openEditorForBundle(page: Parameters<typeof importStoryBundleFixt
 
   return { bundle, editor };
 }
+
+let startConnection: TestConnection;
+
+test.beforeEach(async ({ page }) => {
+  startConnection = await createTestConnection(page);
+});
+
+test.afterEach(async ({ page }) => {
+  await deleteTestConnection(page, startConnection);
+});
 
 test.describe("Story Bundle Presets — Positive", () => {
   test("presets tab renders with search and random buttons", async ({ page }) => {
@@ -104,6 +116,7 @@ test.describe("Story Bundle Presets — Positive", () => {
     // (no full wizard). The modal uses a generic role="dialog" since
     // ChoiceSelectionModal does not expose dedicated data-testid attributes.
     await editor.playButton.click();
+    await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
     await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
     // The "Configure Preset Variables" dialog should appear directly
@@ -170,6 +183,7 @@ test.describe("Story Bundle Presets — Positive", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
       // The "Configure Preset Variables" dialog should appear directly
@@ -232,6 +246,7 @@ test.describe("Story Bundle Presets — Positive", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
       // The "Configure Preset Variables" dialog should appear directly
@@ -312,6 +327,7 @@ test.describe("Story Bundle Presets — Positive", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       // Step 1: the scenario pick dialog appears first.

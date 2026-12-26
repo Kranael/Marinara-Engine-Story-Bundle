@@ -49,12 +49,16 @@ import { sortBasicPanelItems } from "../../lib/panel-sort";
 import { sanitizeStoryBundleDescription } from "../../lib/story-bundle-html";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { useUIStore, type ResourcePanelSort } from "../../stores/ui.store";
+import { ContentRatingBadge } from "./ContentRatingBadge";
 
 const galleryToolbarFieldClass = "mari-chrome-field h-10 w-full text-[0.75rem] md:h-9";
 const galleryToolbarButtonClass =
   "mari-chrome-control mari-chrome-control--primary h-10 min-h-10 min-w-0 px-3 text-[0.75rem]";
 const galleryNewBundleButtonClass =
   "mari-panel-gradient-button mari-panel-gradient--story-bundles h-10 min-h-10 min-w-0 px-3 text-[0.75rem]";
+
+const RATING_FILTERS = ["all", "sfw", "nsfw", "unrated"] as const;
+type RatingFilter = (typeof RATING_FILTERS)[number];
 
 /** Strip HTML tags so the raw description text is searchable and previewable. */
 function stripHtmlTags(html: string): string {
@@ -120,6 +124,11 @@ function StoryBundleGalleryDetailCard({
               <BookMarked size="2.5rem" />
             </div>
           )}
+          <ContentRatingBadge
+            rating={bundle.rating}
+            testId="story-bundle-gallery-detail-rating"
+            className="absolute right-3 top-3 px-2 py-1 text-[0.6875rem]"
+          />
         </div>
 
         <div className="space-y-4 p-5">
@@ -274,6 +283,7 @@ export function StoryBundleGalleryView() {
   const setSort = useUIStore((s) => s.setStoryBundleGallerySort);
 
   const [search, setSearch] = useState("");
+  const [ratingFilter, setRatingFilter] = useState<RatingFilter>("all");
   const [creating, setCreating] = useState(false);
   const { data: bundles, isLoading } = useStoryBundles();
   const createMutation = useCreateStoryBundle();
@@ -312,8 +322,12 @@ export function StoryBundleGalleryView() {
 
   const filteredCards = useMemo(() => {
     const query = parseCardLibrarySearchQuery(search);
-    return cards.filter((card) => matchesCardLibrarySearch(toSearchDocument(card.bundle), query));
-  }, [cards, search]);
+    return cards.filter(
+      (card) =>
+        (ratingFilter === "all" || (card.bundle.rating ?? "unrated") === ratingFilter) &&
+        matchesCardLibrarySearch(toSearchDocument(card.bundle), query),
+    );
+  }, [cards, search, ratingFilter]);
 
   const selectedCard = useMemo(
     () => filteredCards.find((card) => card.bundle.id === selectedId) ?? null,
@@ -509,6 +523,24 @@ export function StoryBundleGalleryView() {
         </div>
       </div>
 
+      <div className="flex flex-wrap gap-1.5 px-3 pt-3 md:px-6" role="group" aria-label={t("contentRating.label")}>
+        {RATING_FILTERS.map((value) => (
+          <button
+            key={value}
+            type="button"
+            data-testid={`story-bundle-gallery-rating-filter-${value}`}
+            aria-pressed={ratingFilter === value}
+            onClick={() => setRatingFilter(value)}
+            className={cn(
+              "mari-chrome-control mari-chrome-control--compact px-3 py-1 text-xs",
+              ratingFilter === value && "mari-chrome-control--selected",
+            )}
+          >
+            {t(value === "all" ? "contentRating.filter.all" : `contentRating.badge.${value}`)}
+          </button>
+        ))}
+      </div>
+
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_28.8rem] lg:gap-0 xl:grid-cols-[minmax(0,1.1fr)_33.6rem]">
         <section
           ref={galleryListScrollRef}
@@ -583,6 +615,11 @@ export function StoryBundleGalleryView() {
                             <BookMarked size="1.5rem" className="sm:h-8 sm:w-8" />
                           </div>
                         )}
+                        <ContentRatingBadge
+                          rating={bundle.rating}
+                          testId={`story-bundle-gallery-rating-${bundle.id}`}
+                          className="absolute right-2 top-2"
+                        />
                       </div>
 
                       <div className="flex min-w-0 flex-1 flex-col gap-2 p-3 sm:gap-3 sm:p-4">

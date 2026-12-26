@@ -1,5 +1,6 @@
 import { rollParsedDice } from "./dice-notation.js";
 import { escapeRegExp } from "./escape-regexp.js";
+import type { ContentRating } from "./content-rating.js";
 import { MAX_DECISION_CLIPS, MAX_DECISION_MEDIA_WITHIN, MAX_DECISION_PICTURES } from "../constants/agent-activation.js";
 
 export interface MacroContext {
@@ -46,6 +47,8 @@ export interface MacroContext {
   chatId?: string;
   /** Model name (for {{model}}) */
   model?: string;
+  /** The chat's content rating (for {{rating}} and {{isNsfw}}); unset for a chat without one. */
+  contentRating?: ContentRating | null;
   /**
    * Reasoning level this request runs with (for {{reasoning}}): `low` to `max`, or `off` when thinking stays off.
    * `off` reads as false in `{{#if reasoning}}`, so a block can follow whether the model thinks at all.
@@ -684,6 +687,16 @@ export const SUPPORTED_MACROS: readonly SupportedMacroDefinition[] = [
     description: "Current reasoning level (low, medium, high, xhigh, max), or off; off is false in {{#if reasoning}}",
   },
   { category: "Context", syntax: "{{chatId}}", description: "Current chat ID" },
+  {
+    category: "Context",
+    syntax: "{{rating}}",
+    description: "The world's content rating, sfw or nsfw; empty in a chat without one",
+  },
+  {
+    category: "Context",
+    syntax: "{{isNsfw}}",
+    description: "true in an NSFW world, otherwise false, for {{#if isNsfw}} blocks",
+  },
   { category: "Context", syntax: "{{lastGenerationType}}", description: "Current generation type label" },
   { category: "Context", syntax: "{{idle_duration}}", description: "Time since the last chat activity" },
   { category: "Context", syntax: "{{agent::TYPE}}", description: "Cached output for an agent or tracker type" },
@@ -1654,6 +1667,11 @@ function resolveConditionalOperand(raw: string, ctx: MacroContext, options: Reso
     }
     case "chatid":
       return ctx.chatId ?? "";
+    case "rating":
+      return ctx.contentRating ?? "";
+    // Empty reads as false in a bare {{#if isNsfw}}, as "off" does for reasoning.
+    case "isnsfw":
+      return ctx.contentRating === "nsfw" ? "true" : "false";
     case "description":
       return ctx.characterFields?.description ?? "";
     case "personality":
@@ -2472,6 +2490,8 @@ const PLAN_FIXED_OPERAND_NAMES = new Set([
   "model",
   "reasoning",
   "chatid",
+  "rating",
+  "isnsfw",
   "description",
   "personality",
   "backstory",
@@ -3685,6 +3705,8 @@ export function resolveMacros(template: string, ctx: MacroContext, options: Reso
   result = result.replace(/\{\{model\}\}/gi, ctx.model ?? "");
   result = result.replace(/\{\{(reasoning)\}\}/gi, (match, name: string) => readReasoningMacro(ctx, name) ?? match);
   result = result.replace(/\{\{chatId\}\}/gi, ctx.chatId ?? "");
+  result = result.replace(/\{\{rating\}\}/gi, ctx.contentRating ?? "");
+  result = result.replace(/\{\{isNsfw\}\}/gi, ctx.contentRating === "nsfw" ? "true" : "false");
   result = result.replace(/\{\{lastGenerationType\}\}/gi, ctx.lastGenerationType ?? "");
   result = result.replace(/\{\{idle_duration\}\}/gi, ctx.idleDuration ?? "");
   // A card ID macro is the card's name, or with a field selector that field, its macros read as that card (#9907).

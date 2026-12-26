@@ -21,6 +21,8 @@ import {
   resolveSceneSummaryPrompt,
   SCENE_SUMMARY_PROMPT_SETTINGS_KEY,
   errorMessage,
+  inheritedChatRating,
+  readChatRatingPolicy,
 } from "@marinara-engine/shared";
 import type {
   SceneCreateRequest,
@@ -296,7 +298,12 @@ export function createSceneSessions(db: DB) {
     const starredProfile = await chatPresetsStorage.getActive("roleplay");
     if (starredProfile && !starredProfile.isDefault) {
       await chatPresetsStorage.applyToChat(starredProfile.id, sceneChat.id, {
-        connectionId: connectionId ?? starredProfile.settings.connectionId ?? origin.connectionId ?? null,
+        // A rated chat's scene stays on that chat's Model: the profile's may be one the rating rules out.
+        connectionId:
+          connectionId ??
+          (readChatRatingPolicy(originMetadata) ? null : starredProfile.settings.connectionId) ??
+          origin.connectionId ??
+          null,
         ...(selectedPresetId && { promptPresetId: selectedPresetId }),
       });
     }
@@ -326,6 +333,7 @@ export function createSceneSessions(db: DB) {
       ...(origin.chat
         ? { sceneOriginChatId: origin.chat.id }
         : { scenePackageOrigin: origin.packageOrigin, ...(packageData ? { scenePackageData: packageData } : {}) }),
+      ...inheritedChatRating(originMetadata),
       sceneInitiatorCharId: initiatorCharId,
       sceneDescription: plan.description,
       sceneScenario: plan.scenario,
@@ -728,6 +736,7 @@ export function createSceneSessions(db: DB) {
       await chats.updateMetadata(newChat.id, {
         ...parseMetadata(newChat),
         ...buildRoleplayForkMetadata(sceneMeta),
+        ...inheritedChatRating(sceneMeta),
       });
 
       const copiedMessages: Array<{

@@ -25,6 +25,7 @@ import { importCharacter, importPersona, importLorebookPayload, importPreset } f
 import { serializeBundle } from "../../routes/story-bundles.routes.js";
 import {
   BUNDLE_MANIFEST_FORMAT,
+  isContentRating,
   type BundleManifest,
   type StoryBundle,
   type StoryBundleScenario,
@@ -324,6 +325,8 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
       agentIds: manifest.agents.map((agent) => agent.id),
       scenarios,
       partyCharacterIds,
+      rating: isContentRating(manifest.rating) ? manifest.rating : null,
+      ratingNote: typeof manifest.ratingNote === "string" ? manifest.ratingNote.slice(0, 4000) : "",
       gameConfig: manifest.gameConfig,
       gameAssetSelection: manifest.assetSelection,
     });

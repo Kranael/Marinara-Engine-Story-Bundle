@@ -1132,6 +1132,12 @@ import {
   readChatModelOverride,
   resolveChatConnectionOrFallback,
 } from "./connection-resolution.js";
+import {
+  assertActiveChatConnectionsFit,
+  ContentRatingConnectionError,
+  runInChatRatingScope,
+  withRememberedContentFrame,
+} from "./content-rating-context.js";
 import { readJobFallback, visionCaptionSettings } from "./job-fallback.js";
 import { readFeatureModelConnections } from "../storage/feature-model-connections.js";
 import {
@@ -10294,7 +10300,9 @@ export function createGenerationRunner(
               onProgress: (job) =>
                 sendSseEvent(reply, { type: "advanced_memory_status", data: { chatId: input.chatId, job } }),
               toProviderMessages: (messages) =>
-                prepareProviderMessages(limitPastReasoningMetadata(toProviderMessages(messages), chatMeta)),
+                prepareProviderMessages(
+                  limitPastReasoningMetadata(withRememberedContentFrame(toProviderMessages(messages)), chatMeta),
+                ),
             });
             advancedPreparedProviderMessages = prepared.providerMessages;
             advancedMemoryReceipt = prepared.receipt;
@@ -10322,9 +10330,11 @@ export function createGenerationRunner(
           // Game continuation) resends that prompt with the reply so far and the results, so only
           // the model's own window bounds it, and it reserves room only for the tools it sends.
           const fitPromptForSend = async (
-            candidateMessages: ChatMessage[],
+            unframedMessages: ChatMessage[],
             followUp?: { tools: ChatOptions["tools"] },
           ): Promise<ChatMessage[]> => {
+            // Before the fit, so a rated world's content frame counts against the budget and shows in Peek Prompt.
+            const candidateMessages = withRememberedContentFrame(unframedMessages);
             if (advancedMemoryEnabled) {
               if (advancedMemoryReceipt)
                 await advancedMemory.validatePrepared(input.chatId, advancedSourceMessages, advancedMemoryReceipt);
@@ -17866,9 +17876,22 @@ export function createGenerationRunner(
     }
     // Built-in model requests made while this reply is prepared rank above everything else;
     // the context drops a level once the reply is written (see local-model-priority.ts).
-    return runWithLocalModelPriority("prepare", () =>
-      runWithRoomGeneration(policy, () => executeGeneration(input, output)),
-    );
+    return runInChatRatingScope(input.chatId, async () => {
+      // Before the turn saves the player's message: a blocked connection must leave the chat as it was.
+      try {
+        await assertActiveChatConnectionsFit(db, connections, input.connectionId || chat.connectionId);
+      } catch (error) {
+        if (!(error instanceof ContentRatingConnectionError)) throw error;
+        return rejectGenerationOutput(output, error.statusCode, {
+          error: error.message,
+          code: error.code,
+          params: error.params,
+        });
+      }
+      return runWithLocalModelPriority("prepare", () =>
+        runWithRoomGeneration(policy, () => executeGeneration(input, output)),
+      );
+    });
   };
 
   return runGeneration;

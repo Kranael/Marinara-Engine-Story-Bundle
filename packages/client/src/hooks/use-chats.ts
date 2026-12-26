@@ -1,3 +1,4 @@
+import type { ChatRatingPolicy } from "@marinara-engine/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import {
@@ -1155,6 +1156,8 @@ export function useCreateChat() {
       /** The player card from either library; the server files it by the card's library (#10015). */
       playerCardId?: string | null;
       promptPresetId?: string | null;
+      /** The rating and connections of the Story Bundle the chat starts from. */
+      ratingPolicy?: ChatRatingPolicy;
     }) => api.post<Chat>("/chats", data),
     onSuccess: (chat) => {
       if (chat) {

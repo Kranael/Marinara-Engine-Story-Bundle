@@ -91,9 +91,10 @@ test.describe("Story Bundle Editor Save — Positive", () => {
       const metadataTab = new StoryBundleMetadataTabPage(page);
       await metadataTab.waitFor();
 
-      // A bundle without a gameConfig gets one with the documented defaults
-      // the moment a creator touches the GM Settings form.
-      const nsfwButton = page.getByTestId("story-bundle-editor-gameconfig-rating-nsfw");
+      // The rating belongs to the bundle, not to its GM Settings; an unrated bundle has neither button pressed.
+      const nsfwButton = page.getByTestId("story-bundle-editor-rating-nsfw");
+      await expect(nsfwButton).toHaveAttribute("aria-pressed", "false");
+      await expect(page.getByTestId("story-bundle-editor-rating-sfw")).toHaveAttribute("aria-pressed", "false");
       await nsfwButton.click();
       await expect(nsfwButton).toHaveAttribute("aria-pressed", "true");
 
@@ -106,8 +107,11 @@ test.describe("Story Bundle Editor Save — Positive", () => {
 
       const response = await page.request.get(`/api/story-bundles/${bundle.id}`);
       expect(response.ok()).toBe(true);
-      const saved = (await response.json()) as { gameConfig?: { rating?: string; language?: string } | null };
-      expect(saved.gameConfig?.rating).toBe("nsfw");
+      const saved = (await response.json()) as {
+        rating?: string | null;
+        gameConfig?: { language?: string } | null;
+      };
+      expect(saved.rating).toBe("nsfw");
       expect(saved.gameConfig?.language).toBe("German");
 
       await expect(editor.saveButton).toBeDisabled({ timeout: 10_000 });

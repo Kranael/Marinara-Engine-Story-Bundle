@@ -13,13 +13,12 @@ import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { buildNarratorInstructionMessage } from "@marinara-engine/shared";
+import { buildNarratorInstructionMessage, type ContentRating } from "@marinara-engine/shared";
 import { useCreateChat, useUpdateChatMetadata, chatKeys } from "./use-chats";
-import { useConnections } from "./use-connections";
-import { getPreferredConnectionId } from "../lib/connection-filters";
 import { useDeleteStoryBundle } from "./use-story-bundles";
 import { useGenerate } from "./use-generate";
 import { useChatStore } from "../stores/chat.store";
+import { useStoryBundleStartStore, type StoryBundleStartConnections } from "../stores/story-bundle-start.store";
 import { showConfirmDialog } from "../lib/app-dialogs";
 import { api } from "../lib/api-client";
 import type { StoryBundleRpStartBundle } from "../components/story-bundles/StoryBundleRpStartModal";
@@ -32,6 +31,8 @@ export interface PlayableStoryBundle {
   lorebookIds: string[];
   presetIds: string[];
   agentIds: string[];
+  rating: ContentRating | null;
+  ratingNote: string;
   scenarios?: Array<{
     id: string;
     title: string;
@@ -47,6 +48,7 @@ interface PendingPlayBundle extends StoryBundleRpStartBundle {
   lorebookIds: string[];
   presetId: string | null;
   agentIds: string[];
+  start: StoryBundleStartConnections;
   onPlayed?: () => void;
 }
 
@@ -64,13 +66,21 @@ export function useStoryBundleActions() {
   const qc = useQueryClient();
   const createChat = useCreateChat();
   const updateChatMetadata = useUpdateChatMetadata();
-  const { data: connections } = useConnections();
   const deleteMutation = useDeleteStoryBundle();
   const { generate } = useGenerate();
 
   /** Click 1 — opens the Persona/Scenario wizard for this bundle's current (saved) fields. */
-  const requestPlay = useCallback((bundle: PlayableStoryBundle, options?: { onPlayed?: () => void }) => {
+  const requestPlay = useCallback(async (bundle: PlayableStoryBundle, options?: { onPlayed?: () => void }) => {
+    const start = await useStoryBundleStartStore.getState().chooseConnections({
+      bundleId: bundle.id,
+      bundleName: bundle.name,
+      mode: "roleplay",
+      rating: bundle.rating,
+      ratingNote: bundle.ratingNote,
+    });
+    if (!start) return;
     setPendingPlayBundle({
+      start,
       id: bundle.id,
       name: bundle.name,
       characterIds: bundle.characterIds ?? [],
@@ -103,14 +113,13 @@ export function useStoryBundleActions() {
           );
         }
 
-        const conns = (connections ?? []) as Array<{ id: string; isDefault?: boolean | string }>;
-
         const chat = await createChat.mutateAsync({
           name: bundle.name,
           mode: "roleplay",
           characterIds: bundle.characterIds,
           personaId,
-          connectionId: getPreferredConnectionId(conns) ?? undefined,
+          connectionId: bundle.start.connectionId,
+          ratingPolicy: bundle.start.ratingPolicy,
           promptPresetId: bundle.presetId,
         });
 
@@ -192,7 +201,7 @@ export function useStoryBundleActions() {
         setPendingPlayBundle(null);
       }
     },
-    [pendingPlayBundle, connections, createChat, updateChatMetadata, generate, qc, t],
+    [pendingPlayBundle, createChat, updateChatMetadata, generate, qc, t],
   );
 
   const exportBundle = useCallback(

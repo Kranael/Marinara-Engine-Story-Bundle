@@ -19,8 +19,20 @@ import { StoryBundlePresetsTabPage } from "../pages/story-bundle-presets-tab.pag
 import { importStoryBundleFixture } from "../helpers/story-bundle-fixture.js";
 import { StoryBundleAPI } from "../helpers/story-bundle-api.js";
 import { clickTopbarChats } from "../../../e2e/topbar-navigation";
+import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
+import { createTestConnection, deleteTestConnection, type TestConnection } from "../helpers/start-connection.js";
 
 const DATA_DIR = path.resolve(import.meta.dirname, "..", "data");
+
+let startConnection: TestConnection;
+
+test.beforeEach(async ({ page }) => {
+  startConnection = await createTestConnection(page);
+});
+
+test.afterEach(async ({ page }) => {
+  await deleteTestConnection(page, startConnection);
+});
 
 test.describe("Story Bundle Play — Positive", () => {
   test("row action pill on hover shows export and delete (play was removed)", async ({ page }) => {
@@ -81,6 +93,8 @@ test.describe("Story Bundle Play — Positive", () => {
     await editor.waitFor();
 
     await editor.playButton.click();
+
+    await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
     await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
     await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
@@ -121,6 +135,8 @@ test.describe("Story Bundle Play — Positive", () => {
     await editor.waitFor();
 
     await editor.playButton.click();
+
+    await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
     await page.getByTestId("story-bundle-rp-wizard-confirm").click();
     await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
 
@@ -197,6 +213,7 @@ test.describe("Story Bundle Play — Sidebar Image", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
       await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
@@ -316,6 +333,7 @@ test.describe("Story Bundle Play — Preset Loading", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
       await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
@@ -395,6 +413,8 @@ test.describe("Story Bundle Play — Preset Loading", () => {
       await editor.waitFor();
 
       await editor.playButton.click();
+
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
       await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
 
@@ -451,6 +471,7 @@ test.describe("Story Bundle Play — Preset Loading", () => {
 
       // Play directly from the editor — the unsaved draft must be honored.
       await editor.playButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
       await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
 

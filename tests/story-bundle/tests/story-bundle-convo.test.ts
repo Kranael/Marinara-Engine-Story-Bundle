@@ -28,6 +28,8 @@ import { StoryBundleConvoCharacterPickerModalPage } from "../pages/story-bundle-
 import { importStoryBundleFixture } from "../helpers/story-bundle-fixture.js";
 import { StoryBundleAPI } from "../helpers/story-bundle-api.js";
 import { createCharacter, deleteCharacter, entitySuffix, type EntityRef } from "../helpers/story-bundle-entities.js";
+import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
+import { createTestConnection, deleteTestConnection, type TestConnection } from "../helpers/start-connection.js";
 
 const DATA_DIR = path.resolve(import.meta.dirname, "..", "data");
 
@@ -95,6 +97,16 @@ async function findConvoChatWithBundleTag(page: Page, name: string): Promise<Cre
   return found;
 }
 
+let startConnection: TestConnection;
+
+test.beforeEach(async ({ page }) => {
+  startConnection = await createTestConnection(page);
+});
+
+test.afterEach(async ({ page }) => {
+  await deleteTestConnection(page, startConnection);
+});
+
 test.describe("Story Bundle CONVO — Positive", () => {
   test("CONVO button is visible and enabled in the gallery detail card", async ({ page }) => {
     const api = new StoryBundleAPI(page);
@@ -145,6 +157,7 @@ test.describe("Story Bundle CONVO — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.convoButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
 
       // The picker modal appears (never auto-starts with all characters).
       const picker = new StoryBundleConvoCharacterPickerModalPage(page);
@@ -188,6 +201,7 @@ test.describe("Story Bundle CONVO — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.convoButton.click();
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
 
       const picker = new StoryBundleConvoCharacterPickerModalPage(page);
       await picker.waitFor();

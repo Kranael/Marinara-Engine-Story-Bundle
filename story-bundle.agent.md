@@ -19,44 +19,44 @@ New field/feature = always touch all three layers + barrel exports + en.json.
 
 ## 2. Feature Files (Story Bundle Itself)
 
-| File | Role |
-|---|---|
-| `packages/shared/src/types/story-bundle.ts` | Interfaces `StoryBundle { id, name, description, imagePath, avatarCrop, comment, creator, version, tags, characterIds, personaIds, lorebookIds, presetIds, agentIds, scenarios, createdAt, updatedAt }` + `StoryBundleScenario { id, title, openingMessage, imagePath?, avatarCrop? }` |
-| `packages/shared/src/schemas/story-bundle.schema.ts` | Zod: `storyBundleIdParamsSchema`, `storyBundleScenarioSchema`, `createStoryBundleSchema` (name trim min1 max200, all other fields optional), `updateStoryBundleSchema` (all fields optional) |
-| `packages/shared/src/index.ts` | Barrel — both export lines must stay |
-| `packages/server/src/db/schema/story-bundles.ts` | `fileTable("story_bundles", …)` |
-| `packages/server/src/db/file-table-rows.ts` | `"story_bundles"` in `FILE_BACKED_TABLES` (registration, else `Unsupported table`) |
-| `packages/server/src/db/story-bundle-scenario-migration.ts` | `migrateLegacyStoryBundleScenariosRow()` — converts legacy `intros` (`name`/`text`) rows to `scenarios` (`title`/`openingMessage`) on read |
-| `packages/server/src/services/storage/story-bundles.storage.ts` | `createStoryBundlesStorage(db)`: list/getById/create/update/remove |
-| `packages/server/src/routes/story-bundles.routes.ts` | REST under `/api/story-bundles` (GET/POST/PATCH/DELETE) + image endpoints (`POST/DELETE /:id/image`, `GET /images/file/:filename`) + `GET /:id/export` (`.storybundle` ZIP) + `POST /import-archive` (multipart `.storybundle` upload) |
-| `packages/server/src/services/export/story-bundle-archive.ts` | `.storybundle` ZIP builder: `gatherBundleArchiveSources()` (DB/disk → plain description) + `packBundleArchive()` (streams description into a ZIP via `archiver`) + `buildBundleArchive()` (gather + optimize + pack) |
-| `packages/server/src/services/export/story-bundle-asset-optimizer.ts` | `optimizeArchiveImages()` — re-encodes large images (e.g. WebP) before packing |
-| `packages/server/src/services/import/story-bundle-archive-import.ts` | `.storybundle` ZIP unpacker + bootstrapper: `unpackBundleArchive()` (safe extract + read `manifest.json`) + `unpackAndBootstrapBundle()` (insert entities, map `isPartyMember` → `partyCharacterIds`, create the bundle row) |
-| `packages/client/src/hooks/use-story-bundles.ts` | `storyBundleKeys` + query/mutation hooks (incl. image upload/remove) |
-| `packages/client/src/hooks/use-story-bundle-actions.ts` | `useStoryBundleActions()` — shared `play` (RP), `exportBundle`, `remove` + busy state (`playingId`, `exportingId`); used by panel, gallery, and editor |
-| `packages/client/src/components/panels/StoryBundlesPanel.tsx` | List panel (right side) — toolbar with Gallery/Import/New buttons; rows have export + delete only (no Play) |
-| `packages/client/src/components/story-bundles/StoryBundleGalleryView.tsx` | Full-page overlay gallery (search, sort, cards, detail card, CONVO/RP/GM mode buttons, edit/export/delete) |
-| `packages/client/src/components/story-bundles/StoryBundleEditor.tsx` | Full-page editor (detail view) — shell with tab rail; header mode buttons CONVO / RP / GM (GM disabled "Coming soon"); Play uses the current draft state |
-| `packages/client/src/components/story-bundles/StoryBundleMetadata.tsx` | Metadata tab (avatar/image upload, bundle ID, name, comment, creator, version, tags) |
-| `packages/client/src/components/story-bundles/StoryBundleDescription.tsx` | Description tab (HTML description with preview toggle) |
-| `packages/client/src/components/story-bundles/StoryBundleCharacters.tsx` | Characters tab (search/random/load-more, groups dropdown, selected list) |
-| `packages/client/src/components/story-bundles/StoryBundlePersonas.tsx` | Personas tab (single-select persona picker with avatar-crop support) |
-| `packages/client/src/components/story-bundles/StoryBundleLorebooks.tsx` | Lorebooks tab (search/random/load-more, selected list; no groups) |
-| `packages/client/src/components/story-bundles/StoryBundlePresets.tsx` | Presets tab (search/random/load-more, selected list; no groups) |
-| `packages/client/src/components/story-bundles/StoryBundleAgents.tsx` | Agents tab (search/random/load-more, selected list; no groups) |
-| `packages/client/src/components/story-bundles/StoryBundleScenarios.tsx` | Scenarios tab (inline scenarios: title + opening message + optional image, add/edit/delete) |
-| `packages/client/src/lib/app-dialogs.ts` | `showScenarioDialog(options)` + `CUSTOM_SCENARIO_CHOICE_PREFIX` — scenario picker with optional Custom Scenario free-text |
-| `packages/client/src/lib/story-bundle-html.ts` | `sanitizeStoryBundleDescription()` — DOMPurify sanitization for gallery/description HTML |
-| `packages/shared/src/types/story-bundle-manifest.ts` | `.storybundle` ZIP manifest types: `BundleManifest`, `BundleManifestCharacter`, `BundleManifestScenario`, `BundleManifestAgentRef`, `BUNDLE_MANIFEST_FORMAT` (`"marinara-story-bundle-zip"`), `BUNDLE_MANIFEST_VERSION` (`1`) |
-| `packages/shared/src/types/story-bundle-game.ts` | Game Mode extension: `StoryBundleGameModeFields { partyCharacterIds, gameConfig, gameAssetSelection }`, `StoryBundleGameConfig`, `StoryBundleAssetSelection`, party/NPC helpers, `extractStoryBundleGameConfigFromSetupExport()` |
-| `packages/server/src/services/import/marinara.importer.ts` | `importStoryBundle()` — dead legacy `.marinara.json` import handler (never released; the UI no longer routes here) |
-| `tests/story-bundle/helpers/story-bundle-fixture.ts` | Test helper: `importStoryBundleFixture()`, `buildStoryBundleEnvelope()` |
-| `tests/story-bundle/helpers/story-bundle-api.ts` | Test helper: `StoryBundleAPI` class (create/delete/import/export) |
-| `tests/story-bundle/helpers/fresh-client.ts` | Test helper: `prepareFreshClient()` (client state before each test) |
-| `tests/story-bundle/data/*.json` | Fixture files (empty, with-description, with-characters, with-personas, with-lorebooks, full) |
-| `tests/story-bundle/data/test-data.html` | HTML test data for the description preview |
-| `tests/story-bundle/tests/*.test.ts` | Playwright e2e tests (panel, editor, metadata, description, pickers, scenarios, play, gallery, import/export) |
-| `tests/story-bundle/pages/*.page.ts` | Page objects for panel, dialogs, editor shell, gallery, and each tab |
+| File                                                                      | Role                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/shared/src/types/story-bundle.ts`                               | Interfaces `StoryBundle { id, name, description, imagePath, avatarCrop, comment, creator, version, tags, characterIds, personaIds, lorebookIds, presetIds, agentIds, scenarios, createdAt, updatedAt }` + `StoryBundleScenario { id, title, openingMessage, imagePath?, avatarCrop? }` |
+| `packages/shared/src/schemas/story-bundle.schema.ts`                      | Zod: `storyBundleIdParamsSchema`, `storyBundleScenarioSchema`, `createStoryBundleSchema` (name trim min1 max200, all other fields optional), `updateStoryBundleSchema` (all fields optional)                                                                                           |
+| `packages/shared/src/index.ts`                                            | Barrel — both export lines must stay                                                                                                                                                                                                                                                   |
+| `packages/server/src/db/schema/story-bundles.ts`                          | `fileTable("story_bundles", …)`                                                                                                                                                                                                                                                        |
+| `packages/server/src/db/file-table-rows.ts`                               | `"story_bundles"` in `FILE_BACKED_TABLES` (registration, else `Unsupported table`)                                                                                                                                                                                                     |
+| `packages/server/src/db/story-bundle-scenario-migration.ts`               | `migrateLegacyStoryBundleScenariosRow()` — converts legacy `intros` (`name`/`text`) rows to `scenarios` (`title`/`openingMessage`) on read                                                                                                                                             |
+| `packages/server/src/services/storage/story-bundles.storage.ts`           | `createStoryBundlesStorage(db)`: list/getById/create/update/remove                                                                                                                                                                                                                     |
+| `packages/server/src/routes/story-bundles.routes.ts`                      | REST under `/api/story-bundles` (GET/POST/PATCH/DELETE) + image endpoints (`POST/DELETE /:id/image`, `GET /images/file/:filename`) + `GET /:id/export` (`.storybundle` ZIP) + `POST /import-archive` (multipart `.storybundle` upload)                                                 |
+| `packages/server/src/services/export/story-bundle-archive.ts`             | `.storybundle` ZIP builder: `gatherBundleArchiveSources()` (DB/disk → plain description) + `packBundleArchive()` (streams description into a ZIP via `archiver`) + `buildBundleArchive()` (gather + optimize + pack)                                                                   |
+| `packages/server/src/services/export/story-bundle-asset-optimizer.ts`     | `optimizeArchiveImages()` — re-encodes large images (e.g. WebP) before packing                                                                                                                                                                                                         |
+| `packages/server/src/services/import/story-bundle-archive-import.ts`      | `.storybundle` ZIP unpacker + bootstrapper: `unpackBundleArchive()` (safe extract + read `manifest.json`) + `unpackAndBootstrapBundle()` (insert entities, map `isPartyMember` → `partyCharacterIds`, create the bundle row)                                                           |
+| `packages/client/src/hooks/use-story-bundles.ts`                          | `storyBundleKeys` + query/mutation hooks (incl. image upload/remove)                                                                                                                                                                                                                   |
+| `packages/client/src/hooks/use-story-bundle-actions.ts`                   | `useStoryBundleActions()` — shared `play` (RP), `exportBundle`, `remove` + busy state (`playingId`, `exportingId`); used by panel, gallery, and editor                                                                                                                                 |
+| `packages/client/src/components/panels/StoryBundlesPanel.tsx`             | List panel (right side) — toolbar with Gallery/Import/New buttons; rows have export + delete only (no Play)                                                                                                                                                                            |
+| `packages/client/src/components/story-bundles/StoryBundleGalleryView.tsx` | Full-page overlay gallery (search, sort, cards, detail card, CONVO/RP/GM mode buttons, edit/export/delete)                                                                                                                                                                             |
+| `packages/client/src/components/story-bundles/StoryBundleEditor.tsx`      | Full-page editor (detail view) — shell with tab rail; header mode buttons CONVO / RP / GM (GM disabled "Coming soon"); Play uses the current draft state                                                                                                                               |
+| `packages/client/src/components/story-bundles/StoryBundleMetadata.tsx`    | Metadata tab (avatar/image upload, bundle ID, name, comment, creator, version, tags)                                                                                                                                                                                                   |
+| `packages/client/src/components/story-bundles/StoryBundleDescription.tsx` | Description tab (HTML description with preview toggle)                                                                                                                                                                                                                                 |
+| `packages/client/src/components/story-bundles/StoryBundleCharacters.tsx`  | Characters tab (search/random/load-more, groups dropdown, selected list)                                                                                                                                                                                                               |
+| `packages/client/src/components/story-bundles/StoryBundlePersonas.tsx`    | Personas tab (single-select persona picker with avatar-crop support)                                                                                                                                                                                                                   |
+| `packages/client/src/components/story-bundles/StoryBundleLorebooks.tsx`   | Lorebooks tab (search/random/load-more, selected list; no groups)                                                                                                                                                                                                                      |
+| `packages/client/src/components/story-bundles/StoryBundlePresets.tsx`     | Presets tab (search/random/load-more, selected list; no groups)                                                                                                                                                                                                                        |
+| `packages/client/src/components/story-bundles/StoryBundleAgents.tsx`      | Agents tab (search/random/load-more, selected list; no groups)                                                                                                                                                                                                                         |
+| `packages/client/src/components/story-bundles/StoryBundleScenarios.tsx`   | Scenarios tab (inline scenarios: title + opening message + optional image, add/edit/delete)                                                                                                                                                                                            |
+| `packages/client/src/lib/app-dialogs.ts`                                  | `showScenarioDialog(options)` + `CUSTOM_SCENARIO_CHOICE_PREFIX` — scenario picker with optional Custom Scenario free-text                                                                                                                                                              |
+| `packages/client/src/lib/story-bundle-html.ts`                            | `sanitizeStoryBundleDescription()` — DOMPurify sanitization for gallery/description HTML                                                                                                                                                                                               |
+| `packages/shared/src/types/story-bundle-manifest.ts`                      | `.storybundle` ZIP manifest types: `BundleManifest`, `BundleManifestCharacter`, `BundleManifestScenario`, `BundleManifestAgentRef`, `BUNDLE_MANIFEST_FORMAT` (`"marinara-story-bundle-zip"`), `BUNDLE_MANIFEST_VERSION` (`1`)                                                          |
+| `packages/shared/src/types/story-bundle-game.ts`                          | Game Mode extension: `StoryBundleGameModeFields { partyCharacterIds, gameConfig, gameAssetSelection }`, `StoryBundleGameConfig`, `StoryBundleAssetSelection`, party/NPC helpers, `extractStoryBundleGameConfigFromSetupExport()`                                                       |
+| `packages/server/src/services/import/marinara.importer.ts`                | `importStoryBundle()` — dead legacy `.marinara.json` import handler (never released; the UI no longer routes here)                                                                                                                                                                     |
+| `tests/story-bundle/helpers/story-bundle-fixture.ts`                      | Test helper: `importStoryBundleFixture()`, `buildStoryBundleEnvelope()`                                                                                                                                                                                                                |
+| `tests/story-bundle/helpers/story-bundle-api.ts`                          | Test helper: `StoryBundleAPI` class (create/delete/import/export)                                                                                                                                                                                                                      |
+| `tests/story-bundle/helpers/fresh-client.ts`                              | Test helper: `prepareFreshClient()` (client state before each test)                                                                                                                                                                                                                    |
+| `tests/story-bundle/data/*.json`                                          | Fixture files (empty, with-description, with-characters, with-personas, with-lorebooks, full)                                                                                                                                                                                          |
+| `tests/story-bundle/data/test-data.html`                                  | HTML test data for the description preview                                                                                                                                                                                                                                             |
+| `tests/story-bundle/tests/*.test.ts`                                      | Playwright e2e tests (panel, editor, metadata, description, pickers, scenarios, play, gallery, import/export)                                                                                                                                                                          |
+| `tests/story-bundle/pages/*.page.ts`                                      | Page objects for panel, dialogs, editor shell, gallery, and each tab                                                                                                                                                                                                                   |
 
 Interfaces:
 
@@ -72,13 +72,15 @@ export interface StoryBundle {
   version: string;
   tags: string[];
   characterIds: string[];
-  personaIds: string[];      // max 1
+  personaIds: string[]; // max 1
   lorebookIds: string[];
-  presetIds: string[];       // Prompt-Presets (max 1)
+  presetIds: string[]; // Prompt-Presets (max 1)
   agentIds: string[];
   scenarios: StoryBundleScenario[]; // renamed from `intros`; auto-migrated on read
-  partyCharacterIds: string[];      // subset of characterIds who join the party; rest are NPCs
-  gameConfig: StoryBundleGameConfig | null;         // frozen Game Mode setup metadata
+  partyCharacterIds: string[]; // subset of characterIds who join the party; rest are NPCs
+  rating: "sfw" | "nsfw" | null; // whole world; null = not rated, cannot be started
+  ratingNote: string; // the bundle's own lines after the standard content frame
+  gameConfig: StoryBundleGameConfig | null; // frozen Game Mode setup metadata
   gameAssetSelection: StoryBundleAssetSelection | null; // game-asset folder scope
   createdAt: string;
   updatedAt: string;
@@ -88,7 +90,7 @@ export interface StoryBundleScenario {
   id: string;
   title: string;
   openingMessage: string;
-  imagePath?: string | null;   // served image URL, scenario thumbnail/card art
+  imagePath?: string | null; // served image URL, scenario thumbnail/card art
   avatarCrop?: AvatarCrop | null;
 }
 ```
@@ -99,19 +101,37 @@ export interface StoryBundleScenario {
 > `scenarios` on read, and the importer accepts both fields — so existing bundles
 > and older exports keep their content.
 
+### Content rating
+
+| File                                                                                              | Responsibility                                                                             |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `packages/shared/src/utils/content-rating.ts`                                                     | The rule (`contentRatingConflict`), chat metadata keys, inheritance helpers                |
+| `packages/shared/src/constants/content-frames.ts`                                                 | Standard texts, heading, `withContentFrame` (adds it once)                                 |
+| `packages/server/src/services/generation/content-rating-context.ts`                               | Which chat a request belongs to; `assertConnectionFitsActiveChat`; the check before a turn |
+| `packages/server/src/services/llm/content-frame-provider.ts`                                      | Puts the frame first in every text request of a rated chat                                 |
+| `packages/client/src/stores/story-bundle-start.store.ts` + `StoryBundleStartConnectionsModal.tsx` | The one dialog in front of every start                                                     |
+| `packages/client/src/features/chat-settings/sections/ContentRatingSection.tsx`                    | Rating and connections of a running chat                                                   |
+
+- The rule is enforced in `withKey` (`connections.storage.ts`), so a new caller is covered without doing anything.
+  Never decrypt a language connection's key elsewhere.
+- A rated chat ignores the global agents, fallback and feature-model settings. It uses its own three choices.
+- Work that starts outside a request of its chat must run inside `runInChatRatingScope(chatId, …)`.
+- A service that creates a chat from another chat must copy `inheritedChatRating(sourceMetadata)`.
+- Connection ids never go into a bundle or its export.
+
 ## 3. Touched Infrastructure Files (Wiring)
 
-| File | What lives there for the feature |
-|---|---|
-| `packages/server/src/db/schema/index.ts` | `export * from "./story-bundles.js";` |
-| `packages/server/src/db/file-table-rows.ts` | `"story_bundles"` in `FILE_BACKED_TABLES` |
-| `packages/server/src/routes/index.ts` | `app.register(storyBundlesRoutes, { prefix: "/api/story-bundles" })` |
-| `packages/client/src/stores/ui.store.ts` | Panel type `"story-bundles"`, `storyBundleDetailId`, `openStoryBundleDetail`/`closeStoryBundleDetail`, mutual exclusion in all `open*Detail` actions (`storyBundleDetailId: null`), `hasAnyDetailOpen`, `closeAllDetails`; **gallery state**: `storyBundleGalleryOpen`, `storyBundleGallerySelectedId`, `storyBundleGallerySort`, `storyBundleGalleryScrollTop` + `openStoryBundleGallery`/`closeStoryBundleGallery`/`setStoryBundleGallerySelectedId`/`setStoryBundleGallerySort`/`setStoryBundleGalleryScrollTop` |
-| `packages/client/src/components/layout/AppShell.tsx` | Lazy import `StoryBundleEditor` + `detailView` chain (`storyBundleDetailId ? <StoryBundleEditor />`); lazy import `StoryBundleGalleryView` + `storyBundleGalleryOpen ? <StoryBundleGalleryView />` |
-| `packages/client/src/components/layout/RightPanel.tsx` | Lazy import `StoryBundlesPanel` + `PANEL_CONFIG["story-bundles"]` + `PANELS["story-bundles"]` |
-| `packages/client/src/components/layout/TopBar.tsx` | `RightPanelButtonPanel` union, `RIGHT_PANEL_BUTTONS` entry, `panelContextActive["story-bundles"]`, `!storyBundleDetailId` in `isHomeActive`, `storyBundleGalleryOpen` in the active-state checks |
-| `packages/client/src/styles/globals.css` | `.mari-panel-gradient--story-bundles` (pink `#f472b6` → violet `#a855f7`) + `.mari-description-preview` (HTML preview styling) |
-| `packages/client/src/localization/locales/en.json` | `navigation.topbar.storyBundles` + `storyBundles.*` block + `storyBundles.metadata.*` sub-block (see `story-bundle.technical.md` § 4 Localization for the full key list) |
+| File                                                   | What lives there for the feature                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/server/src/db/schema/index.ts`               | `export * from "./story-bundles.js";`                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `packages/server/src/db/file-table-rows.ts`            | `"story_bundles"` in `FILE_BACKED_TABLES`                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `packages/server/src/routes/index.ts`                  | `app.register(storyBundlesRoutes, { prefix: "/api/story-bundles" })`                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `packages/client/src/stores/ui.store.ts`               | Panel type `"story-bundles"`, `storyBundleDetailId`, `openStoryBundleDetail`/`closeStoryBundleDetail`, mutual exclusion in all `open*Detail` actions (`storyBundleDetailId: null`), `hasAnyDetailOpen`, `closeAllDetails`; **gallery state**: `storyBundleGalleryOpen`, `storyBundleGallerySelectedId`, `storyBundleGallerySort`, `storyBundleGalleryScrollTop` + `openStoryBundleGallery`/`closeStoryBundleGallery`/`setStoryBundleGallerySelectedId`/`setStoryBundleGallerySort`/`setStoryBundleGalleryScrollTop` |
+| `packages/client/src/components/layout/AppShell.tsx`   | Lazy import `StoryBundleEditor` + `detailView` chain (`storyBundleDetailId ? <StoryBundleEditor />`); lazy import `StoryBundleGalleryView` + `storyBundleGalleryOpen ? <StoryBundleGalleryView />`                                                                                                                                                                                                                                                                                                                  |
+| `packages/client/src/components/layout/RightPanel.tsx` | Lazy import `StoryBundlesPanel` + `PANEL_CONFIG["story-bundles"]` + `PANELS["story-bundles"]`                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `packages/client/src/components/layout/TopBar.tsx`     | `RightPanelButtonPanel` union, `RIGHT_PANEL_BUTTONS` entry, `panelContextActive["story-bundles"]`, `!storyBundleDetailId` in `isHomeActive`, `storyBundleGalleryOpen` in the active-state checks                                                                                                                                                                                                                                                                                                                    |
+| `packages/client/src/styles/globals.css`               | `.mari-panel-gradient--story-bundles` (pink `#f472b6` → violet `#a855f7`) + `.mari-description-preview` (HTML preview styling)                                                                                                                                                                                                                                                                                                                                                                                      |
+| `packages/client/src/localization/locales/en.json`     | `navigation.topbar.storyBundles` + `storyBundles.*` block + `storyBundles.metadata.*` sub-block (see `story-bundle.technical.md` § 4 Localization for the full key list)                                                                                                                                                                                                                                                                                                                                            |
 
 ## 4. Reference Files: How Other Entities Do It
 
@@ -126,17 +146,17 @@ For extensions, read these neighbors as templates:
 
 ## 5. Important Infrastructure (Always Reuse, Never Rebuild)
 
-| File | Purpose |
-|---|---|
-| `packages/server/src/lib/logger.ts` | Pino `logger` — mandatory in server code, `console.*` forbidden |
-| `packages/server/src/utils/id-generator.ts` | `newId()` (nanoid), `now()` (ISO) |
-| `packages/server/src/db/connection.ts` | `DB` type (`export type DB = FileNativeDB`) |
-| `packages/server/src/db/file-schema.ts` | `fileTable`, `text`, column definitions |
-| `packages/server/src/db/file-query.ts` | Query builder: `db.select().from(t).where(eq(col, v)).orderBy(col)` |
-| `packages/client/src/lib/app-dialogs.ts` | `showConfirmDialog({ title, message, confirmLabel, cancelLabel, tone })` — **options object, no positional args**; tone: `"default" \| "destructive" \| "accent"` |
-| `packages/client/src/localization/use-localized-ui-text.ts` | `useLocalizedUiText()` maps English text → en.json key (`findEnglishMessageKey`) |
-| `packages/client/src/lib/utils.ts` | `cn()` (class merge) |
-| `packages/client/.instructions.md` | **Required reading before any client change** |
+| File                                                        | Purpose                                                                                                                                                           |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/server/src/lib/logger.ts`                         | Pino `logger` — mandatory in server code, `console.*` forbidden                                                                                                   |
+| `packages/server/src/utils/id-generator.ts`                 | `newId()` (nanoid), `now()` (ISO)                                                                                                                                 |
+| `packages/server/src/db/connection.ts`                      | `DB` type (`export type DB = FileNativeDB`)                                                                                                                       |
+| `packages/server/src/db/file-schema.ts`                     | `fileTable`, `text`, column definitions                                                                                                                           |
+| `packages/server/src/db/file-query.ts`                      | Query builder: `db.select().from(t).where(eq(col, v)).orderBy(col)`                                                                                               |
+| `packages/client/src/lib/app-dialogs.ts`                    | `showConfirmDialog({ title, message, confirmLabel, cancelLabel, tone })` — **options object, no positional args**; tone: `"default" \| "destructive" \| "accent"` |
+| `packages/client/src/localization/use-localized-ui-text.ts` | `useLocalizedUiText()` maps English text → en.json key (`findEnglishMessageKey`)                                                                                  |
+| `packages/client/src/lib/utils.ts`                          | `cn()` (class merge)                                                                                                                                              |
+| `packages/client/.instructions.md`                          | **Required reading before any client change**                                                                                                                     |
 
 ## 6. Conventions & Pitfalls
 

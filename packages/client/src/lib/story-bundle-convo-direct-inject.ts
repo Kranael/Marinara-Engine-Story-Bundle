@@ -10,10 +10,10 @@ import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useCreateChat, useUpdateChatMetadata } from "../hooks/use-chats";
-import { useConnections } from "../hooks/use-connections";
-import { getPreferredConnectionId } from "./connection-filters";
 import { useChatStore } from "../stores/chat.store";
 import { useUIStore } from "../stores/ui.store";
+import { useStoryBundleStartStore, type StoryBundleStartConnections } from "../stores/story-bundle-start.store";
+import type { ContentRating } from "@marinara-engine/shared";
 
 export interface ConvoDirectInjectBundle {
   id: string;
@@ -23,6 +23,8 @@ export interface ConvoDirectInjectBundle {
   lorebookIds: string[];
   presetIds: string[];
   agentIds: string[];
+  rating: ContentRating | null;
+  ratingNote: string;
 }
 
 export interface ConvoDirectInjectResult {
@@ -38,20 +40,23 @@ export interface ConvoDirectInjectResult {
 export function useDirectInjectStoryBundleConversation() {
   const createChat = useCreateChat();
   const updateChatMetadata = useUpdateChatMetadata();
-  const { data: connections } = useConnections();
   const [isStarting, setIsStarting] = useState(false);
 
   const start = useCallback(
-    async (bundle: ConvoDirectInjectBundle, characterIds: string[]): Promise<ConvoDirectInjectResult> => {
+    async (
+      bundle: ConvoDirectInjectBundle,
+      characterIds: string[],
+      connections: StoryBundleStartConnections,
+    ): Promise<ConvoDirectInjectResult> => {
       setIsStarting(true);
       try {
-        const conns = (connections ?? []) as Array<{ id: string; isDefault?: boolean | string }>;
         const chat = await createChat.mutateAsync({
           name: bundle.name,
           mode: "conversation",
           characterIds,
           personaId: bundle.personaIds?.[0] ?? null,
-          connectionId: getPreferredConnectionId(conns) ?? undefined,
+          connectionId: connections.connectionId,
+          ratingPolicy: connections.ratingPolicy,
           promptPresetId: bundle.presetIds?.[0] ?? null,
         });
 
@@ -72,7 +77,7 @@ export function useDirectInjectStoryBundleConversation() {
         setIsStarting(false);
       }
     },
-    [connections, createChat, updateChatMetadata],
+    [createChat, updateChatMetadata],
   );
 
   return { start, isStarting };
@@ -88,14 +93,24 @@ export function useStartStoryBundleConversation() {
   const { t } = useTranslation();
   const { start, isStarting } = useDirectInjectStoryBundleConversation();
   const [pendingBundle, setPendingBundle] = useState<ConvoDirectInjectBundle | null>(null);
+  const [startConnections, setStartConnections] = useState<StoryBundleStartConnections | null>(null);
 
   /** Click 1 — "CONVO" on the Bundle Card / editor header. */
   const requestStart = useCallback(
-    (bundle: ConvoDirectInjectBundle) => {
+    async (bundle: ConvoDirectInjectBundle) => {
       if (!bundle.characterIds?.length) {
         toast.error(t("storyBundles.convoNoCharacters", "This story bundle has no characters to message."));
         return;
       }
+      const connections = await useStoryBundleStartStore.getState().chooseConnections({
+        bundleId: bundle.id,
+        bundleName: bundle.name,
+        mode: "conversation",
+        rating: bundle.rating,
+        ratingNote: bundle.ratingNote,
+      });
+      if (!connections) return;
+      setStartConnections(connections);
       setPendingBundle(bundle);
     },
     [t],
@@ -106,9 +121,9 @@ export function useStartStoryBundleConversation() {
   /** Click 2 — the picker's "Start Conversation" confirmed the chosen character ids. */
   const confirmCharacters = useCallback(
     async (characterIds: string[]) => {
-      if (!pendingBundle) return null;
+      if (!pendingBundle || !startConnections) return null;
       try {
-        return await start(pendingBundle, characterIds);
+        return await start(pendingBundle, characterIds, startConnections);
       } catch (err) {
         console.error("[directInjectStoryBundleConversation]", err);
         toast.error(t("storyBundles.convoFailed", "Failed to start the conversation."));
@@ -117,7 +132,7 @@ export function useStartStoryBundleConversation() {
         setPendingBundle(null);
       }
     },
-    [pendingBundle, start, t],
+    [pendingBundle, startConnections, start, t],
   );
 
   return {

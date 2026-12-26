@@ -7,6 +7,7 @@ import { GrokSubscriptionProvider } from "./providers/grok-subscription.provider
 import { GoogleProvider } from "./providers/google.provider.js";
 import type { BaseLLMProvider } from "./base-provider.js";
 import { getLocalSidecarProvider } from "./local-sidecar.js";
+import { withContentFrameProvider } from "./content-frame-provider.js";
 import { withConnectionDefaultParameters } from "./connection-default-provider.js";
 import { withConnectionAdmissionProvider } from "../generation/connection-admission.js";
 import { withRateLimitAwareProvider } from "./rate-limit-aware-provider.js";
@@ -60,7 +61,7 @@ export function createLLMProvider(
       : undefined;
 
   // The on-device model is not an HTTP endpoint: it has its own provider and no key, gate or throttle.
-  if (provider === "local_sidecar") return getLocalSidecarProvider();
+  if (provider === "local_sidecar") return withContentFrameProvider(getLocalSidecarProvider());
   // Providers append paths like "/chat/completions". A saved base URL ending in "/" would send "//chat/completions",
   // which llama.cpp answers with 404 (#9097), and a full "/chat/completions" address would repeat it (#10193).
   // Not every caller resolves the URL through resolveBaseUrl, so trim here.
@@ -174,7 +175,11 @@ export function createLLMProvider(
       break;
   }
   // Innermost, so a turn on a shared GPU is held only while the request is with the backend.
-  const configured = withSharedGpuTurnProvider(withConnectionDefaultParameters(resolved, defaultParameters), baseUrl);
+  // The content frame goes further in still: outer wrappers are unwrapped and rebuilt by the fallback provider.
+  const configured = withSharedGpuTurnProvider(
+    withConnectionDefaultParameters(withContentFrameProvider(resolved), defaultParameters),
+    baseUrl,
+  );
   if (!connectionId) return configured;
   // Pace + pause/resume outside the admission (concurrency) gate so a proxy 429 retries the same
   // connection before any fallback decision, and the per-connection throttle applies to everyone.

@@ -80,6 +80,7 @@ import { logRateLimited } from "./lib/log-rate-limit.js";
 import { genRequestId, registerRequestLogging, RequestLogController } from "./lib/request-logging.js";
 import { startup } from "./lib/startup-timeline.js";
 import { openCodeSessionHook } from "./utils/opencode-session.js";
+import { contentRatingHook } from "./services/generation/content-rating-context.js";
 import { isApiRequest } from "./utils/api-request.js";
 import { startMessageTrashMaintenance, sweepExpiredMessageTrash } from "./services/storage/message-trash.storage.js";
 
@@ -321,6 +322,7 @@ export async function buildApp(https?: { cert: Buffer; key: Buffer }) {
 
   // Share the originating chat session with nested provider calls and retries.
   app.addHook("preHandler", openCodeSessionHook);
+  app.addHook("preHandler", contentRatingHook);
 
   // Keep fallback reporting attached to the originating request even when
   // generation passes through nested services. Streamed routes emit an SSE

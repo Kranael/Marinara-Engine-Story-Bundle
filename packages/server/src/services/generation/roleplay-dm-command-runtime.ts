@@ -7,6 +7,7 @@ import {
   getRoleplayPersonaDm,
   normalizeGroupChatMode,
   type RoleplayCommandActivity,
+  inheritedChatRating,
 } from "@marinara-engine/shared";
 import { logger } from "../../lib/logger.js";
 import { getMessageHiddenFromAICharacterIds, isMessageHiddenFromAI } from "./message-history.js";
@@ -263,7 +264,10 @@ async function findOrCreateRoleplayDmChat(
     connectionId: typeof args.roleplayChat.connectionId === "string" ? args.roleplayChat.connectionId : null,
   });
   if (!chat) throw new Error("Failed to create DM conversation");
-  return { chat, created: true };
+  const rating = inheritedChatRating(parseExtra(args.roleplayChat.metadata) as Record<string, unknown>);
+  if (Object.keys(rating).length === 0) return { chat, created: true };
+  await chats.patchMetadata(chat.id, rating);
+  return { chat: (await chats.getById(chat.id)) ?? chat, created: true };
 }
 
 export class PersonaDmError extends Error {}
