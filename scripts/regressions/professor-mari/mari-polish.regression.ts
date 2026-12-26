@@ -288,15 +288,19 @@ assert.ok(
 // compact button, never the fake URL bar or the full bookmarks bar.
 assert.match(browserHub, /const mobileShell = useMatchMedia\(MOBILE_SHELL_MEDIA_QUERY\);/u);
 assert.ok(
-  browserHubFlat.includes("{showHomeBrowserAddressBar && !mobileShell ? ("),
+  browserHubFlat.includes('{homeView === "widgets" && showHomeBrowserAddressBar && !mobileShell ? ('),
   "the fake URL bar is desktop-only",
 );
+// Fork: both belong to the widget page, not to the shelf of worlds (homeView).
 // Bookmarks belong to Home alone, on desktop and in the phone shell; no setting brings them to package tabs.
 assert.ok(
-  browserHubFlat.includes('{mobileShell && activeTab === "home" ? ('),
+  browserHubFlat.includes('{homeView === "widgets" && mobileShell && activeTab === "home" ? ('),
   "compact trigger: phone shell, Home only",
 );
-assert.ok(browserHubFlat.includes('{activeTab === "home" && !mobileShell ? ( <nav'), "full bar: desktop, Home only");
+assert.ok(
+  browserHubFlat.includes('{homeView === "widgets" && activeTab === "home" && !mobileShell ? ( <nav'),
+  "full bar: desktop, Home only",
+);
 assert.ok(browserHubFlat.includes('{mobileShell && mobileBookmarksOpen && activeTab === "home" ? ('));
 assert.ok("home.browser.bookmarksCompact" in enJson);
 

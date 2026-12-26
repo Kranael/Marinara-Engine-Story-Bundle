@@ -1991,8 +1991,8 @@ function GeneralSettings() {
         <div className="flex flex-col gap-2.5">
           <div className="flex flex-col gap-2.5">
             <UILanguageSetting anchorId={getSettingsControlAnchorId("language")} />
-            <ChatLanguageSetting anchorId={getSettingsControlAnchorId("chat-language")} />
             <DocsLanguageSetting />
+            <ChatLanguageSetting anchorId={getSettingsControlAnchorId("chat-language")} />
           </div>
 
           <ToggleSetting

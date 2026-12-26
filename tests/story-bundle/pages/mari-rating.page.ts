@@ -6,10 +6,10 @@
  *   mari-rating-mode, mari-rating-hidden, mari-rating-conflict
  */
 import type { Locator, Page } from "@playwright/test";
+import { pressGlobalSearchShortcut } from "../../../e2e/topbar-navigation.js";
 
 export class MariRatingPage {
   readonly page: Page;
-  readonly openButton: Locator;
   readonly pane: Locator;
   readonly composer: Locator;
   readonly sendButton: Locator;
@@ -22,7 +22,6 @@ export class MariRatingPage {
 
   constructor(page: Page) {
     this.page = page;
-    this.openButton = page.getByRole("button", { name: "Ask Professor Mari", exact: true });
     this.pane = page.locator('[data-component="GlobalOmnibar.Mari"]');
     this.composer = this.pane.locator("textarea.mari-workspace-composer__input");
     this.sendButton = this.pane.getByRole("button", { name: "Send to Professor Mari" });
@@ -35,7 +34,9 @@ export class MariRatingPage {
   }
 
   async open(): Promise<void> {
-    await this.openButton.click();
+    // The shelf of worlds has no button for her; the shortcut works on every page.
+    await this.page.locator('[data-component="TopBar"]').waitFor({ state: "visible" });
+    await pressGlobalSearchShortcut(this.page, "mari");
     await this.composer.waitFor({ state: "visible" });
   }
 }
