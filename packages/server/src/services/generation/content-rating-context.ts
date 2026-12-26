@@ -2,9 +2,12 @@
 // rule holds for every caller: replies, agents, retries, summaries, memory and background work started by them.
 import type { preHandlerHookHandler } from "fastify";
 import {
+  buildChatLanguageBlock,
   buildContentFrame,
+  CHAT_LANGUAGE_SETTINGS_KEY,
   CONTENT_FRAMES_SETTINGS_KEY,
   contentRatingConflict,
+  readChatLanguage,
   readContentFrameTexts,
   readChatRatingPolicy,
   withContentFrame,
@@ -27,6 +30,8 @@ type RatingScope =
   | (({ chatId: string } | { gameId: string } | { characterId: string }) & {
       frame?: string | null;
       rating?: ContentRating | null;
+      /** The work names its own language, as a translation does. */
+      ownLanguage?: boolean;
     })
   | null;
 
@@ -77,6 +82,12 @@ export function runInChatRatingScope<R>(chatId: string, fn: () => R): R {
 /** For a tool that works on one character outside a chat and does not name it in its address. */
 export function runInCharacterRatingScope<R>(characterId: string, fn: () => R): R {
   return ratingScope.run({ characterId }, fn);
+}
+
+/** For work of a chat that is told which language to write, so the chat language must not overrule it. */
+export function runWithOwnLanguage<R>(fn: () => R): R {
+  const scope = ratingScope.getStore();
+  return scope ? ratingScope.run({ ...scope, ownLanguage: true }, fn) : fn();
 }
 
 export function parseChatRatingMetadata(value: unknown): Record<string, unknown> | null {
@@ -137,29 +148,48 @@ async function assertActiveChatCharactersFit(db: DB, rating: ContentRating): Pro
   if (row) await assertCharactersFitRating(db, chatCharacterIds(row, parseChatRatingMetadata(row.metadata)), rating);
 }
 
+async function appSettingValue(db: DB, key: string): Promise<string | null> {
+  const [row] = await db
+    .select({ value: appSettings.value })
+    .from(appSettings)
+    .where(eq(appSettings.key, key))
+    .limit(1);
+  return row?.value ?? null;
+}
+
+/** The chat language from the settings, unless this chat already has its own rule for the language. */
+async function chatLanguageBlock(db: DB, metadata: Record<string, unknown> | null): Promise<string | null> {
+  if (ratingScope.getStore()?.ownLanguage) return null;
+  // A game's language is chosen in its setup. A chat with automatic translation answers in the Model's language.
+  const setup = metadata?.gameSetupConfig as { language?: unknown } | null | undefined;
+  if (textId(setup?.language) || metadata?.autoTranslate === true) return null;
+  const language = readChatLanguage(await appSettingValue(db, CHAT_LANGUAGE_SETTINGS_KEY));
+  return language ? buildChatLanguageBlock(language) : null;
+}
+
+/** Keeps what every text request of the active chat starts with: its content frame, then the chat language. */
 async function rememberFrame(db: DB, policy: ChatRatingPolicy | null): Promise<void> {
   const scope = ratingScope.getStore();
   if (!scope) return;
   scope.rating = policy?.rating ?? null;
-  // The frame describes how to tell a story, which a character tool does not.
-  if (!policy || "characterId" in scope) {
-    scope.frame = null;
-    return;
-  }
+  scope.frame = null;
+  // Both describe how to tell a story, which a character tool does not.
+  if ("characterId" in scope) return;
+  const row = await activeChatRow(db);
+  const metadata = parseChatRatingMetadata(row?.metadata);
   // Professor Mari's own chats carry a rating as her mode, but she answers questions and tells no story.
-  if (parseChatRatingMetadata((await activeChatRow(db))?.metadata)?.internalAssistant) {
-    scope.frame = null;
-    return;
-  }
-  const [row] = await db
-    .select({ value: appSettings.value })
-    .from(appSettings)
-    .where(eq(appSettings.key, CONTENT_FRAMES_SETTINGS_KEY))
-    .limit(1);
-  scope.frame = buildContentFrame(policy.rating, readContentFrameTexts(row?.value), policy.note);
+  if (!row || metadata?.internalAssistant) return;
+  const frame = policy
+    ? buildContentFrame(
+        policy.rating,
+        readContentFrameTexts(await appSettingValue(db, CONTENT_FRAMES_SETTINGS_KEY)),
+        policy.note,
+      )
+    : null;
+  scope.frame = [frame, await chatLanguageBlock(db, metadata)].filter(Boolean).join("\n\n") || null;
 }
 
-/** Puts the active chat's content frame first, for a prompt that is measured or shown before a provider sees it. */
+/** Puts the active chat's content frame and language first, for a prompt that is measured or shown before a provider sees it. */
 export async function withActiveContentFrame<T extends { role: string; content: string }>(
   db: DB,
   messages: T[],
@@ -220,7 +250,11 @@ export async function assertActiveChatConnectionsFit(
   mainConnectionId: string | null | undefined,
 ): Promise<void> {
   const policy = await activeChatRatingPolicy(db);
-  if (!policy) return;
+  if (!policy) {
+    // The built-in local model is used without asking for a key, which is where the language is read otherwise.
+    await rememberFrame(db, null);
+    return;
+  }
   await assertActiveChatCharactersFit(db, policy.rating);
   // The random pool is filtered where it is drawn.
   if (mainConnectionId !== "random") {

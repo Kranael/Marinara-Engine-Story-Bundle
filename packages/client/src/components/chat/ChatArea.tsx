@@ -1,4 +1,7 @@
 import { useCardsByIds } from "../../hooks/use-chat-cards";
+import { useSpeakerColors } from "../../hooks/use-speaker-colors";
+import { CodexLinks } from "./CodexLinks";
+import { fillSpeakerColors, withPersonaColor } from "../../lib/speaker-colors";
 import { ChatContextQuickPickersProvider } from "./ChatContextQuickPickers";
 import { mergeCardsById } from "../../lib/chat-cards";
 import { notifyRoleplayTTSParagraph, withRoleplayTTSParagraphs } from "../../lib/roleplay-vn-tts";
@@ -1356,6 +1359,8 @@ const LocalChatArea = memo(function LocalChatArea({
   const personaCards = useCardsByIds(chatPersonaId ? [chatPersonaId] : []);
   const personaCard = personaCards[0];
 
+  const speakerColors = useSpeakerColors();
+  const theme = useUIStore((s) => s.theme);
   const characterMap: CharacterMap = useMemo(() => {
     const map: CharacterMap = new Map();
     for (const char of chatCharacterRows) {
@@ -1422,10 +1427,11 @@ const LocalChatArea = memo(function LocalChatArea({
     // displayed character field must not renew the map identity — a new
     // identity re-runs the regex+macro display pipeline for every mounted
     // message across all three chat surfaces.
+    if (speakerColors) fillSpeakerColors(map, theme);
     if (areCharacterMapsEqual(characterMapRef.current, map)) return characterMapRef.current;
     characterMapRef.current = map;
     return map;
-  }, [chatCharacterRows, chat?.metadata, presenceNow, chatCharIds]);
+  }, [chatCharacterRows, chat?.metadata, presenceNow, chatCharIds, speakerColors, theme]);
 
   const characterNames = useMemo(
     () => chatCharIds.map((id) => characterMap.get(id)?.name).filter((n): n is string => !!n),
@@ -1474,8 +1480,8 @@ const LocalChatArea = memo(function LocalChatArea({
             avatarUrl: c.avatarPath ?? undefined,
             avatarCrop: display.avatarCrop ?? null,
             combatIcon: parseCombatIconChoice(parsed.extensions?.combatIcon),
-            nameColor: parsed.extensions?.nameColor || undefined,
-            dialogueColor: parsed.extensions?.dialogueColor || undefined,
+            nameColor: parsed.extensions?.nameColor || characterMap.get(c.id)?.nameColor,
+            dialogueColor: parsed.extensions?.dialogueColor || characterMap.get(c.id)?.dialogueColor,
             description: parsed.description ?? "",
             personality: parsed.personality ?? "",
             backstory: parsed.extensions?.backstory ?? "",
@@ -1487,10 +1493,10 @@ const LocalChatArea = memo(function LocalChatArea({
         return [{ id: c.id, name: "Unknown" }];
       }
     });
-  }, [gameCards, isGameChat]);
+  }, [characterMap, gameCards, isGameChat]);
 
   // Chat persona info (for user message styling: name, avatar, colors)
-  const personaInfo = useMemo(() => {
+  const cardPersonaInfo = useMemo(() => {
     if (chat?.personaCharacterId) {
       const row = identityCharacterRow;
       if (row && row.id === chat.personaCharacterId) {
@@ -1566,6 +1572,13 @@ const LocalChatArea = memo(function LocalChatArea({
       chatWardrobeAvatar(chat?.metadata, "persona", persona.id, persona.wardrobe),
     );
   }, [chat, chatPersona, identityCharacterRow, personaCard?.library]);
+  const personaInfo = useMemo(
+    () =>
+      speakerColors && cardPersonaInfo
+        ? withPersonaColor(cardPersonaInfo, characterMap.values(), theme)
+        : cardPersonaInfo,
+    [cardPersonaInfo, characterMap, speakerColors, theme],
+  );
 
   // What each sprite owner wears in this chat (#10076), so the overlay shows that folder's sprites even before
   // the Expression Engine runs (and while a reply loads). Same rule as the server's Expression Engine list.
@@ -2262,13 +2275,16 @@ const LocalChatArea = memo(function LocalChatArea({
     return persona?.id ? [{ id: persona.id, creatorNotes: persona.creatorNotes }] : undefined;
   }, [chatMode, chatPersona]);
   const cardCssInjector = (
-    <CreatorNotesCssInjector
-      characterIds={chatCharIds}
-      allCharacters={chatCharacterRows}
-      personas={cardCssPersonas}
-      mode={cardCssMode}
-      chatMode={cardCssChatMode}
-    />
+    <>
+      <CreatorNotesCssInjector
+        characterIds={chatCharIds}
+        allCharacters={chatCharacterRows}
+        personas={cardCssPersonas}
+        mode={cardCssMode}
+        chatMode={cardCssChatMode}
+      />
+      <CodexLinks chatId={activeChatId} />
+    </>
   );
 
   // Sync translation config from chat metadata to the translation store

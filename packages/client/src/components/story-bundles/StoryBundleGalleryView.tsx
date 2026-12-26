@@ -1,275 +1,29 @@
 // ──────────────────────────────────────────────
 // Story Bundle Gallery — full-page card gallery
 // ──────────────────────────────────────────────
-// Mirrors the Character Library layout, but renders Story Bundles:
-// artwork, title, and the safely-sanitized HTML description. Play,
-// export, and delete reuse the shared Story Bundle action hook.
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type UIEvent,
-} from "react";
-import {
-  ArrowLeft,
-  ArrowUpDown,
-  BookMarked,
-  Download,
-  Loader2,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  Upload,
-} from "lucide-react";
+// The bundles as cover cards with the chosen one in full beside them. Home shows the same cards.
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { ArrowLeft, ArrowUpDown, BookMarked, Download, Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { StoryBundle } from "@marinara-engine/shared";
 import { useStoryBundles } from "../../hooks/use-story-bundles";
-import { useStoryBundleActions } from "../../hooks/use-story-bundle-actions";
-import { useStartStoryBundleAdventure } from "../../lib/story-bundle-gm-direct-inject";
-import { useStartStoryBundleConversation } from "../../lib/story-bundle-convo-direct-inject";
-import { StoryBundleGmStartModal } from "./StoryBundleGmStartModal";
-import { StoryBundleRpStartModal } from "./StoryBundleRpStartModal";
-import { StoryBundleConvoCharacterPickerModal } from "./StoryBundleConvoCharacterPickerModal";
-import { ChatModeIcon } from "../chat/ChatModeIcon";
-import { HOME_CHAT_MODE_ACCENTS } from "../../lib/home-chat-mode-style";
+import { useStoryBundleStarts } from "../../hooks/use-story-bundle-starts";
 import {
-  formatCardLibraryMeta,
-  matchesCardLibrarySearch,
-  parseCardLibrarySearchQuery,
-} from "../../lib/card-library-search";
-import { sortBasicPanelItems } from "../../lib/panel-sort";
-import { sanitizeStoryBundleDescription } from "../../lib/story-bundle-html";
-import { cn, getAvatarCropStyle } from "../../lib/utils";
+  browseStoryBundles,
+  STORY_BUNDLE_RATING_FILTERS,
+  type StoryBundleRatingFilter,
+} from "../../lib/story-bundle-browse";
+import { cn } from "../../lib/utils";
 import { useUIStore, type ResourcePanelSort } from "../../stores/ui.store";
-import { ContentRatingBadge } from "./ContentRatingBadge";
+import { StoryBundleCard } from "./StoryBundleCard";
 import { StoryBundleCreateModal } from "./StoryBundleCreateModal";
+import { StoryBundleDetailCard } from "./StoryBundleDetailCard";
+import { STORY_BUNDLE_CARD_GRID } from "./story-bundle-card-grid";
 
 const galleryToolbarFieldClass = "mari-chrome-field h-10 w-full text-[0.75rem] md:h-9";
 const galleryToolbarButtonClass =
   "mari-chrome-control mari-chrome-control--primary h-10 min-h-10 min-w-0 px-3 text-[0.75rem]";
 const galleryNewBundleButtonClass =
   "mari-panel-gradient-button mari-panel-gradient--story-bundles h-10 min-h-10 min-w-0 px-3 text-[0.75rem]";
-
-const RATING_FILTERS = ["all", "sfw", "nsfw", "unrated"] as const;
-type RatingFilter = (typeof RATING_FILTERS)[number];
-
-/** Strip HTML tags so the raw description text is searchable and previewable. */
-function stripHtmlTags(html: string): string {
-  return html
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function toSearchDocument(bundle: StoryBundle) {
-  return {
-    name: bundle.name,
-    title: bundle.comment,
-    meta: formatCardLibraryMeta(bundle.creator, bundle.version),
-    summary: bundle.description ? stripHtmlTags(bundle.description) : "",
-    tags: bundle.tags,
-  };
-}
-
-function StoryBundleGalleryDetailCard({
-  bundle,
-  onEdit,
-  onStartGm,
-  startingGmId,
-  onStartConvo,
-  startingConvoId,
-}: {
-  bundle: StoryBundle;
-  onEdit: (id: string) => void;
-  onStartGm: (bundle: StoryBundle) => void;
-  startingGmId: string | null;
-  onStartConvo: (bundle: StoryBundle) => void;
-  startingConvoId: string | null;
-}) {
-  const { t } = useTranslation();
-  const { pendingPlayBundle, requestPlay, confirmPlay, cancelPlay, exportBundle, remove, playingId, exportingId } =
-    useStoryBundleActions();
-  const meta = formatCardLibraryMeta(bundle.creator, bundle.version);
-  const sanitizedDescription = useMemo(
-    () => (bundle.description ? sanitizeStoryBundleDescription(bundle.description) : ""),
-    [bundle.description],
-  );
-
-  return (
-    <div data-testid="story-bundle-gallery-detail" className="space-y-4">
-      <div className="overflow-hidden rounded-[1.5rem] border border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--background)]/70 shadow-[0_24px_70px_-40px_rgba(15,23,42,0.95)] sm:rounded-[2rem]">
-        <div
-          data-story-bundle-gallery-detail-artwork
-          className={cn(
-            "relative aspect-square overflow-hidden",
-            !bundle.imagePath && "mari-panel-gradient-surface mari-panel-gradient--story-bundles",
-          )}
-        >
-          {bundle.imagePath ? (
-            <img
-              src={bundle.imagePath}
-              alt={bundle.name}
-              className="h-full w-full object-cover"
-              style={getAvatarCropStyle(bundle.avatarCrop)}
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-white">
-              <BookMarked size="2.5rem" />
-            </div>
-          )}
-          <ContentRatingBadge
-            rating={bundle.rating}
-            testId="story-bundle-gallery-detail-rating"
-            className="absolute right-3 top-3 px-2 py-1 text-[0.6875rem]"
-          />
-        </div>
-
-        <div className="space-y-4 p-5">
-          <div className="min-w-0">
-            <h2 className="truncate text-xl font-semibold text-[var(--marinara-chat-chrome-panel-title)] sm:text-2xl">
-              {bundle.name}
-            </h2>
-            {bundle.comment && (
-              <p className="mt-1 truncate text-sm italic text-[var(--marinara-chat-chrome-panel-muted)]">
-                {bundle.comment}
-              </p>
-            )}
-            {meta && (
-              <p className="mt-1 text-xs font-semibold uppercase tracking-[0.22em] text-[var(--marinara-chat-chrome-panel-muted)]">
-                {meta}
-              </p>
-            )}
-          </div>
-
-          {bundle.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {bundle.tags.map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded-full bg-[var(--marinara-chat-chrome-highlight-bg)] px-2 py-1 text-[0.625rem] font-medium text-[var(--marinara-chat-chrome-panel-text)]"
-                >
-                  {tag}
-                </span>
-              ))}
-            </div>
-          )}
-
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              data-testid={`story-bundle-gallery-mode-conversation-${bundle.id}`}
-              onClick={() => onStartConvo(bundle)}
-              disabled={startingConvoId === bundle.id}
-              style={{ "--home-chat-mode-accent": HOME_CHAT_MODE_ACCENTS.conversation } as CSSProperties}
-              className="mari-chrome-control mari-chrome-control--regular-label min-h-10 px-3 py-2 text-xs !border-[color-mix(in_srgb,var(--home-chat-mode-accent)_35%,var(--border))] !bg-[color-mix(in_srgb,var(--home-chat-mode-accent)_7%,var(--card))] hover:!border-[color-mix(in_srgb,var(--home-chat-mode-accent)_66%,var(--border))] hover:!shadow-[0_10px_24px_-16px_var(--home-chat-mode-accent)] focus-visible:!ring-[var(--home-chat-mode-accent)] active:!border-[var(--home-chat-mode-accent)] sm:text-sm"
-              title={t("storyBundles.convoTitle", "Start a conversation from this story bundle")}
-            >
-              {startingConvoId === bundle.id ? (
-                <Loader2 size="0.875rem" className="animate-spin" />
-              ) : (
-                <ChatModeIcon
-                  mode="conversation"
-                  size="0.875rem"
-                  style={{ color: HOME_CHAT_MODE_ACCENTS.conversation }}
-                />
-              )}
-              {t("storyBundles.modeConvo", "CONVO")}
-            </button>
-            <button
-              data-testid={`story-bundle-gallery-play-${bundle.id}`}
-              onClick={() => requestPlay(bundle)}
-              disabled={playingId === bundle.id}
-              style={{ "--home-chat-mode-accent": HOME_CHAT_MODE_ACCENTS.roleplay } as CSSProperties}
-              className="mari-chrome-control mari-chrome-control--regular-label min-h-10 px-3 py-2 text-xs !border-[color-mix(in_srgb,var(--home-chat-mode-accent)_35%,var(--border))] !bg-[color-mix(in_srgb,var(--home-chat-mode-accent)_7%,var(--card))] hover:!border-[color-mix(in_srgb,var(--home-chat-mode-accent)_66%,var(--border))] hover:!shadow-[0_10px_24px_-16px_var(--home-chat-mode-accent)] focus-visible:!ring-[var(--home-chat-mode-accent)] active:!border-[var(--home-chat-mode-accent)] sm:text-sm"
-              title={t("storyBundles.playTitle", "Start roleplay from this story bundle")}
-            >
-              {playingId === bundle.id ? (
-                <Loader2 size="0.875rem" className="animate-spin" />
-              ) : (
-                <ChatModeIcon mode="roleplay" size="0.875rem" style={{ color: HOME_CHAT_MODE_ACCENTS.roleplay }} />
-              )}
-              {t("storyBundles.modeRp", "RP")}
-            </button>
-            <button
-              type="button"
-              onClick={() => onStartGm(bundle)}
-              disabled={startingGmId === bundle.id}
-              data-testid={`story-bundle-gallery-mode-game-${bundle.id}`}
-              style={{ "--home-chat-mode-accent": HOME_CHAT_MODE_ACCENTS.game } as CSSProperties}
-              className="mari-chrome-control mari-chrome-control--regular-label min-h-10 px-3 py-2 text-xs !border-[color-mix(in_srgb,var(--home-chat-mode-accent)_35%,var(--border))] !bg-[color-mix(in_srgb,var(--home-chat-mode-accent)_7%,var(--card))] hover:!border-[color-mix(in_srgb,var(--home-chat-mode-accent)_66%,var(--border))] hover:!shadow-[0_10px_24px_-16px_var(--home-chat-mode-accent)] focus-visible:!ring-[var(--home-chat-mode-accent)] active:!border-[var(--home-chat-mode-accent)] sm:text-sm"
-              title={t("storyBundles.gmTitle", "Start a Game Mode session from this story bundle")}
-            >
-              {startingGmId === bundle.id ? (
-                <Loader2 size="0.875rem" className="animate-spin" />
-              ) : (
-                <ChatModeIcon mode="game" size="0.875rem" style={{ color: HOME_CHAT_MODE_ACCENTS.game }} />
-              )}
-              {t("storyBundles.modeGm", "GM")}
-            </button>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              data-testid={`story-bundle-gallery-edit-${bundle.id}`}
-              onClick={() => onEdit(bundle.id)}
-              className="mari-chrome-control mari-chrome-control--regular-label min-h-10 px-3 py-2 text-xs sm:text-sm"
-            >
-              <Pencil size="0.875rem" />
-              {t("storyBundles.editBundle", "Edit Bundle")}
-            </button>
-            <button
-              data-testid={`story-bundle-gallery-export-${bundle.id}`}
-              onClick={() => void exportBundle(bundle.id, bundle.name)}
-              disabled={exportingId === bundle.id}
-              className="mari-chrome-control mari-chrome-control--regular-label min-h-10 px-3 py-2 text-xs sm:text-sm"
-              title={t("storyBundles.export", "Export")}
-            >
-              {exportingId === bundle.id ? (
-                <Loader2 size="0.875rem" className="animate-spin" />
-              ) : (
-                <Upload size="0.875rem" />
-              )}
-              {t("storyBundles.export", "Export")}
-            </button>
-            <button
-              data-testid={`story-bundle-gallery-delete-${bundle.id}`}
-              onClick={() => void remove(bundle.id, bundle.name)}
-              className="mari-chrome-control mari-chrome-control--regular-label min-h-10 px-3 py-2 text-xs text-[var(--destructive)] sm:text-sm"
-              title={t("storyBundles.delete", "Delete")}
-            >
-              <Trash2 size="0.875rem" />
-              {t("storyBundles.delete", "Delete")}
-            </button>
-          </div>
-
-          {sanitizedDescription ? (
-            <div
-              data-story-bundle-gallery-detail-description
-              className="mari-prose prose-sm max-w-none rounded-[1.5rem] border border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--marinara-chat-chrome-highlight-bg)] px-4 py-3 text-sm leading-6 text-[var(--marinara-chat-chrome-panel-text)]"
-              dangerouslySetInnerHTML={{ __html: sanitizedDescription }}
-            />
-          ) : (
-            <p className="rounded-[1.5rem] border border-dashed border-[var(--marinara-chat-chrome-panel-border)] px-4 py-3 text-sm text-[var(--marinara-chat-chrome-panel-muted)]">
-              {t("storyBundles.descriptionEmpty", "No description yet.")}
-            </p>
-          )}
-        </div>
-      </div>
-
-      <StoryBundleRpStartModal
-        bundle={pendingPlayBundle}
-        isConfirming={playingId === bundle.id}
-        onConfirm={confirmPlay}
-        onCancel={cancelPlay}
-      />
-    </div>
-  );
-}
 
 export function StoryBundleGalleryView() {
   const { t } = useTranslation();
@@ -282,60 +36,25 @@ export function StoryBundleGalleryView() {
   const setSort = useUIStore((s) => s.setStoryBundleGallerySort);
 
   const [search, setSearch] = useState("");
-  const [ratingFilter, setRatingFilter] = useState<RatingFilter>("all");
+  const [ratingFilter, setRatingFilter] = useState<StoryBundleRatingFilter>("all");
   const [creating, setCreating] = useState(false);
   const { data: bundles, isLoading } = useStoryBundles();
-  const { pendingPlayBundle, requestPlay, confirmPlay, cancelPlay, playingId } = useStoryBundleActions();
-  const {
-    pendingBundle: pendingGmBundle,
-    isStarting: isStartingGm,
-    step: gmStep,
-    requestStart,
-    cancel,
-    confirmPersona,
-  } = useStartStoryBundleAdventure();
-  const {
-    pendingBundle: pendingConvoBundle,
-    isStarting: isStartingConvo,
-    requestStart: requestStartConvo,
-    cancel: cancelConvo,
-    confirmCharacters: confirmConvoCharacters,
-  } = useStartStoryBundleConversation();
-  const startingConvoId = isStartingConvo ? (pendingConvoBundle?.id ?? null) : null;
-  const startingGmId = isStartingGm ? (pendingGmBundle?.id ?? null) : null;
+  const starts = useStoryBundleStarts();
   const galleryRootScrollRef = useRef<HTMLDivElement | null>(null);
   const galleryListScrollRef = useRef<HTMLElement | null>(null);
   const pendingGalleryScrollTopRef = useRef(0);
   const galleryScrollFrameRef = useRef<number | null>(null);
 
-  const cards = useMemo(() => {
-    const list = bundles ?? [];
-    return sortBasicPanelItems(
-      list,
-      sort,
-      (bundle) => bundle.name,
-      (bundle) => bundle.createdAt,
-    ).map((bundle) => ({ bundle }));
-  }, [bundles, sort]);
-
-  const filteredCards = useMemo(() => {
-    const query = parseCardLibrarySearchQuery(search);
-    return cards.filter(
-      (card) =>
-        (ratingFilter === "all" || (card.bundle.rating ?? "unrated") === ratingFilter) &&
-        matchesCardLibrarySearch(toSearchDocument(card.bundle), query),
-    );
-  }, [cards, search, ratingFilter]);
-
-  const selectedCard = useMemo(
-    () => filteredCards.find((card) => card.bundle.id === selectedId) ?? null,
-    [filteredCards, selectedId],
+  const visibleBundles = useMemo(
+    () => browseStoryBundles(bundles ?? [], { search, rating: ratingFilter, sort }),
+    [bundles, search, ratingFilter, sort],
   );
+  const selectedBundle = visibleBundles.find((bundle) => bundle.id === selectedId) ?? null;
 
   useEffect(() => {
-    if (selectedId && filteredCards.some((card) => card.bundle.id === selectedId)) return;
-    setSelectedId(filteredCards[0]?.bundle.id ?? null);
-  }, [selectedId, setSelectedId, filteredCards]);
+    if (selectedId && visibleBundles.some((bundle) => bundle.id === selectedId)) return;
+    setSelectedId(visibleBundles[0]?.id ?? null);
+  }, [selectedId, setSelectedId, visibleBundles]);
 
   const getActiveGalleryScrollNode = useCallback(() => {
     const candidates = [galleryRootScrollRef.current, galleryListScrollRef.current];
@@ -385,7 +104,7 @@ export function StoryBundleGalleryView() {
     restoreScroll();
     const frame = window.requestAnimationFrame(restoreScroll);
     return () => window.cancelAnimationFrame(frame);
-  }, [isLoading, filteredCards.length]);
+  }, [isLoading, visibleBundles.length]);
 
   useLayoutEffect(
     () => () => {
@@ -433,7 +152,7 @@ export function StoryBundleGalleryView() {
                 {t("storyBundles.galleryHeading", "Browse your story bundles")}
               </h1>
               <p className="text-xs text-[var(--marinara-chat-chrome-panel-muted)] md:text-sm">
-                {filteredCards.length} {t("ui.characters.characterlibraryview.outOf", "out of")}{" "}
+                {visibleBundles.length} {t("ui.characters.characterlibraryview.outOf", "out of")}{" "}
                 {t("storyBundles.count", { count: (bundles ?? []).length, defaultValue: "{{count}} bundles" })}
               </p>
             </div>
@@ -499,7 +218,7 @@ export function StoryBundleGalleryView() {
       </div>
 
       <div className="flex flex-wrap gap-1.5 px-3 pt-3 md:px-6" role="group" aria-label={t("contentRating.label")}>
-        {RATING_FILTERS.map((value) => (
+        {STORY_BUNDLE_RATING_FILTERS.map((value) => (
           <button
             key={value}
             type="button"
@@ -523,14 +242,14 @@ export function StoryBundleGalleryView() {
           className="min-h-0 overflow-visible px-4 py-4 md:px-6 lg:overflow-y-auto"
         >
           {isLoading && (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div className={STORY_BUNDLE_CARD_GRID}>
               {[1, 2, 3, 4, 5, 6].map((item) => (
-                <div key={item} className="shimmer aspect-square rounded-[1.75rem]" />
+                <div key={item} className="shimmer aspect-[2/3] rounded-2xl" />
               ))}
             </div>
           )}
 
-          {!isLoading && filteredCards.length === 0 && (
+          {!isLoading && visibleBundles.length === 0 && (
             <div className="flex min-h-[18rem] flex-col items-center justify-center gap-3 rounded-[2rem] border border-dashed border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--card)]/50 p-6 text-center">
               <div className="mari-panel-gradient-surface mari-panel-gradient--story-bundles flex h-14 w-14 items-center justify-center rounded-3xl text-white">
                 <BookMarked size="1.5rem" />
@@ -545,196 +264,31 @@ export function StoryBundleGalleryView() {
             </div>
           )}
 
-          {!isLoading && filteredCards.length > 0 && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3 xl:grid-cols-3 2xl:grid-cols-4">
-              {filteredCards.map((card) => {
-                const bundle = card.bundle;
-                const isSelected = selectedId === bundle.id;
-                return (
-                  <Fragment key={bundle.id}>
-                    <div
-                      data-story-bundle-gallery-card={bundle.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setSelectedId(bundle.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          setSelectedId(bundle.id);
-                        }
-                      }}
-                      className={cn(
-                        "group flex h-full cursor-pointer flex-col items-stretch overflow-hidden rounded-[1.25rem] border bg-[var(--card)]/70 text-left shadow-[0_20px_50px_-32px_rgba(15,23,42,0.75)] transition-all hover:border-[var(--marinara-chat-chrome-button-border-hover)] hover:shadow-[0_24px_60px_-32px_color-mix(in_srgb,var(--marinara-chat-chrome-accent)_35%,transparent)] sm:rounded-[1.75rem] sm:hover:-translate-y-0.5",
-                        isSelected
-                          ? "border-[var(--marinara-chat-chrome-button-border-active)] ring-1 ring-[var(--marinara-chat-chrome-focus-ring)]"
-                          : "border-[var(--marinara-chat-chrome-panel-border)]",
-                      )}
-                    >
-                      <div
-                        data-story-bundle-gallery-card-artwork
-                        className={cn(
-                          "relative aspect-square w-full shrink-0 overflow-hidden",
-                          !bundle.imagePath && "mari-panel-gradient-surface mari-panel-gradient--story-bundles",
-                        )}
-                      >
-                        {bundle.imagePath ? (
-                          <img
-                            src={bundle.imagePath}
-                            alt={bundle.name}
-                            loading="lazy"
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                            style={getAvatarCropStyle(bundle.avatarCrop)}
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-white">
-                            <BookMarked size="1.5rem" className="sm:h-8 sm:w-8" />
-                          </div>
-                        )}
-                        <ContentRatingBadge
-                          rating={bundle.rating}
-                          testId={`story-bundle-gallery-rating-${bundle.id}`}
-                          className="absolute right-2 top-2"
-                        />
-                      </div>
-
-                      <div className="flex min-w-0 flex-1 flex-col gap-2 p-3 sm:gap-3 sm:p-4">
-                        <div className="min-w-0">
-                          <div
-                            data-story-bundle-gallery-card-title
-                            className="truncate text-sm font-semibold text-[var(--marinara-chat-chrome-panel-title)] sm:text-base"
-                          >
-                            {bundle.name}
-                          </div>
-                          {bundle.comment && (
-                            <div className="mt-0.5 truncate text-[0.625rem] italic text-[var(--marinara-chat-chrome-panel-muted)] sm:mt-1 sm:text-[0.6875rem]">
-                              {bundle.comment}
-                            </div>
-                          )}
-                        </div>
-                        {bundle.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 sm:gap-1.5">
-                            {bundle.tags.slice(0, 2).map((tag) => (
-                              <span
-                                key={tag}
-                                className="rounded-full bg-[var(--marinara-chat-chrome-highlight-bg)] px-1.5 py-0.5 text-[0.5625rem] font-medium text-[var(--marinara-chat-chrome-panel-text)] sm:px-2 sm:py-1 sm:text-[0.625rem]"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                            {bundle.tags.length > 2 && (
-                              <span className="rounded-full bg-[var(--marinara-chat-chrome-button-bg)] px-1.5 py-0.5 text-[0.5625rem] text-[var(--marinara-chat-chrome-panel-muted)] sm:px-2 sm:py-1 sm:text-[0.625rem]">
-                                +{bundle.tags.length - 2}
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="mt-auto grid grid-cols-3 gap-1.5" onClick={(event) => event.stopPropagation()}>
-                          <button
-                            type="button"
-                            data-testid={`story-bundle-gallery-card-mode-conversation-${bundle.id}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              requestStartConvo(bundle);
-                            }}
-                            disabled={startingConvoId === bundle.id}
-                            style={{ "--home-chat-mode-accent": HOME_CHAT_MODE_ACCENTS.conversation } as CSSProperties}
-                            className="mari-chrome-control mari-chrome-control--small justify-center gap-1 px-1 py-1 text-[0.5625rem] font-bold sm:text-[0.625rem] !border-[color-mix(in_srgb,var(--home-chat-mode-accent)_35%,var(--border))] !bg-[color-mix(in_srgb,var(--home-chat-mode-accent)_7%,var(--card))] hover:!border-[color-mix(in_srgb,var(--home-chat-mode-accent)_66%,var(--border))] hover:!shadow-[0_10px_24px_-16px_var(--home-chat-mode-accent)] focus-visible:!ring-[var(--home-chat-mode-accent)] active:!border-[var(--home-chat-mode-accent)]"
-                            title={t("storyBundles.convoTitle", "Start a conversation from this story bundle")}
-                          >
-                            {startingConvoId === bundle.id ? (
-                              <Loader2 size="0.6875rem" className="shrink-0 animate-spin" />
-                            ) : (
-                              <ChatModeIcon
-                                mode="conversation"
-                                size="0.6875rem"
-                                className="shrink-0"
-                                style={{ color: HOME_CHAT_MODE_ACCENTS.conversation }}
-                              />
-                            )}
-                            <span className="truncate">{t("storyBundles.modeConvo", "CONVO")}</span>
-                          </button>
-                          <button
-                            data-testid={`story-bundle-gallery-card-play-${bundle.id}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              requestPlay(bundle);
-                            }}
-                            disabled={playingId === bundle.id}
-                            style={{ "--home-chat-mode-accent": HOME_CHAT_MODE_ACCENTS.roleplay } as CSSProperties}
-                            className="mari-chrome-control mari-chrome-control--small justify-center gap-1 px-1 py-1 text-[0.5625rem] font-bold sm:text-[0.625rem] !border-[color-mix(in_srgb,var(--home-chat-mode-accent)_35%,var(--border))] !bg-[color-mix(in_srgb,var(--home-chat-mode-accent)_7%,var(--card))] hover:!border-[color-mix(in_srgb,var(--home-chat-mode-accent)_66%,var(--border))] hover:!shadow-[0_10px_24px_-16px_var(--home-chat-mode-accent)] focus-visible:!ring-[var(--home-chat-mode-accent)] active:!border-[var(--home-chat-mode-accent)]"
-                            title={t("storyBundles.playTitle", "Start roleplay from this story bundle")}
-                          >
-                            {playingId === bundle.id ? (
-                              <Loader2 size="0.6875rem" className="shrink-0 animate-spin" />
-                            ) : (
-                              <ChatModeIcon
-                                mode="roleplay"
-                                size="0.6875rem"
-                                className="shrink-0"
-                                style={{ color: HOME_CHAT_MODE_ACCENTS.roleplay }}
-                              />
-                            )}
-                            <span className="truncate">{t("storyBundles.modeRp", "RP")}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              requestStart(bundle);
-                            }}
-                            disabled={startingGmId === bundle.id}
-                            data-testid={`story-bundle-gallery-card-mode-game-${bundle.id}`}
-                            style={{ "--home-chat-mode-accent": HOME_CHAT_MODE_ACCENTS.game } as CSSProperties}
-                            className="mari-chrome-control mari-chrome-control--small justify-center gap-1 px-1 py-1 text-[0.5625rem] font-bold sm:text-[0.625rem] !border-[color-mix(in_srgb,var(--home-chat-mode-accent)_35%,var(--border))] !bg-[color-mix(in_srgb,var(--home-chat-mode-accent)_7%,var(--card))] hover:!border-[color-mix(in_srgb,var(--home-chat-mode-accent)_66%,var(--border))] hover:!shadow-[0_10px_24px_-16px_var(--home-chat-mode-accent)] focus-visible:!ring-[var(--home-chat-mode-accent)] active:!border-[var(--home-chat-mode-accent)]"
-                            title={t("storyBundles.gmTitle", "Start a Game Mode session from this story bundle")}
-                          >
-                            {startingGmId === bundle.id ? (
-                              <Loader2 size="0.6875rem" className="shrink-0 animate-spin" />
-                            ) : (
-                              <ChatModeIcon
-                                mode="game"
-                                size="0.6875rem"
-                                className="shrink-0"
-                                style={{ color: HOME_CHAT_MODE_ACCENTS.game }}
-                              />
-                            )}
-                            <span className="truncate">{t("storyBundles.modeGm", "GM")}</span>
-                          </button>
-                        </div>
-                      </div>
+          {!isLoading && visibleBundles.length > 0 && (
+            <div className={STORY_BUNDLE_CARD_GRID}>
+              {visibleBundles.map((bundle) => (
+                <Fragment key={bundle.id}>
+                  <StoryBundleCard
+                    bundle={bundle}
+                    selected={selectedId === bundle.id}
+                    starts={starts}
+                    onOpen={setSelectedId}
+                  />
+                  {selectedId === bundle.id && (
+                    <div data-testid="story-bundle-gallery-detail-mobile" className="col-span-full lg:hidden">
+                      <StoryBundleDetailCard bundle={bundle} starts={starts} onEdit={openEditorFromGallery} />
                     </div>
-
-                    {isSelected && (
-                      <div data-testid="story-bundle-gallery-detail-mobile" className="col-span-full lg:hidden">
-                        <StoryBundleGalleryDetailCard
-                          bundle={bundle}
-                          onEdit={openEditorFromGallery}
-                          onStartGm={requestStart}
-                          startingGmId={startingGmId}
-                          onStartConvo={requestStartConvo}
-                          startingConvoId={startingConvoId}
-                        />
-                      </div>
-                    )}
-                  </Fragment>
-                );
-              })}
+                  )}
+                </Fragment>
+              ))}
             </div>
           )}
         </section>
 
         <aside className="hidden min-h-0 overflow-visible border-t border-[var(--marinara-chat-chrome-panel-divider)] bg-[var(--card)]/65 backdrop-blur-xl lg:block lg:overflow-y-auto lg:border-l lg:border-t-0">
           <div className="space-y-4 p-4 md:p-6">
-            {selectedCard ? (
-              <StoryBundleGalleryDetailCard
-                bundle={selectedCard.bundle}
-                onEdit={openEditorFromGallery}
-                onStartGm={requestStart}
-                startingGmId={startingGmId}
-                onStartConvo={requestStartConvo}
-                startingConvoId={startingConvoId}
-              />
+            {selectedBundle ? (
+              <StoryBundleDetailCard bundle={selectedBundle} starts={starts} onEdit={openEditorFromGallery} />
             ) : (
               <div className="flex min-h-[18rem] flex-col items-center justify-center gap-3 rounded-[2rem] border border-dashed border-[var(--marinara-chat-chrome-panel-border)] bg-[var(--background)]/65 p-6 text-center">
                 <div className="mari-panel-gradient-surface mari-panel-gradient--story-bundles flex h-14 w-14 items-center justify-center rounded-3xl text-white">
@@ -752,25 +306,7 @@ export function StoryBundleGalleryView() {
         </aside>
       </div>
 
-      <StoryBundleGmStartModal
-        bundle={pendingGmBundle}
-        isConfirming={isStartingGm}
-        step={gmStep}
-        onConfirm={confirmPersona}
-        onCancel={cancel}
-      />
-      <StoryBundleRpStartModal
-        bundle={pendingPlayBundle}
-        isConfirming={playingId === pendingPlayBundle?.id}
-        onConfirm={confirmPlay}
-        onCancel={cancelPlay}
-      />
-      <StoryBundleConvoCharacterPickerModal
-        bundle={pendingConvoBundle}
-        isConfirming={isStartingConvo}
-        onConfirm={confirmConvoCharacters}
-        onCancel={cancelConvo}
-      />
+      {starts.dialogs}
       <StoryBundleCreateModal open={creating} onClose={() => setCreating(false)} />
     </div>
   );

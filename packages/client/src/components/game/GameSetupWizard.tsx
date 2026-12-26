@@ -2,6 +2,7 @@ import { chosenGameSetting, filledInGameSetting } from "../../lib/game-setting";
 import { withChatPersona } from "../../lib/chat-cards";
 import { GameStoryBoundariesFields } from "./GameStoryBoundariesFields";
 import {
+  chatLanguageEnglishName,
   audioConnectionSupportsGeneration,
   defaultGameRatingGuidelines,
   defaultGameViolenceLevel,
@@ -100,6 +101,7 @@ import {
   GameWidgetSetupEditor,
   normalizeGameHudWidgets,
 } from "./GameWidgetSetupEditor";
+import { useChatLanguage } from "../../hooks/use-chat-language";
 import { useConnections, useModelParameterCapabilities } from "../../hooks/use-connections";
 import { NeedsModelChip } from "../connections/NeedsModelChip";
 import { ConnectionSelect } from "../connections/ConnectionSelect";
@@ -726,6 +728,11 @@ export function GameSetupWizard({
   const [gameSystemPromptDraft, setGameSystemPromptDraft] = useState(DEFAULT_GAME_SYSTEM_PROMPT);
   const [gameSystemPromptEdited, setGameSystemPromptEdited] = useState(false);
   const [language, setLanguage] = useState("English");
+  const { data: chatLanguage } = useChatLanguage();
+  useEffect(() => {
+    if (isNewGame && chatLanguage)
+      setLanguage((current) => (current === "English" ? chatLanguageEnglishName(chatLanguage) : current));
+  }, [isNewGame, chatLanguage]);
   const [autoTranslate, setAutoTranslate] = useState(chatMetadata?.autoTranslate === true);
   const [translationLanguage, setTranslationLanguage] = useState(() =>
     typeof chatMetadata?.translationOutputTargetLang === "string"

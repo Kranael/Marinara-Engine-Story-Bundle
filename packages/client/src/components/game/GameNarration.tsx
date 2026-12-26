@@ -117,6 +117,8 @@ import { publishAvatarGameLine } from "../../features/avatars/director/game-line
 import { prepareAvatarAudioBlob, setGameVoicePlayback } from "../../features/avatars/audio/avatar-audio";
 import { CroppedAvatar, ExpressionReaction, PartyOverlayBox, type SpeakerAvatarInfo } from "./GameNarrationVisuals";
 import { nameColorStyle } from "../../lib/inline-name-colors";
+import { SpeakerColorMap } from "../../lib/speaker-colors";
+import { useSpeakerColors } from "../../hooks/use-speaker-colors";
 import { Spinner } from "../ui/Spinner";
 import { isPhoneWindowLayout } from "../../stores/floating-window.store";
 import { formatNumber } from "../../lib/format";
@@ -1377,23 +1379,45 @@ export function GameNarration({
     return Array.from(characterMap).filter(([id]) => allowedIds.has(id));
   }, [activeCharacterIds, characterMap]);
 
+  const gameNpcs = useGameModeStore((s) => s.npcs);
+  const colorEverySpeaker = useSpeakerColors();
   const speakerColors = useMemo(() => {
     const byName = new Map<string, string>();
+    const cards = activeCharacterEntries.flatMap(([, c]) =>
+      c.dialogueColor ? [[c.name, c.dialogueColor] as const] : [],
+    );
+    const sideColors = colorEverySpeaker ? new SpeakerColorMap(cards, theme) : null;
     for (const [, c] of activeCharacterEntries) {
       const color = c.dialogueColor || fallbackDialogueColor || c.nameColor;
       if (color) byName.set(normalizeTextForMatch(c.name), color);
     }
     if (speakerAvatarMap) {
       for (const [name, info] of speakerAvatarMap) {
-        const color = info.dialogueColor || fallbackDialogueColor || info.nameColor;
+        const color = info.dialogueColor || sideColors?.get(name) || fallbackDialogueColor || info.nameColor;
         if (color) byName.set(normalizeTextForMatch(name), color);
       }
     }
     if (personaInfo?.name) {
       byName.set(normalizeTextForMatch(personaInfo.name), personaDialogueColor);
     }
+    if (sideColors) {
+      for (const { name } of gameNpcs) {
+        const key = normalizeTextForMatch(name);
+        const color = sideColors.get(name);
+        if (color && !byName.has(key)) byName.set(key, color);
+      }
+    }
     return byName;
-  }, [activeCharacterEntries, fallbackDialogueColor, personaDialogueColor, personaInfo?.name, speakerAvatarMap]);
+  }, [
+    activeCharacterEntries,
+    colorEverySpeaker,
+    fallbackDialogueColor,
+    gameNpcs,
+    personaDialogueColor,
+    personaInfo?.name,
+    speakerAvatarMap,
+    theme,
+  ]);
 
   /** Name-display colors (prefers nameColor which may be a gradient). */
   const speakerNameColors = useMemo(() => {
@@ -1417,7 +1441,6 @@ export function GameNarration({
   const nameColorClass = (speaker?: string | null) =>
     speaker && findNamedMapValue(speakerNameColors, speaker) ? CHARACTER_COLOR_CLASS : undefined;
 
-  const gameNpcs = useGameModeStore((s) => s.npcs);
   const sourceMessagesById = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
   const messageDepthById = useMemo(() => {
     const byId = new Map<string, number>();

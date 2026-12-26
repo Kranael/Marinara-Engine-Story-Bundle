@@ -1,0 +1,97 @@
+/* Clean: a quiet look in neutral greys, so pictures and text carry the page. Settings → Appearance → Visual Style.
+   Only variables and switched-off effects, no layout, so an update of the Engine cannot break it. The accent marks what
+   is selected or the main action; icons, borders and frames stay neutral. */
+[data-visual-theme="clean"][data-theme] {
+  --ring: var(--primary);
+  --marinara-chat-chrome-accent: var(--foreground);
+  --marinara-chat-chrome-accent-gradient: linear-gradient(var(--foreground), var(--foreground));
+  --marinara-app-accent-gradient: linear-gradient(var(--primary), var(--primary));
+  --marinara-shell-edge-border: var(--border);
+  --marinara-topbar-surface: var(--background);
+  --marinara-topbar-border: transparent;
+  --glass-bg: var(--card);
+  --glass-strong-bg: var(--card);
+  --glow-color-1: transparent;
+  --glow-color-2: transparent;
+  --glow-color-3: transparent;
+  --glow-sm-1: transparent;
+  --glow-sm-2: transparent;
+  --pastel-rose: var(--primary);
+}
+
+[data-visual-theme="clean"][data-theme="dark"] {
+  --background: #101012;
+  --foreground: #ededf0;
+  --card: #17171af2;
+  --card-foreground: #ededf0;
+  --popover: #1b1b1ff7;
+  --popover-foreground: #ededf0;
+  --primary: #a5b0f5;
+  --primary-foreground: #0e0f18;
+  --secondary: #1d1d21;
+  --secondary-foreground: #dcdce2;
+  --marinara-conversation-gradient-from: #101012;
+  --marinara-conversation-gradient-to: #101012;
+  --muted: #1d1d21;
+  --muted-foreground: #a3a3ad;
+  --accent: #27272c;
+  --accent-foreground: #ededf0;
+  --destructive: #f2786b;
+  --border: rgba(255, 255, 255, 0.08);
+  --input: rgba(255, 255, 255, 0.1);
+  --sidebar-foreground: #dcdce2;
+  --sidebar-border: rgba(255, 255, 255, 0.06);
+  --sidebar-accent: rgba(255, 255, 255, 0.07);
+  --sidebar-accent-foreground: #ededf0;
+  --glow-primary: transparent;
+  --glow-accent: transparent;
+}
+
+[data-visual-theme="clean"][data-theme="light"] {
+  --background: #f7f7f8;
+  --foreground: #1b1b1f;
+  --card: #fffffff5;
+  --card-foreground: #1b1b1f;
+  --popover: #fffffffa;
+  --popover-foreground: #1b1b1f;
+  --primary: #4856c0;
+  --primary-foreground: #ffffff;
+  --secondary: #ededf0;
+  --secondary-foreground: #34343b;
+  --marinara-conversation-gradient-from: #f7f7f8;
+  --marinara-conversation-gradient-to: #f7f7f8;
+  --muted: #ededf0;
+  --muted-foreground: #62626c;
+  --accent: #e4e4e8;
+  --accent-foreground: #1b1b1f;
+  --destructive: #b3372b;
+  --border: rgba(0, 0, 0, 0.1);
+  --input: rgba(0, 0, 0, 0.14);
+  --sidebar-foreground: #34343b;
+  --sidebar-border: rgba(0, 0, 0, 0.08);
+  --sidebar-accent: rgba(0, 0, 0, 0.06);
+  --sidebar-accent-foreground: #1b1b1f;
+  --glow-primary: transparent;
+  --glow-accent: transparent;
+}
+
+[data-visual-theme="clean"] :is(.glow-primary, .glow-sm, .bunny-glow, .pulse-glow, .animate-pulse-ring) {
+  animation: none;
+  box-shadow: none;
+}
+[data-visual-theme="clean"] :is(.gradient-border::before, .btn-glow::after, .mari-workspace-glow-band) {
+  display: none;
+}
+[data-visual-theme="clean"] :is(.retro-scanlines::after, .btn-scanlines::after, .noise-bg::before) {
+  display: none !important;
+}
+
+/* A bundle without a picture: a calm cover instead of the bright panel gradient. The top bar uses that class too. */
+[data-visual-theme="clean"]
+  :is(
+    [data-story-bundle-gallery-card-artwork],
+    [data-story-bundle-gallery-detail-artwork],
+    [data-story-bundle-cover]
+  ).mari-panel-gradient--story-bundles {
+  background: linear-gradient(160deg, #34364a, #1b1b21);
+}

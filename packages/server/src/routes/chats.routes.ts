@@ -484,7 +484,11 @@ export async function chatsRoutes(app: FastifyInstance) {
                   id: latest.id,
                   role: latest.role,
                   characterId: latest.characterId,
-                  content: latest.content.trim().replace(/\s+/gu, " ").slice(0, 280),
+                  content: latest.content
+                    .replace(/<\/?speaker\b[^>]*>/giu, "")
+                    .trim()
+                    .replace(/\s+/gu, " ")
+                    .slice(0, 280),
                   createdAt: latest.createdAt,
                 }
               : null,

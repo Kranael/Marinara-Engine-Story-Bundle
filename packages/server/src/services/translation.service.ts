@@ -24,6 +24,7 @@ import { isDeeplxLocalUrlsEnabled } from "../config/runtime-config.js";
 import { safeFetch, validateOutboundUrl } from "../utils/security.js";
 import { resolveBaseUrl } from "../routes/generate/generate-route-utils.js";
 import type { GenerationFallbackNotifier } from "./generation/fallback-notification.js";
+import { runWithOwnLanguage } from "./generation/content-rating-context.js";
 
 const GOOGLE_MAX_LENGTH = 5000;
 
@@ -51,7 +52,7 @@ export async function translateText(db: DB, body: unknown, onFallback?: Generati
   if (input.provider === "deepl") input.deeplApiKey = await resolveDeeplApiKey(db, input);
   switch (input.provider) {
     case "ai":
-      return translateWithAI(input, connections, onFallback);
+      return runWithOwnLanguage(() => translateWithAI(input, connections, onFallback));
     case "deeplx":
       return translateWithDeepLX(input);
     case "deepl":

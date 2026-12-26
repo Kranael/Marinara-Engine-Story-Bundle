@@ -56,6 +56,19 @@ full-page card gallery (see below), plus **New Bundle** and **Import** buttons.
 
 ---
 
+## Your worlds on Home
+
+Home opens on **Your worlds**. The row on top carries on your latest chats. Below it, every bundle is a cover card with
+its rating, when you last played it, and three buttons that start a conversation, a roleplay or a game. Click a card to
+read its description and to edit, export or delete it. Search, filter by SFW or NSFW, and sort above the cards; the last
+card creates a new world.
+
+**Widgets** in the top corner switches to Marinara's widget page, and **Worlds** switches back. This device remembers
+the choice. The URL bar and the bookmarks (Discord, Documentation, FAQ and so on) only show with the widget page; search
+everything with Ctrl+K. Covers show best in a 2:3 portrait format.
+
+---
+
 ## Browsing the Story Bundle gallery
 
 The gallery is a full-page card view (like the Character Library) that shows

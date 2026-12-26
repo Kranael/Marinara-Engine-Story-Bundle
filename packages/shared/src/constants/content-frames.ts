@@ -4,6 +4,7 @@
 // Model-facing text, written in the language these worlds are told in, so it is not localized. The user may replace
 // either text in the settings; a Story Bundle may add its own lines after it, never take it away.
 import type { ContentRating } from "../utils/content-rating.js";
+import { CHAT_LANGUAGE_HEADING } from "./chat-language.js";
 
 export const CONTENT_FRAMES_SETTINGS_KEY = "content-rating-frames";
 export const CONTENT_FRAME_MAX_LENGTH = 8000;
@@ -72,7 +73,7 @@ export function withContentFrame<T extends { role: string; content: string }>(
   frame: string | null | undefined,
 ): T[] {
   if (!frame) return messages;
-  const headings = Object.values(CONTENT_FRAME_HEADINGS);
+  const headings = [...Object.values(CONTENT_FRAME_HEADINGS), CHAT_LANGUAGE_HEADING];
   if (
     messages.some(
       (message) => message.role === "system" && headings.some((heading) => message.content.startsWith(heading)),

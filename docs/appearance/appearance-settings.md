@@ -25,7 +25,7 @@ To start over, click **Reset Appearance** at the top of **App Style**. It resets
 
 In **App Style**, the **Color Scheme** dropdown has **Dark** (the default) and **Light**. The app changes at once. Colors with separate dark and light defaults follow it until you set your own.
 
-**Visual Style** has two cards. **Default (Marinara)** is a retro Y2K look with glow effects. **SillyTavern** is a clean, minimal look. It changes the look only and has nothing to do with importing from SillyTavern.
+**Visual Style** has three cards. **Default (Marinara)** is a retro Y2K look with glow effects. **SillyTavern** is a clean, minimal look. It changes the look only and has nothing to do with importing from SillyTavern. **Clean** uses neutral greys and no effects, so pictures and text stand out.
 
 ### App background and Accent Color
 

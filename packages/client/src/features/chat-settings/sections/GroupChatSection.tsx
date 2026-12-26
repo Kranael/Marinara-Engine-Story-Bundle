@@ -11,6 +11,7 @@ import {
 } from "@marinara-engine/shared";
 import { useUpdateChatMetadata } from "../../../hooks/use-chats";
 import { useHasDecisionModel } from "../../../hooks/use-decision-model";
+import { useSpeakerColors } from "../../../hooks/use-speaker-colors";
 import { cn } from "../../../lib/utils";
 import { MacroTextarea } from "../../../components/ui/MacroTextarea";
 import { SettingsSwitch } from "../../../components/panels/settings/SettingControls";
@@ -47,6 +48,11 @@ export function GroupChatSection({
   activeAgentIds,
 }: GroupChatSectionProps) {
   const { t: localizeUi } = useUiTranslation();
+  const speakerColors = useSpeakerColors();
+  // Unset follows the setting for all chats (Appearance), as the server does.
+  const colorDialogues =
+    metadata.groupSpeakerColors === true ||
+    (metadata.groupSpeakerColors !== false && isRoleplayMode && speakerColors === true);
   const updateMeta = useUpdateChatMetadata();
   // Generation waits for queued saves, so the next reply uses the narration mode shown here (#6959).
   const updateGroupChatModeMeta = useUpdateChatMetadata({ serialize: true });
@@ -127,12 +133,12 @@ export function GroupChatSection({
             description={localizeUi(
               "ui.chat.chatsettingsdrawer.colorCharacterDialoguesDifferentlyUsingTheSpecialTagsThe",
             )}
-            checked={Boolean(metadata.groupSpeakerColors)}
+            checked={colorDialogues}
             onChange={(checked) => updateMeta.mutate({ id: chat.id, groupSpeakerColors: checked })}
             labelPosition="start"
             className={cn(
               "justify-between rounded-md px-3 py-2.5 text-left",
-              metadata.groupSpeakerColors
+              colorDialogues
                 ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
                 : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
             )}

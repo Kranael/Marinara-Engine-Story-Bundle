@@ -101,6 +101,13 @@ export async function seedUIState(
   if (!silencedContexts.has(context)) {
     silencedContexts.add(context);
     await context.addInitScript(keepAudioSilent);
+    // The fork opens Home on the user's worlds; the Engine's own specs are about the widget page behind the switch.
+    await context.addInitScript(() => {
+      if (!localStorage.getItem("marinara:home:view"))
+        localStorage.setItem("marinara:home:view", JSON.stringify({ state: { view: "widgets" }, version: 1 }));
+    });
+    // Same for the colors of cards that bring none: the Engine's specs expect its default dialogue color.
+    await context.route("**/api/app-settings/speaker-colors", (route) => route.fulfill({ json: { value: "off" } }));
   }
   // ponytail: covers only contexts a test seeds, and it answers before a context route the test added earlier. A
   // custom `test` with a context fixture would cover every page; until then an unseeded page calls

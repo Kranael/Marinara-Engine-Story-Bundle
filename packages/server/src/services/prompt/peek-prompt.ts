@@ -95,7 +95,6 @@ import {
   mergedChatSummaryReaders,
   shouldEnableAgentsForGeneration,
   formatConversationInstructionsForWrap,
-  groupSpeakerInstruction,
   injectIntoOutputFormatOrLastUser,
   normalizePromptWrapFormat,
   parseGameStateRow,
@@ -133,6 +132,7 @@ import type { DB } from "../../db/connection.js";
 import { createChatSummaryEntries } from "../chat-summary/summary-entries.js";
 import { resolveChatCharacterIds, resolveEntryStateOverrides, type ChatsStorage } from "../chats/chat-records.js";
 import { withActiveContentFrame } from "../generation/content-rating-context.js";
+import { speakerColorInstruction } from "../generation/speaker-color-instruction.js";
 
 type TrackerWrapFormat = "xml" | "markdown" | "none";
 
@@ -1148,28 +1148,28 @@ async function assemblePeekPrompt(
 
         // Strip <speaker> tags from chat history to save tokens (game already returned above, so this is Roleplay)
         const isGroupChat = assistantCharacterIds.length > 1;
-        if (isGroupChat && chatMode !== "conversation") {
+        if (chatMode === "roleplay" || (isGroupChat && chatMode !== "conversation")) {
           stripSpeakerTagsExceptLastAssistant(assembled.messages);
         }
 
         // Inject group chat speaker tag instructions
         const groupChatMode = normalizeGroupChatMode(chatMeta.groupChatMode);
-        const groupSpeakerColors = chatMeta.groupSpeakerColors === true || (chatMode === "conversation" && isGroupChat);
-
-        if (isGroupChat && groupChatMode === "merged" && groupSpeakerColors && chatMode !== "conversation") {
-          // Fetch character names for the example
-          const charNames: string[] = [];
-          for (const cid of assistantCharacterIds) {
-            const charRow = await charStore.getById(cid);
-            if (charRow) {
-              const charData = JSON.parse(charRow.data as string);
-              charNames.push(charData.name ?? "Unknown");
-            }
-          }
-          const speakerInstruction = groupSpeakerInstruction(charNames);
+        const charNames: string[] = [];
+        for (const cid of assistantCharacterIds) {
+          const charRow = await charStore.getById(cid);
+          if (charRow) charNames.push(JSON.parse(charRow.data as string).name ?? "Unknown");
+        }
+        const speakerInstruction = await speakerColorInstruction(db, {
+          mode: chatMode,
+          chatSetting: chatMeta.groupSpeakerColors,
+          names: charNames,
+          isGroup: isGroupChat,
+          groupMode: groupChatMode,
+        });
+        if (speakerInstruction) {
           const wrapFmt = (preset as any).wrapFormat || "xml";
           const instructionBlock =
-            wrapFmt === "markdown" ? `\n## Group Chat\n${speakerInstruction}` : speakerInstruction;
+            isGroupChat && wrapFmt === "markdown" ? `\n## Group Chat\n${speakerInstruction}` : speakerInstruction;
 
           // Keep prompt preview placement identical to live generation.
           injectIntoOutputFormatOrLastUser(assembled.messages, instructionBlock, { indent: true });

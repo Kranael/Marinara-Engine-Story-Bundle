@@ -119,6 +119,43 @@ export interface StoryBundleScenario {
 - A service that creates a chat from another chat must copy `inheritedChatRating(sourceMetadata)`.
 - Connection ids never go into a bundle or its export.
 
+### Home as the shelf of worlds
+
+`HomeBrowserHub.tsx` is upstream's and changes with every release, so it only holds the branch on `homeView` and the
+switch. Everything else is ours: `StoryBundleHome.tsx`, `ContinueChats.tsx`, `HomeViewSwitch.tsx` and
+`stores/home-view.store.ts`. Home and the gallery share `StoryBundleCard.tsx`, `StoryBundleDetailCard.tsx`,
+`hooks/use-story-bundle-starts.tsx` and `lib/story-bundle-browse.ts`. Upstream's e2e specs get the widget page through
+`e2e/ui-state-fixture.ts`.
+
+### Chat language
+
+One app setting (`chat-language`) for every chat, rated or not. `constants/chat-language.ts` in shared holds the list and
+the text; `content-rating-context.ts` adds it to the content frame, so it takes the same way into each request. Left out
+for Professor Mari, translations (`runWithOwnLanguage`), chats with automatic translation and games with a language of
+their own. Client: `ChatLanguageSetting.tsx`, `hooks/use-chat-language.ts`, and the default in `GameSetupWizard.tsx`.
+
+### One color per character
+
+App setting `speaker-colors`, on unless it is `off`. `lib/speaker-colors.ts` fills missing colors where `ChatArea.tsx`
+builds its character map, so chat and game read them like a card's own; `SpeakerColorMap` answers for side characters by
+name. Roleplay replies name their speakers because `speaker-color-instruction.ts` asks for `<speaker>` tags, in live
+generation and Peek Prompt. The chat's own Color Dialogues switch wins. Upstream's e2e specs run with it off.
+
+### Codex links
+
+An entry is released with `dynamicState.codex`, off by default because lorebooks hold secrets; only released entries leave
+the server (`services/lorebook/codex.ts`, `/api/codex`). `CodexLinks.tsx` marks the first mention per message with the CSS
+Custom Highlight API, so message rendering is untouched and all chat modes work. It handles clicks before the page does,
+because a click on Game text turns the page.
+
+### World page and Clean style
+
+`StoryBundleWorldPage.tsx` takes the place of the shelf inside `StoryBundleHome.tsx`; it starts through the shared start
+flow, and a scene passes its id so the wizard asks for the persona alone. The Clean style is `styles/themes/clean.css`:
+variables and switched-off effects only, chosen through upstream's Visual Style setting.
+
+### Keeping SFW and NSFW apart
+
 SFW and NSFW never mix. These files hold that part:
 
 | File                                                                        | Responsibility                                                                   |

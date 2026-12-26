@@ -156,7 +156,7 @@ export type LorebookPanelSort = (typeof LOREBOOK_PANEL_SORT_OPTIONS)[number];
 export type ResourcePanelSort = BasicPanelSort;
 export type ConnectionPanelSort = BasicPanelSort | "custom";
 type FontSize = 12 | 14 | 16 | 17 | 19 | 22 | 26 | 30 | 34;
-export type VisualTheme = "default" | "sillytavern";
+export type VisualTheme = "default" | "sillytavern" | "clean";
 export type ChatWidgetPreset = "default" | "dottore" | "mari";
 export type ChatWidgetShape = "preset" | "rounded" | "square" | "cut-corner" | "arched";
 

@@ -1,5 +1,5 @@
 import { LorebookEntryImages } from "./LorebookEntryImages";
-import { estimateTextTokens, type AvatarCrop } from "@marinara-engine/shared";
+import { estimateTextTokens, isCodexEntry, withCodexFlag, type AvatarCrop } from "@marinara-engine/shared";
 import { appendLorebookActivationKeys } from "../../lib/lorebook-keys";
 // Lorebook Entry Row
 // Compact one-line row with inline controls + expandable drawer.
@@ -1339,6 +1339,7 @@ function buildEntrySavePayload(form: Partial<LorebookEntry>) {
     tag: form.tag,
     locked: form.locked,
     preventRecursion: form.preventRecursion,
+    dynamicState: form.dynamicState,
     excludeRecursion: form.excludeRecursion,
     delayUntilRecursion: form.delayUntilRecursion,
     excludeFromVectorization: form.excludeFromVectorization,
@@ -2120,7 +2121,7 @@ function ExpandedDrawer({
 
       {/* Toggles row — note: enable / regex / trigger mode are now on the row header,
           so they are intentionally omitted from this block to avoid duplication. */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         <ToggleButton
           label={localizeUi("ui.lorebooks.expandeddrawer.wholeWords")}
           value={form.matchWholeWords ?? false}
@@ -2153,6 +2154,13 @@ function ExpandedDrawer({
           onChange={(v) => update({ excludeFromVectorization: v })}
           tooltip="When enabled, bulk vectorization skips this entry and removes any stored embedding."
           testId="lorebook-editor-entry-no-vector-toggle"
+        />
+        <ToggleButton
+          label={localizeUi("lorebook.editor.codex.label")}
+          value={isCodexEntry(form)}
+          onChange={(v) => update({ dynamicState: withCodexFlag(form.dynamicState, v) })}
+          tooltip={localizeUi("lorebook.editor.codex.help")}
+          testId="lorebook-editor-entry-codex-toggle"
         />
       </div>
 

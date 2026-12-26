@@ -70,28 +70,32 @@ export function useStoryBundleActions() {
   const { generate } = useGenerate();
 
   /** Click 1 — opens the Persona/Scenario wizard for this bundle's current (saved) fields. */
-  const requestPlay = useCallback(async (bundle: PlayableStoryBundle, options?: { onPlayed?: () => void }) => {
-    const start = await useStoryBundleStartStore.getState().chooseConnections({
-      bundleId: bundle.id,
-      bundleName: bundle.name,
-      mode: "roleplay",
-      rating: bundle.rating,
-      ratingNote: bundle.ratingNote,
-    });
-    if (!start) return;
-    setPendingPlayBundle({
-      start,
-      id: bundle.id,
-      name: bundle.name,
-      characterIds: bundle.characterIds ?? [],
-      personaIds: bundle.personaIds ?? [],
-      lorebookIds: bundle.lorebookIds ?? [],
-      presetId: bundle.presetIds?.[0] ?? null,
-      agentIds: bundle.agentIds ?? [],
-      scenarios: bundle.scenarios ?? [],
-      onPlayed: options?.onPlayed,
-    });
-  }, []);
+  const requestPlay = useCallback(
+    async (bundle: PlayableStoryBundle, options?: { onPlayed?: () => void; scenarioId?: string }) => {
+      const start = await useStoryBundleStartStore.getState().chooseConnections({
+        bundleId: bundle.id,
+        bundleName: bundle.name,
+        mode: "roleplay",
+        rating: bundle.rating,
+        ratingNote: bundle.ratingNote,
+      });
+      if (!start) return;
+      setPendingPlayBundle({
+        start,
+        id: bundle.id,
+        name: bundle.name,
+        characterIds: bundle.characterIds ?? [],
+        personaIds: bundle.personaIds ?? [],
+        lorebookIds: bundle.lorebookIds ?? [],
+        presetId: bundle.presetIds?.[0] ?? null,
+        agentIds: bundle.agentIds ?? [],
+        scenarios: bundle.scenarios ?? [],
+        scenarioId: options?.scenarioId,
+        onPlayed: options?.onPlayed,
+      });
+    },
+    [],
+  );
 
   const cancelPlay = useCallback(() => setPendingPlayBundle(null), []);
 

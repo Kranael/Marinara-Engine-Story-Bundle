@@ -67,6 +67,9 @@ import { MARI_ASSET_TIER, mariImgLoading } from "../../lib/mari-work-animations"
 import { MariHold } from "./mari/MariHold";
 import { useConnections } from "../../hooks/use-connections";
 import { openAddConnection } from "../../lib/add-connection";
+import { useHomeViewStore } from "../../stores/home-view.store";
+import { HomeViewSwitch } from "../story-bundles/HomeViewSwitch";
+import { StoryBundleHome } from "../story-bundles/StoryBundleHome";
 import { isChatProvider } from "@marinara-engine/shared";
 import { useAllCharacterCatalog } from "../../hooks/use-characters";
 import {
@@ -891,6 +894,7 @@ function ShortcutIcon({ tone, children }: { tone: string; children: ReactNode })
 
 export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProps) {
   const compactAppHeader = useUIStore((s) => s.compactAppHeader);
+  const homeView = useHomeViewStore((s) => s.view);
   const hiddenHomeTabIds = useUIStore((s) => s.hiddenHomeTabIds);
   const homeTabOrder = useUIStore((s) => s.homeTabOrder);
   const setHomeTabOrder = useUIStore((s) => s.setHomeTabOrder);
@@ -1364,7 +1368,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [activeTab, rowHeightReferenceWidgets, largeAgentWidgetIds]);
+  }, [activeTab, homeView, rowHeightReferenceWidgets, largeAgentWidgetIds]);
 
   useEffect(
     () => () => {
@@ -2088,7 +2092,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                 only contain tabs, and two independent reviews flagged the
                 nesting. In the phone shell (portrait or landscape) this is the
                 only way to the bookmarks, and only on the Home tab. */}
-      {mobileShell && activeTab === "home" ? (
+      {homeView === "widgets" && mobileShell && activeTab === "home" ? (
         <button
           ref={mobileBookmarksTriggerRef}
           type="button"
@@ -2269,7 +2273,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
         >
           {!compactAppHeader ? homeTabRow : null}
 
-          {showHomeBrowserAddressBar && !mobileShell ? (
+          {homeView === "widgets" && showHomeBrowserAddressBar && !mobileShell ? (
             <div
               className="mari-home-browser-address-row flex h-8 shrink-0 items-center gap-1.5 px-2 py-0.5 sm:h-10 sm:gap-2 sm:px-3"
               data-component="HomeBrowserHub.AddressRow"
@@ -2329,7 +2333,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
             </div>
           ) : null}
 
-          {activeTab === "home" && !mobileShell ? (
+          {homeView === "widgets" && activeTab === "home" && !mobileShell ? (
             <nav
               className="flex min-h-8 items-center border-t border-[var(--border)]/45 px-2 sm:min-h-9 sm:px-3"
               aria-label={t("home.browser.bookmarksLabel")}
@@ -2601,6 +2605,8 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
             <div className="flex h-full items-center justify-center text-sm text-[var(--muted-foreground)]">
               {t("home.browser.professorOpening", "Opening Professor Mari...")}
             </div>
+          ) : homeView === "worlds" ? (
+            <StoryBundleHome onConnectModel={noChatModel ? () => openAddConnection() : null} />
           ) : (
             <div
               ref={homePageRef}
@@ -2608,6 +2614,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
               data-component="HomeBrowserHub.HomePage"
             >
               <HomeStarfield />
+              <HomeViewSwitch className="absolute right-3 top-3 z-[2]" />
               <div className="relative z-[1] w-full p-[clamp(0.65rem,1vw,1.25rem)]">
                 <section
                   ref={heroRef}
@@ -2637,40 +2644,10 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                     <h1 className="mt-1.5 text-[clamp(1.15rem,1.6vw,1.7rem)] font-black tracking-tight text-[var(--foreground)]">
                       {t("home.hero.title")}
                     </h1>
-                  </div>
-                  <div className="mt-2 flex flex-col items-center gap-1.5">
-                    <p className="max-w-md text-[clamp(0.7rem,0.75vw,0.8125rem)] leading-snug text-[var(--muted-foreground)]">
-                      {t("home.hero.storyBundlesDescription")}
+                    <p className="mx-auto mt-1 text-[clamp(0.75rem,0.8vw,0.875rem)] leading-snug text-[var(--muted-foreground)]">
+                      {t("home.hero.description")}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => useUIStore.getState().openStoryBundleGallery()}
-                      className="group flex items-center gap-2 rounded-full border border-white/40 bg-transparent px-6 py-2.5 text-sm font-bold text-white transition-all duration-200 hover:border-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] motion-reduce:transition-none"
-                      aria-label={t("home.hero.storyBundlesLabel")}
-                    >
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/40 bg-white/10 transition-colors duration-200 group-hover:border-white">
-                        <svg
-                          width="1rem"
-                          height="1rem"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M12 2 2 7l10 5 10-5-10-5Z" stroke="#00B5C6" />
-                          <path d="m2 17 10 5 10-5" stroke="#DC7616" />
-                          <path d="m2 12 10 5 10-5" stroke="#C05197" />
-                        </svg>
-                      </span>
-                      <span>{t("home.hero.storyBundlesLabel")}</span>
-                    </button>
                   </div>
-                  <p className="mx-auto mt-1 text-[clamp(0.75rem,0.8vw,0.875rem)] leading-snug text-[var(--muted-foreground)]">
-                    {t("home.hero.description")}
-                  </p>
                   <div className="grid w-full max-w-md grid-cols-3 gap-2" aria-label={t("home.shortcuts.label")}>
                     <HomeNewChatLauncher
                       mode="conversation"

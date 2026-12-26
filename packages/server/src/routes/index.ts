@@ -5,6 +5,7 @@ import { chatInsightsRoutes } from "./chat-insights.routes.js";
 import { advancedMemoryRoutes } from "./advanced-memory.routes.js";
 import { charactersRoutes } from "./characters.routes.js";
 import { lorebooksRoutes } from "./lorebooks.routes.js";
+import { codexRoutes } from "./codex.routes.js";
 import { promptsRoutes } from "./prompts.routes.js";
 import { connectionsRoutes } from "./connections.routes.js";
 import { connectionAccountsRoutes } from "./connection-accounts.routes.js";
@@ -121,6 +122,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(chatPresetsRoutes, { prefix: "/api/chat-presets" });
   await app.register(charactersRoutes, { prefix: "/api/characters" });
   await app.register(lorebooksRoutes, { prefix: "/api/lorebooks" });
+  await app.register(codexRoutes, { prefix: "/api/codex" });
   await app.register(promptsRoutes, { prefix: "/api/prompts" });
   await app.register(connectionsRoutes, { prefix: "/api/connections" });
   await app.register(connectionAccountsRoutes, { prefix: "/api/connection-accounts" });

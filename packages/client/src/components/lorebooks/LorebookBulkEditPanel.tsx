@@ -14,6 +14,7 @@ import {
   type LorebookBulkSet,
   type LorebookFolder,
 } from "@marinara-engine/shared";
+import { useSetCodexEntries } from "../../hooks/use-codex";
 import { useBulkEditLorebookEntries } from "../../hooks/use-lorebooks";
 import { cn } from "../../lib/utils";
 import { Select } from "../ui/Select";
@@ -61,6 +62,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 export function LorebookBulkEditPanel({ lorebookId, selectedIds, folders, busy = false }: Props) {
   const { t } = useTranslation();
   const bulkEdit = useBulkEditLorebookEntries();
+  const setCodex = useSetCodexEntries();
   const [open, setOpen] = useState(false);
   const [folderChoice, setFolderChoice] = useState("");
   const [keyField, setKeyField] = useState<LorebookBulkKeyField>("keys");
@@ -88,6 +90,14 @@ export function LorebookBulkEditPanel({ lorebookId, selectedIds, folders, busy =
       const result = await bulkEdit.mutateAsync({ lorebookId, entryIds: Array.from(selectedIds), ...edit });
       toast.success(t("lorebook.editor.bulk.applied", { count: result.updated }));
       onSuccess?.();
+    } catch (error) {
+      toastError(error, t("lorebook.editor.batch.updateFailure"));
+    }
+  };
+  const applyCodex = async (visible: boolean) => {
+    try {
+      const result = await setCodex.mutateAsync({ lorebookId, entryIds: Array.from(selectedIds), visible });
+      toast.success(t("lorebook.editor.bulk.applied", { count: result.updated }));
     } catch (error) {
       toastError(error, t("lorebook.editor.batch.updateFailure"));
     }
@@ -152,6 +162,22 @@ export function LorebookBulkEditPanel({ lorebookId, selectedIds, folders, busy =
             >
               {t("lorebook.editor.bulk.constantOff")}
             </button>
+          </Row>
+
+          <Row label={t("lorebook.editor.codex.label")}>
+            {([true, false] as const).map((visible) => (
+              <button
+                key={String(visible)}
+                type="button"
+                disabled={disabled || setCodex.isPending}
+                title={t("lorebook.editor.codex.help")}
+                className={buttonClass}
+                onClick={() => void applyCodex(visible)}
+                data-testid={`lorebook-bulk-codex-${visible ? "show" : "hide"}-button`}
+              >
+                {t(visible ? "lorebook.editor.codex.show" : "lorebook.editor.codex.hide")}
+              </button>
+            ))}
           </Row>
 
           <Row label={t("lorebook.editor.bulk.folder")}>

@@ -718,7 +718,6 @@ import {
   planSummaryEntryHiding,
   chatHistoryDropStep,
   selectAutomaticRoleplaySummary,
-  groupSpeakerInstruction,
   injectIntoOutputFormatOrLastUser,
   getMessageConversationStartCharacterIds,
   getMessageHiddenFromAICharacterIds,
@@ -1139,6 +1138,7 @@ import {
   runInChatRatingScope,
   withRememberedContentFrame,
 } from "./content-rating-context.js";
+import { speakerColorInstruction } from "./speaker-color-instruction.js";
 import { readJobFallback, visionCaptionSettings } from "./job-fallback.js";
 import { readFeatureModelConnections } from "../storage/feature-model-connections.js";
 import {
@@ -6744,8 +6744,16 @@ export function createGenerationRunner(
         const isGroupChat = chatMode === "roleplay" ? allCharacterIds.length > 1 : characterIds.length > 1;
         const groupResponseOrder = effectiveGroupResponseOrder;
         const groupChatMode = groupGenerationMode;
-        // Auto-enable speaker colors for conversation mode groups (system prompt already requests tags)
-        const groupSpeakerColors = chatMeta.groupSpeakerColors === true || (chatMode === "conversation" && isGroupChat);
+        const speakerInstruction =
+          input.impersonate && chatMeta.groupSpeakerColors !== true
+            ? null
+            : await speakerColorInstruction(db, {
+                mode: chatMode,
+                chatSetting: chatMeta.groupSpeakerColors,
+                names: charInfo.map((c) => c.name),
+                isGroup: isGroupChat,
+                groupMode: groupChatMode,
+              });
         const groupTurnPromptEnabled = chatMeta.groupTurnPromptEnabled !== false;
         // A new merged Conversation group reply goes through the responder filter even when everyone was available,
         // as a character can be put into a Scene while the provider call runs (#10131). The model is told who may
@@ -6758,7 +6766,7 @@ export function createGenerationRunner(
           !input.regenerateMessageId;
         const restrictMergedResponders = filtersMergedResponders && availableGroupCharacters.length < charInfo.length;
 
-        if (isGroupChat && chatMode !== "conversation") {
+        if (chatMode === "roleplay" || (isGroupChat && chatMode !== "conversation")) {
           // Keep one concrete tagged assistant example while trimming redundant
           // wrappers from older roleplay history.
           stripSpeakerTagsExceptLastAssistant(finalMessages);
@@ -6782,9 +6790,7 @@ export function createGenerationRunner(
             );
           }
 
-          if (groupChatMode === "merged" && groupSpeakerColors && chatMode !== "conversation") {
-            groupInstructions.push(groupSpeakerInstruction(charInfo.map((c) => c.name)));
-          }
+          if (speakerInstruction) groupInstructions.push(speakerInstruction);
 
           if (groupInstructions.length > 0) {
             const rawBlock = groupInstructions.join("\n");
@@ -6793,6 +6799,8 @@ export function createGenerationRunner(
             // Inject into the <output_format> section if present, otherwise append to last user message
             injectIntoOutputFormatOrLastUser(finalMessages, instructionBlock, { indent: true });
           }
+        } else if (speakerInstruction) {
+          injectIntoOutputFormatOrLastUser(finalMessages, speakerInstruction, { indent: true });
         }
 
         finalMessages = injectOwnerSpatialPrompt(finalMessages, ownerSpatialProjection);

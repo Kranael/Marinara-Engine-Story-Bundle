@@ -193,6 +193,8 @@ import {
 } from "../../lib/chat-html";
 import { resolveMessageReasoningDisplay } from "../../lib/message-reasoning";
 import { CHARACTER_COLOR_CLASS, FALLBACK_DIALOGUE_CLASS } from "../../lib/chat-widget-colors";
+import { SpeakerColorMap } from "../../lib/speaker-colors";
+import { useSpeakerColors } from "../../hooks/use-speaker-colors";
 import type { CharacterMap, ExpressionAvatarResolver, MessageSelectionToggle, PersonaInfo } from "./chat-area.types";
 import { userMessageAvatar } from "./user-message-avatar";
 import {
@@ -3204,6 +3206,7 @@ export const ChatMessage = memo(function ChatMessage({
     : isUser
       ? getAvatarCropStyle(personaAvatarCrop)
       : getAvatarCropStyle(resolvedCharacterInfo?.avatarCrop);
+  const speakerColors = useSpeakerColors();
   const isMergedGroup = groupChatMode === "merged" && !isUser && (chatCharacterIds?.length ?? 0) > 1;
 
   // Resolve colors: character colors for assistant, persona colors for user
@@ -3211,8 +3214,8 @@ export const ChatMessage = memo(function ChatMessage({
   const msgColors = isUser
     ? msgPersona
       ? {
-          nameColor: msgPersona.nameColor,
-          dialogueColor: msgPersona.dialogueColor,
+          nameColor: msgPersona.nameColor || (speakerColors ? personaInfo?.nameColor : undefined),
+          dialogueColor: msgPersona.dialogueColor || (speakerColors ? personaInfo?.dialogueColor : undefined),
           boxColor: msgPersona.boxColor,
         }
       : personaInfo
@@ -3248,19 +3251,22 @@ export const ChatMessage = memo(function ChatMessage({
 
   // Speaker name → dialogueColor for group chat speaker tags: any name a card goes by, in any case (#10593).
   const speakerColorMap = useMemo(() => {
-    if (!scopedCharacterMap || scopedCharacterMap.size <= 1) return undefined;
-    return buildSpeakerColorMap(scopedCharacterMap.values(), {
+    if (!scopedCharacterMap || (scopedCharacterMap.size <= 1 && !speakerColors)) return undefined;
+    const known = buildSpeakerColorMap(scopedCharacterMap.values(), {
       name: personaInfo?.name,
       convoDisplayName: personaInfo?.convoDisplayName,
       nameAliases: personaInfo?.nameAliases,
       dialogueColor: personaInfo?.dialogueColor,
     });
+    return speakerColors ? new SpeakerColorMap(known ?? [], theme) : known;
   }, [
     personaInfo?.convoDisplayName,
     personaInfo?.dialogueColor,
     personaInfo?.name,
     personaInfo?.nameAliases,
     scopedCharacterMap,
+    speakerColors,
+    theme,
   ]);
 
   // Merged group chat: cycling avatars + cycling name color

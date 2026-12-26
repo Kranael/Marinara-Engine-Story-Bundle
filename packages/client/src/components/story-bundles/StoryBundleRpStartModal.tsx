@@ -30,6 +30,8 @@ export interface StoryBundleRpStartBundle {
   id: string;
   personaIds: string[];
   scenarios: StoryBundleRpScenario[];
+  /** Already picked, so only the persona is asked for. */
+  scenarioId?: string;
 }
 
 export interface StoryBundleRpStartModalProps {
@@ -57,7 +59,8 @@ export function StoryBundleRpStartModal({ bundle, isConfirming, onConfirm, onCan
   const options = useMemo(() => (allPersonas ?? []) as PersonaOption[], [allPersonas]);
   const bundlePersonaIds = useMemo(() => new Set(bundle?.personaIds ?? []), [bundle?.personaIds]);
   const scenarios = bundle?.scenarios ?? [];
-  const hasScenarios = scenarios.length > 0;
+  const chosenScenario = scenarios.find((scenario) => scenario.id === bundle?.scenarioId);
+  const hasScenarios = scenarios.length > 0 && !chosenScenario;
 
   const defaultPersonaId = bundle?.personaIds[0] ?? null;
   const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(defaultPersonaId);
@@ -320,7 +323,7 @@ export function StoryBundleRpStartModal({ bundle, isConfirming, onConfirm, onCan
                 <button
                   type="button"
                   data-testid="story-bundle-rp-wizard-confirm"
-                  onClick={() => finalize(SURPRISE_ME_CHOICE_KEY)}
+                  onClick={() => finalize(chosenScenario?.id ?? SURPRISE_ME_CHOICE_KEY)}
                   disabled={isConfirming}
                   className="rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >

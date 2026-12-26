@@ -28,6 +28,8 @@ import {
   type TrackerThoughtBubbleDisplay,
   type VisualTheme,
 } from "../../stores/ui.store";
+import { ChatLanguageSetting } from "./settings/ChatLanguageSetting";
+import { SpeakerColorsSetting } from "./settings/SpeakerColorsSetting";
 import { UILanguageSetting } from "./settings/UILanguageSetting";
 import { LanguagePicker } from "../ui/LanguagePicker";
 import { Select } from "../ui/Select";
@@ -1989,6 +1991,7 @@ function GeneralSettings() {
         <div className="flex flex-col gap-2.5">
           <div className="flex flex-col gap-2.5">
             <UILanguageSetting anchorId={getSettingsControlAnchorId("language")} />
+            <ChatLanguageSetting anchorId={getSettingsControlAnchorId("chat-language")} />
             <DocsLanguageSetting />
           </div>
 
@@ -3492,6 +3495,11 @@ function AppearanceSettings() {
                     label: "SillyTavern",
                     descriptionKey: "settings.appearance.visualStyle.sillyTavernDescription",
                   },
+                  {
+                    id: "clean" as VisualTheme,
+                    label: "Clean",
+                    descriptionKey: "settings.appearance.visualStyle.cleanDescription",
+                  },
                 ] as const
               ).map((opt) => (
                 <Button
@@ -3966,6 +3974,8 @@ function AppearanceSettings() {
               clearLabel="Reset to default"
             />
           </SearchableSettingTarget>
+
+          <SpeakerColorsSetting anchorId={getSettingsControlAnchorId("speaker-colors")} />
 
           <SearchableSettingTarget controlId="default-dialogue-color">
             <ColorPicker

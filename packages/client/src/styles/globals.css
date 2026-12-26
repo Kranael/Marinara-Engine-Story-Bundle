@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @source "./capability-package-safelist.html";
 @import "./themes/sillytavern.css";
+@import "./themes/clean.css";
 @import "./themes/chat-widgets.css";
 @import "./themes/chat-widget-surfaces.css";
 @import "./themes/seasonal-halloween.css";
@@ -9024,6 +9025,14 @@ html[data-marinara-reduced-effects="true"] .mari-window {
 }
 
 /* Narration prose styling (parchment-like) */
+/* Codex entries in the story text (CodexLinks.tsx) */
+::highlight(codex) {
+  text-decoration: underline dotted 1px currentcolor;
+}
+[data-codex-hover] {
+  cursor: pointer;
+}
+
 .game-narration-prose {
   line-height: 1.75;
   letter-spacing: 0.01em;
