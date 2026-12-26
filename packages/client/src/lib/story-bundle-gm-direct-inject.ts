@@ -29,9 +29,7 @@ import { useStoryBundleStartStore, type StoryBundleStartConnections } from "../s
  * during import").
  *
  * @param bundle Story bundle being played.
- * @param personaId Persona chosen in the "Who are you?" modal; falls back to
- *   the bundle's own first assigned persona (the recommended default) when
- *   the player accepts it as-is, and to `null` when the bundle has none.
+ * @param personaId Persona chosen in the "Who are you?" modal, or `null` for none.
  */
 export function buildGameSetupConfigFromBundle(bundle: StoryBundle, personaId: string | null): GameSetupConfig {
   const gameConfig = bundle.gameConfig;
@@ -60,9 +58,8 @@ export function buildGameSetupConfigFromBundle(bundle: StoryBundle, personaId: s
     // Rule 1: isPartyMember is expressed as membership in partyCharacterIds,
     // clamped to characters actually assigned to the bundle.
     partyCharacterIds: getStoryBundlePartyCharacterIds(bundle),
-    // Rule 4: the bundle's persona is only a recommendation — the caller's
-    // choice (from the "Who are you?" modal) always wins when provided.
-    personaId: personaId ?? bundle.personaIds[0] ?? null,
+    // Rule 4: who the player is comes from the "Who are you?" step, never from the bundle.
+    personaId,
     activeLorebookIds: bundle.lorebookIds,
     promptPresetId: gameConfig?.promptPresetId ?? bundle.presetIds[0] ?? null,
   };

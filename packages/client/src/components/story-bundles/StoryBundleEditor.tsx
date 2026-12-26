@@ -19,11 +19,10 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  UserRound,
   Users,
 } from "lucide-react";
 import { useStoryBundle, useUpdateStoryBundle, useDeleteStoryBundle } from "../../hooks/use-story-bundles";
-import { useCharacters, useCharacterGroups, usePersonas } from "../../hooks/use-characters";
+import { useCharacters, useCharacterGroups } from "../../hooks/use-characters";
 import { useLorebooks, useEntriesAcrossLorebooks } from "../../hooks/use-lorebooks";
 import { usePresets } from "../../hooks/use-presets";
 import type { Lorebook, PromptPreset, StoryBundleGameConfig, StoryBundleScenario } from "@marinara-engine/shared";
@@ -48,7 +47,6 @@ import { StoryBundleRatingForm } from "./StoryBundleRatingForm";
 import { useStoryBundleStartStore, type StoryBundleStartConnections } from "../../stores/story-bundle-start.store";
 import type { ContentRating } from "@marinara-engine/shared";
 import { StoryBundleCharacters } from "./StoryBundleCharacters";
-import { StoryBundlePersonas } from "./StoryBundlePersonas";
 import { StoryBundleLorebooks } from "./StoryBundleLorebooks";
 import { StoryBundlePresets } from "./StoryBundlePresets";
 import { StoryBundleAgents } from "./StoryBundleAgents";
@@ -80,7 +78,6 @@ const TABS = [
   { id: "metadata", label: "Metadata", icon: Info },
   { id: "description", label: "Description", icon: FileText },
   { id: "characters", label: "Characters", icon: Users },
-  { id: "personas", label: "Personas", icon: UserRound },
   { id: "lorebooks", label: "Lorebooks", icon: BookOpen },
   { id: "presets", label: "Presets", icon: SlidersHorizontal },
   { id: "agents", label: "Agents", icon: Sparkles },
@@ -111,7 +108,6 @@ export function StoryBundleEditor() {
 
   const { data: allCharacters } = useCharacters();
   const { data: allCharacterGroups } = useCharacterGroups();
-  const { data: allPersonas } = usePersonas();
   const { data: allLorebooks } = useLorebooks();
   const { data: allPresets } = usePresets();
 
@@ -138,21 +134,6 @@ export function StoryBundleEditor() {
 
   const validCharacterIds = useMemo(() => new Set((characters ?? []).map((c) => c.id)), [characters]);
 
-  const personas = useMemo(
-    () =>
-      (allPersonas ?? []) as Array<{
-        id: string;
-        name: string;
-        avatarPath?: string | null;
-        avatarCrop?: string;
-        comment?: string | null;
-        description?: string | null;
-      }>,
-    [allPersonas],
-  );
-
-  const validPersonaIds = useMemo(() => new Set((personas ?? []).map((p) => p.id)), [personas]);
-
   const lorebooks = useMemo(() => (allLorebooks ?? []) as Lorebook[], [allLorebooks]);
 
   const validLorebookIds = useMemo(() => new Set((lorebooks ?? []).map((lb) => lb.id)), [lorebooks]);
@@ -170,7 +151,6 @@ export function StoryBundleEditor() {
   const [version, setVersion] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [characterIds, setCharacterIds] = useState<string[]>([]);
-  const [personaIds, setPersonaIds] = useState<string[]>([]);
   const [lorebookIds, setLorebookIds] = useState<string[]>([]);
   const [presetIds, setPresetIds] = useState<string[]>([]);
   const [agentIds, setAgentIds] = useState<string[]>([]);
@@ -225,7 +205,6 @@ export function StoryBundleEditor() {
       setVersion(bundle.version ?? "");
       setTags(bundle.tags ?? []);
       setCharacterIds(bundle.characterIds ?? []);
-      setPersonaIds(bundle.personaIds ?? []);
       setLorebookIds(bundle.lorebookIds ?? []);
       setPresetIds(bundle.presetIds ?? []);
       setAgentIds(bundle.agentIds ?? []);
@@ -302,9 +281,6 @@ export function StoryBundleEditor() {
   const characterIdsDirty = bundle
     ? JSON.stringify([...(characterIds ?? [])].sort()) !== JSON.stringify([...(bundle.characterIds ?? [])].sort())
     : false;
-  const personaIdsDirty = bundle
-    ? JSON.stringify([...(personaIds ?? [])].sort()) !== JSON.stringify([...(bundle.personaIds ?? [])].sort())
-    : false;
   const lorebookIdsDirty = bundle
     ? JSON.stringify([...(lorebookIds ?? [])].sort()) !== JSON.stringify([...(bundle.lorebookIds ?? [])].sort())
     : false;
@@ -343,7 +319,6 @@ export function StoryBundleEditor() {
     versionDirty ||
     tagsDirty ||
     characterIdsDirty ||
-    personaIdsDirty ||
     lorebookIdsDirty ||
     presetIdsDirty ||
     agentIdsDirty ||
@@ -371,7 +346,6 @@ export function StoryBundleEditor() {
         version?: string;
         tags?: string[];
         characterIds?: string[];
-        personaIds?: string[];
         lorebookIds?: string[];
         presetIds?: string[];
         agentIds?: string[];
@@ -392,7 +366,6 @@ export function StoryBundleEditor() {
       if (versionDirty) payload.version = version;
       if (tagsDirty) payload.tags = tags;
       if (characterIdsDirty) payload.characterIds = characterIds;
-      if (personaIdsDirty) payload.personaIds = personaIds;
       if (lorebookIdsDirty) payload.lorebookIds = lorebookIds;
       if (presetIdsDirty) payload.presetIds = presetIds;
       if (agentIdsDirty) payload.agentIds = agentIds;
@@ -421,7 +394,6 @@ export function StoryBundleEditor() {
     versionDirty,
     tagsDirty,
     characterIdsDirty,
-    personaIdsDirty,
     lorebookIdsDirty,
     presetIdsDirty,
     agentIdsDirty,
@@ -443,7 +415,6 @@ export function StoryBundleEditor() {
     version,
     tags,
     characterIds,
-    personaIds,
     lorebookIds,
     presetIds,
     agentIds,
@@ -464,7 +435,6 @@ export function StoryBundleEditor() {
       name: name.trim() || bundle.name,
       characterIds,
       partyCharacterIds,
-      personaIds,
       lorebookIds,
       presetIds,
       agentIds,
@@ -476,7 +446,6 @@ export function StoryBundleEditor() {
     name,
     characterIds,
     partyCharacterIds,
-    personaIds,
     lorebookIds,
     presetIds,
     agentIds,
@@ -506,25 +475,12 @@ export function StoryBundleEditor() {
       id: bundle.id,
       name: name.trim() || bundle.name,
       characterIds,
-      personaIds,
       lorebookIds,
       presetId: presetIds[0] ?? null,
       agentIds,
       scenarios,
     });
-  }, [
-    bundle,
-    playing,
-    name,
-    characterIds,
-    personaIds,
-    lorebookIds,
-    presetIds,
-    agentIds,
-    scenarios,
-    rating,
-    ratingNote,
-  ]);
+  }, [bundle, playing, name, characterIds, lorebookIds, presetIds, agentIds, scenarios, rating, ratingNote]);
 
   const handleConfirmPlay = useCallback(
     async (
@@ -650,12 +606,11 @@ export function StoryBundleEditor() {
       ratingNote,
       name: name.trim() || bundle.name,
       characterIds,
-      personaIds,
       lorebookIds,
       presetIds,
       agentIds,
     });
-  }, [bundle, name, characterIds, personaIds, lorebookIds, presetIds, agentIds, rating, ratingNote, requestStartConvo]);
+  }, [bundle, name, characterIds, lorebookIds, presetIds, agentIds, rating, ratingNote, requestStartConvo]);
 
   const handleDelete = useCallback(async () => {
     if (!storyBundleDetailId || !bundle) return;
@@ -851,15 +806,6 @@ export function StoryBundleEditor() {
                 characters={characters}
                 characterFolders={characterFolders}
                 validCharacterIds={validCharacterIds}
-              />
-            )}
-
-            {activeTab === "personas" && (
-              <StoryBundlePersonas
-                personaIds={personaIds}
-                onPersonaIdsChange={setPersonaIds}
-                personas={personas}
-                validPersonaIds={validPersonaIds}
               />
             )}
 

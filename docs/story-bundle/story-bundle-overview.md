@@ -1,7 +1,7 @@
 # Story Bundles
 
 A **Story Bundle** packages everything you need for a story into one place: a
-title, an optional description, characters, a persona, lorebooks, a prompt
+title, an optional description, characters, lorebooks, a prompt
 preset, agents, game-mode settings, and scenarios. Instead of setting up a
 roleplay piece by piece every time, you build the setup once in a bundle and
 start it with a single click — as a **roleplay** (RP), a **conversation**
@@ -15,9 +15,9 @@ and deleting it.
 
 ## What a Story Bundle is
 
-A Story Bundle is a named container that groups characters, personas,
-lorebooks, and more together. Think of it as a ready-to-play story kit.
-Instead of picking characters, your persona, and lorebooks one by one every
+A Story Bundle is a named container that groups characters, lorebooks, and
+more together. Think of it as a ready-to-play story kit.
+Instead of picking characters and lorebooks one by one every
 time you start a new chat, you save them as a bundle and launch the whole set
 with one click.
 
@@ -28,7 +28,6 @@ A Story Bundle holds:
 - A **comment**, **creator**, **version**, and **tags**.
 - A list of **characters** who appear in the story, plus which of them are
   **party members** (for Game Mode).
-- A single **persona** (the role you play in this story).
 - A list of **lorebooks** (world facts the AI reads when keywords appear).
 - A **prompt preset** that shapes how the story is written.
 - A list of **agents** that are pre-configured for the story.
@@ -154,13 +153,6 @@ Assign the characters that take part in the story:
   marked as party members become the player's party when the bundle is played
   in Game Mode; the rest are treated as NPCs.
 
-### Personas tab
-
-Assign the persona — who you are in the story. The bundle plays exactly one
-persona: picking a persona replaces any previously selected one. The **Add
-Persona** picker offers search, a **Random** button, and a paginated list;
-your current choice appears under **Selected Persona**.
-
 ### Lorebooks tab
 
 Assign the lorebooks that should be active while playing. The tab offers a
@@ -241,14 +233,18 @@ places:
   editor uses exactly what you currently see in the editor, including unsaved
   changes.
 
+A bundle has no persona, because who you are is your choice. **Who are you?**
+lists all your personas at every start, with the one you played last on top and
+already picked. You can change it in the chat at any time.
+
 What happens when you play:
 
 1. If the bundle has scenarios, a dialog asks you to pick one — or to describe
    a **Custom Scenario** in free text. Your choice becomes the first message
    of the new chat (a custom scenario is turned into an AI-generated opening
    message).
-2. A new roleplay chat is created with the bundle's characters, persona,
-   prompt preset, and the connections you chose.
+2. A new roleplay chat is created with the bundle's characters, prompt preset,
+   the persona you picked, and the connections you chose.
 3. The bundle's lorebooks and agents are activated on the chat.
 4. If the selected preset has configurable variables, a choice dialog opens
    where you pick an option for each variable before you start writing.
@@ -260,8 +256,8 @@ you can recognize bundle-started stories at a glance.
 ### Start a conversation (CONVO)
 
 The **CONVO** button starts a conversation-mode chat from the bundle instead
-of a roleplay. The persona, connection, prompt preset, lorebooks, and agents
-all come directly from the bundle — the only choice left to you is which of
+of a roleplay. The prompt preset, lorebooks, and agents come from the bundle,
+and you talk as the persona you played last — the only choice left to you is which of
 the bundle's characters to message, via the existing conversation setup
 wizard (restricted to the bundle's characters).
 
@@ -281,8 +277,8 @@ members vs. NPCs), lorebooks, assets, and GM settings, and generates the world
    **Export** on the page of the world.
 2. A `.storybundle` file downloads.
 
-The export is fully self-contained: the bundle's characters, personas,
-lorebooks, and presets — including their pictures — are embedded in the file.
+The export is fully self-contained: the bundle's characters, lorebooks, and
+presets — including their pictures — are embedded in the file.
 You can move it to another PC and import it there.
 
 ---

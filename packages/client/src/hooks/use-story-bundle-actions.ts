@@ -27,7 +27,6 @@ export interface PlayableStoryBundle {
   id: string;
   name: string;
   characterIds: string[];
-  personaIds: string[];
   lorebookIds: string[];
   presetIds: string[];
   agentIds: string[];
@@ -85,7 +84,6 @@ export function useStoryBundleActions() {
         id: bundle.id,
         name: bundle.name,
         characterIds: bundle.characterIds ?? [],
-        personaIds: bundle.personaIds ?? [],
         lorebookIds: bundle.lorebookIds ?? [],
         presetId: bundle.presetIds?.[0] ?? null,
         agentIds: bundle.agentIds ?? [],

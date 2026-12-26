@@ -10,6 +10,7 @@ import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useCreateChat, useUpdateChatMetadata } from "../hooks/use-chats";
+import { usePersonaChoice } from "./last-persona";
 import { useChatStore } from "../stores/chat.store";
 import { useUIStore } from "../stores/ui.store";
 import { useStoryBundleStartStore, type StoryBundleStartConnections } from "../stores/story-bundle-start.store";
@@ -19,7 +20,6 @@ export interface ConvoDirectInjectBundle {
   id: string;
   name: string;
   characterIds: string[];
-  personaIds: string[];
   lorebookIds: string[];
   presetIds: string[];
   agentIds: string[];
@@ -39,6 +39,7 @@ export interface ConvoDirectInjectResult {
  */
 export function useDirectInjectStoryBundleConversation() {
   const createChat = useCreateChat();
+  const { lastPlayedId } = usePersonaChoice();
   const updateChatMetadata = useUpdateChatMetadata();
   const [isStarting, setIsStarting] = useState(false);
 
@@ -54,7 +55,7 @@ export function useDirectInjectStoryBundleConversation() {
           name: bundle.name,
           mode: "conversation",
           characterIds,
-          personaId: bundle.personaIds?.[0] ?? null,
+          personaId: lastPlayedId,
           connectionId: connections.connectionId,
           ratingPolicy: connections.ratingPolicy,
           promptPresetId: bundle.presetIds?.[0] ?? null,
@@ -77,7 +78,7 @@ export function useDirectInjectStoryBundleConversation() {
         setIsStarting(false);
       }
     },
-    [createChat, updateChatMetadata],
+    [createChat, updateChatMetadata, lastPlayedId],
   );
 
   return { start, isStarting };

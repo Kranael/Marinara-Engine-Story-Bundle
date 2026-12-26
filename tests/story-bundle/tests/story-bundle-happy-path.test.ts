@@ -84,7 +84,6 @@ async function assembleStoryBundle(page: Page, options: { withScenario: boolean 
   await page.request.patch(`/api/story-bundles/${bundle.id}`, {
     data: {
       characterIds: [character.id],
-      personaIds: [persona.id],
       lorebookIds: [lorebook.id],
       presetIds: [preset.id],
       agentIds: agents.map((agent) => agent.id),
@@ -198,6 +197,7 @@ test.describe("Story Bundle Happy Path", () => {
       await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       // Persona step → Next → Scenario step → Surprise Me (the default).
+      await page.getByTestId(`story-bundle-rp-persona-option-${assembled.persona.id}`).click();
       await page.getByTestId("story-bundle-rp-wizard-next").click();
       await page.getByTestId("story-bundle-rp-scenario-surprise-me").click();
 
@@ -224,6 +224,7 @@ test.describe("Story Bundle Happy Path", () => {
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
+      await modal.selectPersona(assembled.persona.id);
       await modal.goNext();
       await modal.surpriseMeCard().click();
 

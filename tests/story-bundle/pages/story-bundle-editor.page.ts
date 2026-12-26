@@ -89,11 +89,6 @@ export class StoryBundleEditorPage {
     await switchEditorTab(this.page, "story-bundle-editor-tab-characters");
   }
 
-  /** Switch to the Personas tab. */
-  async switchToPersonas(): Promise<void> {
-    await switchEditorTab(this.page, "story-bundle-editor-tab-personas");
-  }
-
   /** Switch to the Lorebooks tab. */
   async switchToLorebooks(): Promise<void> {
     await switchEditorTab(this.page, "story-bundle-editor-tab-lorebooks");

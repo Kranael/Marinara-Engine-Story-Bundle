@@ -6,8 +6,8 @@
  * combined "Start Adventure" wizard (StoryBundleGmStartModal): a Persona
  * step, then — only when the bundle has saved scenarios — a Scenario step.
  * - GM button is visible and enabled in the editor header (no longer "Coming soon")
- * - Clicking GM opens the wizard's Persona step, defaulting to the bundle's
- *   own persona
+ * - Clicking GM opens the wizard's Persona step with every persona, the one
+ *   played last already picked
  * - Canceling the Persona step, or closing the modal (X) from either step,
  *   aborts without creating anything
  * - "Next" advances to the Scenario step (only when scenarios exist); "Back"
@@ -102,14 +102,31 @@ test.describe("Story Bundle GM — Positive", () => {
     }
   });
 
-  test("clicking GM opens the wizard's Persona step, defaulting to the bundle's own persona", async ({ page }) => {
+  test("the wizard lists every persona and starts with the last one played", async ({ page }) => {
     const suffix = entitySuffix(test.info().title);
     const api = new StoryBundleAPI(page);
-    const persona = await createPersona(page.request, `GM Picker Persona ${suffix}`);
+    const played = await createPersona(page.request, `GM Played Persona ${suffix}`);
+    const other = await createPersona(page.request, `GM Other Persona ${suffix}`);
     const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title);
+    let chatId: string | null = null;
 
     try {
-      await page.request.patch(`/api/story-bundles/${bundle.id}`, { data: { personaIds: [persona.id] } });
+      // A persona an older bundle still carries must not be preferred.
+      await page.request.patch(`/api/story-bundles/${bundle.id}`, { data: { personaIds: [other.id] } });
+      const created = await page.request.post("/api/chats", {
+        data: { name: `Played ${suffix}`, mode: "roleplay", characterIds: [], personaId: played.id },
+      });
+      const { id } = (await created.json()) as { id: string };
+      chatId = id;
+      // Other workers create chats on the same server. In this browser ours is the most recent one.
+      await page.route(/\/api\/chats\?view=list$/, async (route) => {
+        const response = await route.fetch();
+        const chats = (await response.json()) as Array<{ id: string; updatedAt: string }>;
+        await route.fulfill({
+          response,
+          json: chats.map((chat) => (chat.id === id ? { ...chat, updatedAt: "2099-01-01T00:00:00.000Z" } : chat)),
+        });
+      });
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
@@ -118,14 +135,21 @@ test.describe("Story Bundle GM — Positive", () => {
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
 
-      await expect(modal.personaOptionLocator(persona.id)).toBeVisible();
+      await expect(modal.personaOptionLocator(played.id)).toHaveAttribute("aria-pressed", "true");
+      await expect(modal.personaOptionLocator(other.id)).toHaveAttribute("aria-pressed", "false");
+      await modal.selectPersona(other.id);
+      await expect(modal.personaOptionLocator(other.id)).toHaveAttribute("aria-pressed", "true");
+      await expect(modal.personaOptionLocator(played.id)).toHaveAttribute("aria-pressed", "false");
       // No saved scenarios — the Persona step's primary button is Start
       // Adventure directly, no "Next" to a second step.
       await expect(modal.wizardNextButton).not.toBeVisible();
       await expect(modal.startAdventureButton).toBeVisible();
     } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      if (chatId) await page.request.delete(`/api/chats/${chatId}?force=true`);
       await api.delete(bundle.id);
-      await deletePersona(page.request, persona.id);
+      await deletePersona(page.request, played.id);
+      await deletePersona(page.request, other.id);
     }
   });
 
@@ -263,7 +287,6 @@ test.describe("Story Bundle GM — Positive", () => {
         data: {
           characterIds: [partyMember.id, npc.id],
           partyCharacterIds: [partyMember.id],
-          personaIds: [persona.id],
         },
       });
 
@@ -273,6 +296,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
+      await modal.selectPersona(persona.id);
       await modal.startAdventure();
 
       // The AI-driven world-setup call always fails in this connection-less

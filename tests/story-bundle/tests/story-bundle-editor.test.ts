@@ -1,11 +1,10 @@
 /**
  * Story Bundle Editor — Playwright E2E Tests
  *
- * Covers: StoryBundleEditor component + description, characters, personas, lorebooks tabs
+ * Covers: StoryBundleEditor component + description, characters, lorebooks tabs
  * - Editor header with back, play, save, delete buttons
  * - Description tab: name input, description textarea, preview toggle
  * - Characters tab: search, random pick
- * - Personas tab: search, random pick
  * - Lorebooks tab: search, random pick
  * - Save button enables/disables based on dirty state
  * - Back button returns to panel
@@ -21,7 +20,6 @@ import { StoryBundlesPanelPage } from "../pages/story-bundles-panel.page.js";
 import { StoryBundleEditorPage } from "../pages/story-bundle-editor.page.js";
 import { StoryBundleDescriptionTabPage } from "../pages/story-bundle-description-tab.page.js";
 import { StoryBundleCharactersTabPage } from "../pages/story-bundle-characters-tab.page.js";
-import { StoryBundlePersonasTabPage } from "../pages/story-bundle-personas-tab.page.js";
 import { StoryBundleLorebooksTabPage } from "../pages/story-bundle-lorebooks-tab.page.js";
 import { DeleteStoryBundleDialogPage } from "../pages/delete-story-bundle-dialog.page.js";
 import { importStoryBundleFixture } from "../helpers/story-bundle-fixture.js";
@@ -168,16 +166,12 @@ test.describe("Story Bundle Editor — Positive", () => {
     await api.delete(bundle.id);
   });
 
-  test("personas tab renders with search and random buttons", async ({ page }) => {
+  test("a bundle has no persona of its own", async ({ page }) => {
     const { bundle, editor } = await openEditorForBundle(page, "empty.json");
-    const personasTab = new StoryBundlePersonasTabPage(page);
     const api = new StoryBundleAPI(page);
 
-    await editor.switchToPersonas();
-    await personasTab.waitFor();
-
-    await expect(personasTab.searchInput).toBeVisible();
-    await expect(personasTab.randomButton).toBeVisible();
+    await expect(editor.charactersTab).toBeVisible();
+    await expect(editor.personasTab).toHaveCount(0);
 
     await api.delete(bundle.id);
   });
@@ -232,20 +226,6 @@ test.describe("Story Bundle Editor — Negative", () => {
 
     await charsTab.search("nonexistent_character_name_xyz");
     await expect(charsTab.emptyState).toBeVisible({ timeout: 5_000 });
-
-    await api.delete(bundle.id);
-  });
-
-  test("persona search with no results shows empty state", async ({ page }) => {
-    const { bundle, editor } = await openEditorForBundle(page, "empty.json");
-    const personasTab = new StoryBundlePersonasTabPage(page);
-    const api = new StoryBundleAPI(page);
-
-    await editor.switchToPersonas();
-    await personasTab.waitFor();
-
-    await personasTab.search("nonexistent_persona_name_xyz");
-    await expect(personasTab.emptyState).toBeVisible({ timeout: 5_000 });
 
     await api.delete(bundle.id);
   });

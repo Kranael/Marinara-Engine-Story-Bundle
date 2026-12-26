@@ -39,7 +39,7 @@ New field/feature = always touch all three layers + barrel exports + en.json.
 | `packages/client/src/components/story-bundles/StoryBundleMetadata.tsx`    | Metadata tab (avatar/image upload, bundle ID, name, comment, creator, version, tags)                                                                                                                                                                                                   |
 | `packages/client/src/components/story-bundles/StoryBundleDescription.tsx` | Description tab (HTML description with preview toggle)                                                                                                                                                                                                                                 |
 | `packages/client/src/components/story-bundles/StoryBundleCharacters.tsx`  | Characters tab (search/random/load-more, groups dropdown, selected list)                                                                                                                                                                                                               |
-| `packages/client/src/components/story-bundles/StoryBundlePersonas.tsx`    | Personas tab (single-select persona picker with avatar-crop support)                                                                                                                                                                                                                   |
+| `packages/client/src/components/story-bundles/StoryBundlePersonaStep.tsx` | "Who are you?", first step of the RP and GM start: all personas, the last one played (`lib/last-persona.ts`) picked                                                                                                                                                                    |
 | `packages/client/src/components/story-bundles/StoryBundleLorebooks.tsx`   | Lorebooks tab (search/random/load-more, selected list; no groups)                                                                                                                                                                                                                      |
 | `packages/client/src/components/story-bundles/StoryBundlePresets.tsx`     | Presets tab (search/random/load-more, selected list; no groups)                                                                                                                                                                                                                        |
 | `packages/client/src/components/story-bundles/StoryBundleAgents.tsx`      | Agents tab (search/random/load-more, selected list; no groups)                                                                                                                                                                                                                         |
@@ -71,7 +71,7 @@ export interface StoryBundle {
   version: string;
   tags: string[];
   characterIds: string[];
-  personaIds: string[]; // max 1
+  personaIds: string[]; // legacy, read by no start
   lorebookIds: string[];
   presetIds: string[]; // Prompt-Presets (max 1)
   agentIds: string[];
@@ -261,7 +261,7 @@ Every new tab in the StoryBundleEditor follows this pattern (see `StoryBundleCha
 - **Pagination**: `ITEM_PICKER_PAGE_SIZE = 20`, local `useState` limit, "Load more" button
 - **data-testid**: `story-bundle-editor-<tabname>`, `story-bundle-editor-<tabname>-search`, `story-bundle-editor-<tabname>-random`, `story-bundle-editor-<tabname>-load-more`, `story-bundle-editor-<tabname>-empty`, `story-bundle-editor-<tabname>-group-select`, `story-bundle-editor-<tabname>-add-group`
 - **Lorebooks/Presets/Agents tabs**: no Groups section (those entities have no folder groups). Only two sections: Add + Selected.
-- **Personas tab**: single-select — picking a persona replaces the previous one.
+- **No Personas tab**: a persona is the user, not part of a world. `personaIds` stays in the data only so that older bundles and archives keep loading; no start reads it.
 - **Scenarios tab** (`StoryBundleScenarios.tsx`): inline 1:n data, no references to other entities. Pattern: "Add Scenario" button opens an inline form (title input + opening-message textarea + optional image upload with crop), saving creates/updates a scenario in the draft's `scenarios` array; the selected list shows title + message preview + optional image with edit/delete buttons. No search/random/pagination.
 
 ## 10. Import/Export Pattern (`.storybundle` ZIP)

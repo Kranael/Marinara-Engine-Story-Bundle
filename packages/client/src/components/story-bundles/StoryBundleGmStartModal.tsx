@@ -9,12 +9,13 @@
 // "Back" button only returns to Persona, it never cancels. A bundle with no
 // saved scenarios has just the one Persona step, whose primary button is
 // "Start Adventure" directly (nothing to pick, "Surprise Me" is implicit).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { BookOpen, Check, ChevronRight, Dices, Sparkles, UserRound } from "lucide-react";
+import { BookOpen, ChevronRight, Dices, Sparkles } from "lucide-react";
 import { normalizeAvatarCrop, type StoryBundle } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal";
-import { usePersonas } from "../../hooks/use-characters";
+import { StoryBundlePersonaStep } from "./StoryBundlePersonaStep";
+import { usePersonaChoice } from "../../lib/last-persona";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { CUSTOM_SCENARIO_CHOICE_PREFIX, SURPRISE_ME_CHOICE_KEY } from "../../lib/app-dialogs";
 import {
@@ -33,12 +34,6 @@ export interface StoryBundleGmStartModalProps {
   onCancel: () => void;
 }
 
-interface PersonaOption {
-  id: string;
-  name: string;
-  avatarPath?: string | null;
-}
-
 type WizardStep = "persona" | "scenario";
 
 export function StoryBundleGmStartModal({
@@ -49,25 +44,23 @@ export function StoryBundleGmStartModal({
   onCancel,
 }: StoryBundleGmStartModalProps) {
   const { t } = useTranslation();
-  const { data: allPersonas } = usePersonas();
-  const options = useMemo(() => (allPersonas ?? []) as PersonaOption[], [allPersonas]);
-  const bundlePersonaIds = useMemo(() => new Set(bundle?.personaIds ?? []), [bundle?.personaIds]);
+  const { personas, lastPlayedId } = usePersonaChoice();
+  const [chosenPersonaId, setChosenPersonaId] = useState<string | null>(null);
+  const selectedPersonaId = chosenPersonaId ?? lastPlayedId;
   const scenarios = bundle?.scenarios ?? [];
   const hasScenarios = scenarios.length > 0;
 
-  const defaultPersonaId = bundle?.personaIds[0] ?? null;
-  const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(defaultPersonaId);
   const [wizardStep, setWizardStep] = useState<WizardStep>("persona");
   const [customScenarioMode, setCustomScenarioMode] = useState(false);
   const [customScenarioText, setCustomScenarioText] = useState("");
 
   // Reset every per-bundle draft whenever a new bundle is queued (Click 1).
   useEffect(() => {
-    setSelectedPersonaId(defaultPersonaId);
+    setChosenPersonaId(null);
     setWizardStep("persona");
     setCustomScenarioMode(false);
     setCustomScenarioText("");
-  }, [bundle?.id, defaultPersonaId]);
+  }, [bundle?.id]);
 
   // The world-setup step is the only unbounded, AI-driven one — its percentage
   // never moves, so a ticking elapsed-seconds counter is what actually shows
@@ -132,58 +125,13 @@ export function StoryBundleGmStartModal({
       <div className="flex flex-col gap-3 p-4">
         {wizardStep === "persona" ? (
           <>
-            <div>
-              <h4 className="text-sm font-semibold text-[var(--foreground)]">
-                {t("storyBundles.whoAreYouTitle", "Who are you?")}
-              </h4>
-              <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                {t(
-                  "storyBundles.whoAreYouHint",
-                  "Pick the persona you'll play as. The bundle's own persona is picked by default.",
-                )}
-              </p>
-            </div>
-
-            <div className="max-h-64 space-y-1 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--card)] p-1.5">
-              {options.length === 0 && (
-                <div className="py-4 text-center text-xs text-[var(--muted-foreground)]">
-                  {t("storyBundles.noPersonasAvailable", "No personas available.")}
-                </div>
-              )}
-              {options.map((persona) => {
-                const selected = selectedPersonaId === persona.id;
-                return (
-                  <button
-                    key={persona.id}
-                    type="button"
-                    data-testid={`story-bundle-persona-picker-option-${persona.id}`}
-                    onClick={() => setSelectedPersonaId(persona.id)}
-                    disabled={isConfirming}
-                    className={cn(
-                      "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60",
-                      selected ? "bg-[var(--primary)]/10 text-[var(--primary)]" : "hover:bg-[var(--accent)]",
-                    )}
-                  >
-                    {persona.avatarPath ? (
-                      <img
-                        src={persona.avatarPath}
-                        alt={persona.name}
-                        className="h-7 w-7 shrink-0 rounded-full object-cover"
-                      />
-                    ) : (
-                      <UserRound size="1.1rem" className="shrink-0 text-[var(--muted-foreground)]" />
-                    )}
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{persona.name}</span>
-                    {bundlePersonaIds.has(persona.id) && (
-                      <span className="shrink-0 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[0.5625rem] font-semibold text-[var(--accent-foreground)]">
-                        {t("storyBundles.personaBundleDefault", "Bundle")}
-                      </span>
-                    )}
-                    {selected && <Check size="0.9rem" className="shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
+            <StoryBundlePersonaStep
+              personas={personas}
+              selectedId={selectedPersonaId}
+              onSelect={setChosenPersonaId}
+              disabled={isConfirming}
+              optionTestId="story-bundle-persona-picker-option"
+            />
           </>
         ) : customScenarioMode ? (
           <>
