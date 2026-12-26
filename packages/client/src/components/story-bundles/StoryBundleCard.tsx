@@ -13,9 +13,9 @@ import { ContentRatingBadge } from "./ContentRatingBadge";
 const CARD_ASPECT = 2 / 3;
 
 const START_MODES: ReadonlyArray<{ mode: ChatMode; testId: string; titleKey: string }> = [
-  { mode: "conversation", testId: "story-bundle-gallery-card-mode-conversation", titleKey: "storyBundles.convoTitle" },
-  { mode: "roleplay", testId: "story-bundle-gallery-card-play", titleKey: "storyBundles.playTitle" },
-  { mode: "game", testId: "story-bundle-gallery-card-mode-game", titleKey: "storyBundles.gmTitle" },
+  { mode: "conversation", testId: "story-bundle-card-mode-conversation", titleKey: "storyBundles.convoTitle" },
+  { mode: "roleplay", testId: "story-bundle-card-play", titleKey: "storyBundles.playTitle" },
+  { mode: "game", testId: "story-bundle-card-mode-game", titleKey: "storyBundles.gmTitle" },
 ];
 
 /** A bundle as a book cover: the artwork fills a 2:3 card, title and starts sit on its dark lower edge. */
@@ -37,14 +37,14 @@ export function StoryBundleCard({
   const played = lastPlayedAt ? formatRelativeContact(lastPlayedAt) : null;
   return (
     <article
-      data-story-bundle-gallery-card={bundle.id}
+      data-story-bundle-card={bundle.id}
       className={cn(
         "group relative isolate aspect-[2/3] min-w-0 overflow-hidden rounded-2xl border bg-neutral-900 text-left text-white shadow-[0_20px_50px_-32px_rgba(15,23,42,0.75)] transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-white/45 hover:shadow-[0_26px_60px_-28px_rgba(0,0,0,0.85)] motion-reduce:transform-none",
         selected ? "border-white/60 ring-2 ring-[var(--marinara-chat-chrome-focus-ring)]" : "border-white/10",
       )}
     >
       <div
-        data-story-bundle-gallery-card-artwork
+        data-story-bundle-card-artwork
         className={cn(
           "absolute inset-0 overflow-hidden",
           !bundle.imagePath && "mari-panel-gradient-surface mari-panel-gradient--story-bundles",
@@ -75,12 +75,12 @@ export function StoryBundleCard({
       />
       <ContentRatingBadge
         rating={bundle.rating}
-        testId={`story-bundle-gallery-rating-${bundle.id}`}
+        testId={`story-bundle-card-rating-${bundle.id}`}
         className="pointer-events-none absolute right-2.5 top-2.5 px-2 py-1 text-[0.625rem]"
       />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-1 p-3">
         <div
-          data-story-bundle-gallery-card-title
+          data-story-bundle-card-title
           className="line-clamp-2 break-words text-sm font-bold leading-tight sm:text-base"
         >
           {bundle.name}

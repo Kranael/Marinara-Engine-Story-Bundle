@@ -1,4 +1,4 @@
-// The three ways to start a bundle, with the dialogs each one asks through. Shared by the gallery and Home.
+// The three ways to start a bundle, with the dialogs each one asks through. Shared by the cards and the world page on Home.
 import type { ReactNode } from "react";
 import type { ChatMode, StoryBundle } from "@marinara-engine/shared";
 import { StoryBundleConvoCharacterPickerModal } from "../components/story-bundles/StoryBundleConvoCharacterPickerModal";

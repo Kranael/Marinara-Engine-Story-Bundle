@@ -3,7 +3,7 @@
 // ──────────────────────────────────────────────
 // End-users never fill these in — the creator sets them once, here, before
 // export. DirectInject reads them at play time; export is blocked until all
-// three are non-empty (see StoryBundlesPanel/StoryBundleGalleryView export
+// three are non-empty (see StoryBundlesPanel/StoryBundleWorldPage export
 // button disabled state).
 import { useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";

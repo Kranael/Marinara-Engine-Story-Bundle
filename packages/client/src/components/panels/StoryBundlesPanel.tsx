@@ -18,7 +18,6 @@ import { StoryBundleCreateModal } from "../story-bundles/StoryBundleCreateModal"
 export function StoryBundlesPanel() {
   const { t } = useTranslation();
   const openStoryBundleDetail = useUIStore((s) => s.openStoryBundleDetail);
-  const openStoryBundleGallery = useUIStore((s) => s.openStoryBundleGallery);
   const openModal = useUIStore((s) => s.openModal);
   const { data: bundles, isLoading } = useStoryBundles();
   const [creating, setCreating] = useState(false);
@@ -40,27 +39,6 @@ export function StoryBundlesPanel() {
         <span className="mari-chrome-text-muted text-xs">
           {t("storyBundles.count", { count: bundles?.length ?? 0, defaultValue: "{{count}} bundles" })}
         </span>
-
-        <div
-          className="mari-chrome-segmented"
-          data-component="StoryBundleGalleryActions"
-          style={{ gridTemplateColumns: "1fr" }}
-        >
-          <button
-            type="button"
-            data-testid="story-bundles-gallery-button"
-            onClick={openStoryBundleGallery}
-            className="mari-chrome-segmented__button min-w-0 justify-center gap-1 overflow-hidden px-1.5 py-2 text-[0.625rem] leading-normal"
-            title={t("storyBundles.openGallery", "Open Gallery")}
-          >
-            <span className="shrink-0 leading-none">
-              <BookMarked size="0.875rem" />
-            </span>
-            <span className="inline-flex min-h-4 min-w-0 items-center justify-center truncate whitespace-nowrap pb-px leading-normal">
-              {t("storyBundles.openGallery", "Open Gallery")}
-            </span>
-          </button>
-        </div>
 
         <div className="flex gap-2">
           <button

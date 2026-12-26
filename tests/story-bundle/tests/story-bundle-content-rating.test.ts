@@ -6,7 +6,6 @@
  * - an unrated bundle has to be rated before it starts, and keeps that rating
  * - the chat carries the bundle's rating and connections, and shows its badge
  * - a chat whose connection was changed to a blocked one sends nothing and says why
- * - the gallery filters by rating
  *
  * No test reaches a provider: blocked connections are refused before a request, allowed ones point at a closed port.
  */
@@ -15,7 +14,6 @@ import { BasePage } from "../pages/base.page.js";
 import { HomePage } from "../../pages/home.page.js";
 import { StoryBundlesPanelPage } from "../pages/story-bundles-panel.page.js";
 import { StoryBundleEditorPage } from "../pages/story-bundle-editor.page.js";
-import { StoryBundleGalleryPage } from "../pages/story-bundle-gallery.page.js";
 import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
 import { StoryBundleAPI, type StoryBundle } from "../helpers/story-bundle-api.js";
 import { createTestConnection, deleteTestConnection, type TestConnection } from "../helpers/start-connection.js";
@@ -234,24 +232,5 @@ test.describe("Story Bundle content rating — a running chat", () => {
     expect(messages[0]?.role).toBe("system");
     expect(messages[0]?.content).toContain("[Inhaltsrahmen dieser Welt: SFW]");
     expect(messages.filter((message) => message.content.includes("[Inhaltsrahmen dieser Welt"))).toHaveLength(1);
-  });
-});
-
-test.describe("Story Bundle content rating — gallery", () => {
-  test("the filter shows only worlds with the chosen rating", async ({ page }) => {
-    bundle = await createBundle(page, "nsfw");
-    const gallery = new StoryBundleGalleryPage(page);
-    const badge = page.getByTestId(`story-bundle-gallery-rating-${bundle.id}`);
-
-    await new BasePage(page).goto();
-    await new HomePage(page).openStoryBundlesPanel();
-    await new StoryBundlesPanelPage(page).waitFor();
-    await gallery.openFromPanel();
-
-    await expect(badge).toHaveAttribute("data-rating", "nsfw");
-    await page.getByTestId("story-bundle-gallery-rating-filter-sfw").click();
-    await expect(badge).toHaveCount(0);
-    await page.getByTestId("story-bundle-gallery-rating-filter-nsfw").click();
-    await expect(badge).toBeVisible();
   });
 });

@@ -27,9 +27,9 @@ const MAIN_ACTION = "border-transparent bg-[var(--primary)] text-[var(--primary-
 const SIDE_ACTION = "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--accent)]";
 
 const START_MODES: ReadonlyArray<{ mode: ChatMode; testId: string; titleKey: string }> = [
-  { mode: "roleplay", testId: "story-bundle-gallery-play", titleKey: "storyBundles.playTitle" },
-  { mode: "conversation", testId: "story-bundle-gallery-mode-conversation", titleKey: "storyBundles.convoTitle" },
-  { mode: "game", testId: "story-bundle-gallery-mode-game", titleKey: "storyBundles.gmTitle" },
+  { mode: "roleplay", testId: "home-world-play", titleKey: "storyBundles.playTitle" },
+  { mode: "conversation", testId: "home-world-mode-conversation", titleKey: "storyBundles.convoTitle" },
+  { mode: "game", testId: "home-world-mode-game", titleKey: "storyBundles.gmTitle" },
 ];
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -105,7 +105,7 @@ export function StoryBundleWorldPage({
           <div className="flex gap-2">
             <button
               type="button"
-              data-testid={`story-bundle-gallery-edit-${bundle.id}`}
+              data-testid={`home-world-edit-${bundle.id}`}
               onClick={onEdit}
               aria-label={t("storyBundles.editBundle")}
               title={t("storyBundles.editBundle")}
@@ -115,7 +115,7 @@ export function StoryBundleWorldPage({
             </button>
             <button
               type="button"
-              data-testid={`story-bundle-gallery-export-${bundle.id}`}
+              data-testid={`home-world-export-${bundle.id}`}
               onClick={() => void exportBundle(bundle.id, bundle.name)}
               disabled={exportingId === bundle.id}
               aria-label={t("storyBundles.export")}
@@ -130,7 +130,7 @@ export function StoryBundleWorldPage({
             </button>
             <button
               type="button"
-              data-testid={`story-bundle-gallery-delete-${bundle.id}`}
+              data-testid={`home-world-delete-${bundle.id}`}
               onClick={() => void remove(bundle.id, bundle.name)}
               aria-label={t("storyBundles.delete")}
               title={t("storyBundles.delete")}
@@ -203,6 +203,7 @@ export function StoryBundleWorldPage({
             <div className="flex flex-col gap-3">
               {description ? (
                 <div
+                  data-testid="home-world-description"
                   className="mari-prose prose-sm max-w-none text-[0.9375rem] leading-7 text-[var(--foreground)]"
                   dangerouslySetInnerHTML={{ __html: description }}
                 />

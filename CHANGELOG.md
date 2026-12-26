@@ -13,7 +13,7 @@ This file is the release-notes source of truth for Marinara Engine. Reuse these 
 - Every request of a rated chat starts with standard rules for its rating, which you can edit, plus optional lines from the bundle. `{{rating}}` and `{{isNsfw}}` are available in prompts, lorebooks and agent prompts.
 - SFW and NSFW stay apart: characters are tagged SFW or NSFW and only fit bundles and chats with the same tag, a chat's rating is final, a bundle's is fixed once it holds anything, and an imported bundle asks you for its rating.
 - Professor Mari works in SFW or NSFW mode, chosen once per chat. She sees only characters, chats and bundles with that tag.
-- Home opens on your worlds: recent chats in one row, then every Story Bundle as a cover card with search, rating filter and sorting. The widget page is one click away. The gallery shows the same cards.
+- Home opens on your worlds: recent chats in one row, then every Story Bundle as a cover card with search, rating filter and sorting. The widget page is one click away. It replaces the Story Bundle gallery.
 - **Chat Language** in **Settings → General** sets the language the AI writes in, for all chats at once. New games start with it.
 - Every character speaks in a color of their own, side characters without a card too. Colors set on a card win. **One color per character** in **Settings → Appearance** switches it off.
 - **Codex**: lorebook entries you release are underlined in the story text and open on click. Entries stay hidden until you switch on **Codex** in the lorebook editor, one by one or for a selection.

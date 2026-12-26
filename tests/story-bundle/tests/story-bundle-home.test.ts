@@ -5,6 +5,7 @@
  * - the URL bar and the bookmarks only show with the widget page
  * - cards are searched, filtered by rating and ordered by when they were last played
  * - a card opens the page of its world: scenes start from there, stories carry on, and Back leads to the shelf
+ * - a world is played, exported and deleted from its page, and its description is shown without any scripts
  * - recent chats carry on from Home, and a new world is created there
  */
 import { expect, test, type Page } from "@playwright/test";
@@ -13,9 +14,13 @@ import { entitySuffix } from "../helpers/story-bundle-entities.js";
 import { createTestConnection, deleteTestConnection } from "../helpers/start-connection.js";
 import { BasePage } from "../pages/base.page.js";
 import { CreateStoryBundleDialogPage } from "../pages/create-story-bundle-dialog.page.js";
+import { DeleteStoryBundleDialogPage } from "../pages/delete-story-bundle-dialog.page.js";
 import { StoryBundleEditorPage } from "../pages/story-bundle-editor.page.js";
 import { StoryBundleHomePage } from "../pages/story-bundle-home.page.js";
 import { StoryBundleStartConnectionsModalPage } from "../pages/story-bundle-start-connections-modal.page.js";
+
+const TINY_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 let bundles: string[];
 let chats: string[];
@@ -98,6 +103,7 @@ test.describe("Story Bundle Home", () => {
     const home = await openHome(page);
     await home.searchField.fill(suffix);
     await expect(home.cards).toHaveCount(2);
+    await expect(home.badge(hot.id)).toHaveAttribute("data-rating", "nsfw");
 
     await home.ratingFilter("nsfw").click();
     await expect(home.card(hot.id)).toBeVisible();
@@ -153,7 +159,7 @@ test.describe("Story Bundle Home", () => {
     await expect(home.card(world.id)).toBeVisible();
 
     await home.card(world.id).click();
-    await page.getByTestId(`story-bundle-gallery-edit-${world.id}`).click();
+    await home.worldAction(world.id, "edit").click();
     await new StoryBundleEditorPage(page).waitFor();
   });
 
@@ -192,6 +198,73 @@ test.describe("Story Bundle Home", () => {
     await home.card(world.id).click();
     await home.worldContinue.click();
     await expect(page.getByText(`Where were we? ${suffix}`).first()).toBeVisible();
+  });
+
+  test("every way to play is offered on the card and on the page, even without a connection", async ({ page }) => {
+    const world = await newWorld(page, "Modes");
+    const upload = await page.request.post(`/api/story-bundles/${world.id}/image`, { data: { image: TINY_PNG } });
+    expect(upload.ok(), await upload.text()).toBe(true);
+    const home = await openHome(page);
+    await expect(home.artwork(world.id)).toBeVisible();
+    const modes = ["play", "mode-conversation", "mode-game"] as const;
+    for (const mode of modes) await expect(home.cardStart(world.id, mode)).toBeEnabled();
+    await home.openWorld(world.id);
+    for (const mode of modes) await expect(home.worldAction(world.id, mode)).toBeEnabled();
+  });
+
+  test("a roleplay starts from the page of a world", async ({ page }) => {
+    const world = await newWorld(page, "Play");
+    const connection = await createTestConnection(page);
+    try {
+      const home = await openHome(page);
+      await home.openWorld(world.id);
+      await home.worldAction(world.id, "play").click();
+      await new StoryBundleStartConnectionsModalPage(page).start(connection.name);
+      await page.getByTestId("story-bundle-rp-wizard-confirm").click();
+      await expect(page.getByText("Roleplay started!")).toBeVisible({ timeout: 10_000 });
+      const all = (await (await page.request.get("/api/chats")).json()) as Array<{ id: string; name: string }>;
+      chats.push(...all.filter((chat) => chat.name === world.name).map((chat) => chat.id));
+    } finally {
+      await deleteTestConnection(page, connection);
+    }
+  });
+
+  test("a description keeps its formatting and loses its scripts", async ({ page }) => {
+    const world = await newWorld(page, "Safe");
+    await page.request.patch(`/api/story-bundles/${world.id}`, {
+      data: {
+        description:
+          "<h2>Chapter One</h2><p>Safe text</p><script>window.__pwned = true;</script>" +
+          '<img src="/missing.png" onerror="window.__pwned = true">',
+      },
+    });
+    const home = await openHome(page);
+    await home.openWorld(world.id);
+    await expect(home.worldDescription.getByRole("heading", { name: "Chapter One" })).toBeVisible();
+    await expect(home.worldDescription).toContainText("Safe text");
+    await expect(home.worldDescription.locator("script, [onerror]")).toHaveCount(0);
+    expect(await page.evaluate(() => "__pwned" in window)).toBe(false);
+  });
+
+  test("a world is exported and deleted from its page", async ({ page }) => {
+    // The browser's own save dialog cannot be driven from a test; without it the file is downloaded.
+    await page.addInitScript(() =>
+      Object.defineProperty(window, "showSaveFilePicker", { configurable: true, value: undefined }),
+    );
+    const world = await newWorld(page, "Leave");
+    const home = await openHome(page);
+    await home.openWorld(world.id);
+    const download = page.waitForEvent("download");
+    await home.worldAction(world.id, "export").click();
+    expect((await download).suggestedFilename()).toMatch(/\.storybundle$/);
+
+    await home.worldAction(world.id, "delete").click();
+    const dialog = new DeleteStoryBundleDialogPage(page);
+    await dialog.waitFor();
+    await dialog.confirm();
+    await expect(home.world).toHaveCount(0);
+    await expect(home.card(world.id)).toHaveCount(0);
+    expect((await page.request.get(`/api/story-bundles/${world.id}`)).status()).toBe(404);
   });
 
   test("a new world is created from the shelf", async ({ page }) => {

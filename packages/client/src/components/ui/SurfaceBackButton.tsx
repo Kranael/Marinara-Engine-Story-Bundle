@@ -67,8 +67,6 @@ function backLabelKey(destination: BackDestination, hasActiveChat: boolean): str
       return "navigation.back.toCardBrowser";
     case "gameAssetsBrowserOpen":
       return "navigation.back.toGameAssets";
-    case "storyBundleGalleryOpen":
-      return "navigation.back.toStoryBundleGallery";
     case "storyBundleDetailId":
       return "navigation.back.toStoryBundle";
     case "noodleOpen":

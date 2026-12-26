@@ -115,9 +115,6 @@ const ToolEditor = preloadedLazy(() => import("../agents/ToolEditor").then((modu
 const StoryBundleEditor = preloadedLazy(() =>
   import("../story-bundles/StoryBundleEditor").then((module) => module.StoryBundleEditor),
 );
-const StoryBundleGalleryView = preloadedLazy(() =>
-  import("../story-bundles/StoryBundleGalleryView").then((module) => module.StoryBundleGalleryView),
-);
 const RegexScriptEditor = preloadedLazy(() =>
   import("../agents/RegexScriptEditor").then((module) => module.RegexScriptEditor),
 );
@@ -920,7 +917,6 @@ export function AppShell({
   useCardEditorLibraryRouting();
   const regexDetailId = useUIStore((s) => s.regexDetailId);
   const storyBundleDetailId = useUIStore((s) => s.storyBundleDetailId);
-  const storyBundleGalleryOpen = useUIStore((s) => s.storyBundleGalleryOpen);
   const botBrowserOpen = useUIStore((s) => s.botBrowserOpen);
   const gameAssetsBrowserOpen = useUIStore((s) => s.gameAssetsBrowserOpen);
   const hasCompletedOnboarding = useUIStore((s) => s.hasCompletedOnboarding);
@@ -1156,8 +1152,6 @@ export function AppShell({
     <AgentCatalogView />
   ) : lorebookDetailId ? (
     <LorebookEditor />
-  ) : storyBundleGalleryOpen ? (
-    <StoryBundleGalleryView />
   ) : storyBundleDetailId ? (
     <StoryBundleEditor />
   ) : null;

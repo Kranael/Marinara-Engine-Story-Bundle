@@ -7,8 +7,8 @@ roleplay piece by piece every time, you build the setup once in a bundle and
 start it with a single click — as a **roleplay** (RP), a **conversation**
 (CONVO), or a **game** (GM).
 
-This guide walks through the everyday flows: opening the panel, browsing the
-gallery, creating a bundle, filling it with content, playing it, sharing it,
+This guide walks through the everyday flows: opening the panel, browsing
+your worlds, creating a bundle, filling it with content, playing it, sharing it,
 and deleting it.
 
 ---
@@ -51,8 +51,7 @@ Each bundle row shows its picture (if it has one), its name, and its comment
 (or creation date). Clicking a row opens the bundle in the full-page editor.
 Hovering over a row reveals the action buttons: **Export** and **Delete**.
 
-The panel toolbar also has an **Open Gallery** button that switches to the
-full-page card gallery (see below), plus **New Bundle** and **Import** buttons.
+The panel toolbar also has **New Bundle** and **Import** buttons.
 
 ---
 
@@ -60,8 +59,11 @@ full-page card gallery (see below), plus **New Bundle** and **Import** buttons.
 
 Home opens on **Your worlds**. The row on top carries on your latest chats. Below it, every bundle is a cover card with
 its rating, when you last played it, and three buttons that start a conversation, a roleplay or a game. Click a card to
-read its description and to edit, export or delete it. Search, filter by SFW or NSFW, and sort above the cards; the last
-card creates a new world.
+open the page of that world. Search, filter by SFW or NSFW, and sort above the cards; the last card creates a new world.
+
+The page of a world shows its picture, its description, its characters and the stories you played there. **Continue** goes
+back to the latest one. A card under **Ways to begin** starts a roleplay with that scenario. The round buttons on the
+picture edit, export and delete the bundle.
 
 **Widgets** in the top corner switches to Marinara's widget page, and **Worlds** switches back. This device remembers
 the choice. The URL bar and the bookmarks (Discord, Documentation, FAQ and so on) only show with the widget page; search
@@ -69,24 +71,9 @@ everything with Ctrl+K. Covers show best in a 2:3 portrait format.
 
 ---
 
-## Browsing the Story Bundle gallery
-
-The gallery is a full-page card view (like the Character Library) that shows
-every bundle as a card with its artwork, title, and description.
-
-- The toolbar has **New Bundle**, **Import**, a **search** field, and a
-  **sort** control.
-- Clicking a card opens a detail view with the bundle's artwork, name,
-  comment, creator/version, and rendered description.
-- The detail view (and each card) exposes the action buttons: **CONVO**
-  (start a conversation), **RP** (start a roleplay), **GM** (start a game),
-  **Edit**, **Export**, and **Delete**.
-
----
-
 ## Creating a new bundle
 
-1. In the Story Bundles panel or the gallery, click **New Bundle**.
+1. On Home, click **New world**, or click **New Bundle** in the Story Bundles panel.
 2. A small dialog appears asking for the bundle title.
 3. Enter a title and confirm.
 4. The bundle is created and its editor opens right away.
@@ -127,7 +114,7 @@ Every bundle is rated **SFW** or **NSFW**. The rating decides two things for eve
   for one bundle.
 
 You choose the rating when you create the bundle. It can change only while the bundle has no characters, lorebooks or
-scenarios. A badge (a leaf for SFW, a flame for NSFW) shows it in the panel, the gallery, and on the chats started from the bundle, and the gallery can
+scenarios. A badge (a leaf for SFW, a flame for NSFW) shows it in the panel, on Home, and on the chats started from the bundle, and Home can
 filter by it.
 
 **Characters carry the same tag.** A character is SFW or NSFW, and only characters with the bundle's tag can be added.
@@ -227,8 +214,8 @@ Click **Save** in the editor header to store your changes.
 
 ## Playing a bundle
 
-A bundle can be started in three modes, all reachable from the gallery, the
-editor header, or the panel:
+A bundle can be started in three modes, all reachable from Home and the
+editor header:
 
 - **RP** — start a roleplay chat.
 - **CONVO** — start a conversation-mode chat.
@@ -246,10 +233,10 @@ rating, sending stops before anything is saved or sent, and a message says why.
 
 ### Start a roleplay (RP)
 
-Playing turns the bundle into a fresh roleplay chat. You can start from three
+Playing turns the bundle into a fresh roleplay chat. You can start from two
 places:
 
-- **From the gallery:** click **RP** on a card or in the detail view.
+- **From Home:** click the roleplay button on a card, or **Roleplay** or a scenario on the page of the world.
 - **From the editor:** click **RP** in the editor header. Playing from the
   editor uses exactly what you currently see in the editor, including unsaved
   changes.
@@ -291,7 +278,7 @@ members vs. NPCs), lorebooks, assets, and GM settings, and generates the world
 ## Exporting a bundle
 
 1. In the panel, hover over the bundle row and click **Export** — or use
-   **Export** in the gallery detail view.
+   **Export** on the page of the world.
 2. A `.storybundle` file downloads.
 
 The export is fully self-contained: the bundle's characters, personas,
@@ -302,7 +289,7 @@ You can move it to another PC and import it there.
 
 ## Importing a bundle
 
-1. In the Story Bundles panel or the gallery, click **Import**.
+1. On Home or in the Story Bundles panel, click **Import**.
 2. Select a `.storybundle` story bundle file.
 3. If the file contains embedded content, a dialog shows what was found
    (characters, personas, lorebooks, presets, and how many agents are
@@ -319,7 +306,7 @@ You can move it to another PC and import it there.
 
 1. In the panel, hover over the bundle row and click **Delete** — or open the
    bundle in the editor and click **Delete** in the header, or use **Delete**
-   in the gallery detail view.
+   on the page of the world.
 2. A confirmation dialog appears.
 3. Confirm, and the bundle is removed from your list.
 

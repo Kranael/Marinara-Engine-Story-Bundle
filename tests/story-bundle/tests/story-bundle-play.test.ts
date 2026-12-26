@@ -1,7 +1,7 @@
 /**
  * Story Bundle Play → Roleplay — Playwright E2E Tests
  *
- * Covers: Roleplay button integration (editor + gallery only — the panel
+ * Covers: Roleplay button integration (editor; Home has its own tests — the panel
  * row action pill no longer exposes a Play/Roleplay action, only Export
  * and Delete)
  * - Play button in editor header is visible

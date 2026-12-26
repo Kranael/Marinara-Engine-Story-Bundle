@@ -1,4 +1,4 @@
-// Searching, filtering and ordering bundles, the same way in the gallery and on Home.
+// Searching, filtering and ordering the bundles on Home.
 import type { Chat, ContentRating, StoryBundle } from "@marinara-engine/shared";
 import type { ResourcePanelSort } from "../stores/ui.store";
 import { formatCardLibraryMeta, matchesCardLibrarySearch, parseCardLibrarySearchQuery } from "./card-library-search";

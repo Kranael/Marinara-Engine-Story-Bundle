@@ -2,7 +2,7 @@
 // Shared Story Bundle actions (Play / Export / Delete)
 // ──────────────────────────────────────────────
 // Single implementation of the Story Bundle row actions so the sidebar
-// panel, the full-page editor, and the Story Bundle Gallery all reuse
+// panel, the full-page editor, and the world page on Home all reuse
 // the exact same behavior. The play flow mirrors the panel's original
 // logic: create a roleplay chat seeded with the bundle's characters,
 // persona, preset and first connection, tag the chat with the bundle,

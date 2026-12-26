@@ -5,8 +5,9 @@
  *   [data-component="StoryBundleHome"], home-view-worlds / home-view-widgets
  *   home-continue, home-continue-{chatId}
  *   home-worlds-search, home-worlds-sort, home-worlds-rating-{all|sfw|nsfw}, home-worlds-create
- *   [data-story-bundle-gallery-card="{id}"], story-bundle-card-played-{id}
- *   home-world-page, home-world-back, home-world-continue, home-world-scene-{id}, home-world-chat-{id}
+ *   [data-story-bundle-card="{id}"], story-bundle-card-played-{id}
+ *   home-world-page, home-world-back, home-world-continue, home-world-scene-{id}, home-world-chat-{id},
+ *   home-world-description, home-world-{play|mode-conversation|mode-game|edit|export|delete}-{id}
  */
 import type { Locator, Page } from "@playwright/test";
 
@@ -23,6 +24,7 @@ export class StoryBundleHomePage {
   readonly world: Locator;
   readonly worldBack: Locator;
   readonly worldContinue: Locator;
+  readonly worldDescription: Locator;
   readonly addressRow: Locator;
   /** The bookmarks: a row on desktop, a button that opens them as a list on a phone. */
   readonly bookmarks: Locator;
@@ -36,10 +38,11 @@ export class StoryBundleHomePage {
     this.searchField = page.getByTestId("home-worlds-search");
     this.sortSelect = page.getByTestId("home-worlds-sort");
     this.createButton = page.getByTestId("home-worlds-create");
-    this.cards = this.root.locator("[data-story-bundle-gallery-card]");
+    this.cards = this.root.locator("[data-story-bundle-card]");
     this.world = page.getByTestId("home-world-page");
     this.worldBack = page.getByTestId("home-world-back");
     this.worldContinue = page.getByTestId("home-world-continue");
+    this.worldDescription = page.getByTestId("home-world-description");
     this.addressRow = page.locator('[data-component="HomeBrowserHub.AddressRow"]');
     this.bookmarks = page
       .getByRole("navigation", { name: "Home bookmarks" })
@@ -47,7 +50,7 @@ export class StoryBundleHomePage {
   }
 
   card(id: string): Locator {
-    return this.root.locator(`[data-story-bundle-gallery-card="${id}"]`);
+    return this.root.locator(`[data-story-bundle-card="${id}"]`);
   }
 
   lastPlayed(id: string): Locator {
@@ -66,14 +69,36 @@ export class StoryBundleHomePage {
     return this.page.getByTestId(`home-world-scene-${id}`);
   }
 
+  /** The picture on a card. */
+  artwork(id: string): Locator {
+    return this.card(id).locator("[data-story-bundle-card-artwork] img");
+  }
+
+  badge(id: string): Locator {
+    return this.page.getByTestId(`story-bundle-card-rating-${id}`);
+  }
+
+  /** A start button on a card. */
+  cardStart(id: string, mode: "play" | "mode-conversation" | "mode-game"): Locator {
+    return this.page.getByTestId(`story-bundle-card-${mode}-${id}`);
+  }
+
+  /** A button on the page of a world. */
+  worldAction(id: string, action: "play" | "mode-conversation" | "mode-game" | "edit" | "export" | "delete"): Locator {
+    return this.page.getByTestId(`home-world-${action}-${id}`);
+  }
+
+  async openWorld(id: string): Promise<void> {
+    await this.card(id).click();
+    await this.world.waitFor({ state: "visible" });
+  }
+
   async waitFor(): Promise<void> {
     await this.root.waitFor({ state: "visible", timeout: 30_000 });
   }
 
   /** The bundle ids in the order they are shown. */
   async order(): Promise<string[]> {
-    return this.cards.evaluateAll((cards) =>
-      cards.map((card) => card.getAttribute("data-story-bundle-gallery-card") ?? ""),
-    );
+    return this.cards.evaluateAll((cards) => cards.map((card) => card.getAttribute("data-story-bundle-card") ?? ""));
   }
 }

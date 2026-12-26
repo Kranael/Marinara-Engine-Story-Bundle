@@ -64,7 +64,7 @@ export function StoryBundleHome({
   }, [openId]);
   useEffect(() => {
     if (openId || !returnTo.current) return;
-    const card = document.querySelector(`[data-story-bundle-gallery-card="${CSS.escape(returnTo.current)}"]`);
+    const card = document.querySelector(`[data-story-bundle-card="${CSS.escape(returnTo.current)}"]`);
     returnTo.current = null;
     card?.scrollIntoView({ block: "center" });
     card?.querySelector("button")?.focus({ preventScroll: true });
@@ -113,7 +113,7 @@ export function StoryBundleHome({
         <section aria-label={t("storyBundles.home.title")} className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <label className="relative min-w-[12rem] flex-1">
-              <span className="sr-only">{t("storyBundles.gallerySearchPlaceholder")}</span>
+              <span className="sr-only">{t("storyBundles.home.searchPlaceholder")}</span>
               <Search
                 size="0.875rem"
                 aria-hidden
@@ -123,7 +123,7 @@ export function StoryBundleHome({
                 data-testid="home-worlds-search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder={t("storyBundles.gallerySearchPlaceholder")}
+                placeholder={t("storyBundles.home.searchPlaceholder")}
                 className="mari-chrome-field h-10 w-full pl-9 pr-3 text-xs"
               />
             </label>

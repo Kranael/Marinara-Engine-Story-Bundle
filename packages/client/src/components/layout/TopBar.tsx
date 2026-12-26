@@ -198,7 +198,6 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const personaDetailId = useUIStore((s) => s.personaDetailId);
   const regexDetailId = useUIStore((s) => s.regexDetailId);
   const storyBundleDetailId = useUIStore((s) => s.storyBundleDetailId);
-  const storyBundleGalleryOpen = useUIStore((s) => s.storyBundleGalleryOpen);
   const characterLibraryOpen = useUIStore((s) => s.characterLibraryOpen);
   const cardLibraryKind = useUIStore((s) => s.cardLibraryKind);
   const headerRef = useRef<HTMLElement | null>(null);
@@ -235,8 +234,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       (rightPanelOpen && rightPanel === "personas") ||
       Boolean(personaDetailId) ||
       (characterLibraryOpen && cardLibraryKind === "personas"),
-    "story-bundles":
-      (rightPanelOpen && rightPanel === "story-bundles") || Boolean(storyBundleDetailId) || storyBundleGalleryOpen,
+    "story-bundles": (rightPanelOpen && rightPanel === "story-bundles") || Boolean(storyBundleDetailId),
   };
   const isHomeSurface = useUIStore((s) => selectIsHomeSurfaceVisible(s, activeChatId, mobileTopbarNavigation));
   const isHomeActive = homeTab === "home" && isHomeSurface;

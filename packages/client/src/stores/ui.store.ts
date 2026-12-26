@@ -1049,14 +1049,6 @@ export interface UIState {
   regexDetailId: string | null;
   /** When set, the main area shows the full-page story bundle editor */
   storyBundleDetailId: string | null;
-  /** When true, the main area shows the full-page story bundle gallery */
-  storyBundleGalleryOpen: boolean;
-  /** Last selected story bundle card inside the full-page gallery */
-  storyBundleGallerySelectedId: string | null;
-  /** Last selected sort order for the full-page story bundle gallery */
-  storyBundleGallerySort: ResourcePanelSort;
-  /** Last scroll offset for the full-page story bundle gallery list */
-  storyBundleGalleryScrollTop: number;
   /** The primary field currently focused in an open editor, for Mari omnibar handoff. Transient, never persisted. */
   activeEditorField: { id: string; label: string } | null;
   /** Last failed account Test in this browser; only a successful Test clears it. */
@@ -1796,11 +1788,6 @@ export interface UIState {
   closeRegexDetail: () => void;
   openStoryBundleDetail: (id: string) => void;
   closeStoryBundleDetail: () => void;
-  openStoryBundleGallery: () => void;
-  closeStoryBundleGallery: () => void;
-  setStoryBundleGallerySelectedId: (id: string | null) => void;
-  setStoryBundleGallerySort: (sort: ResourcePanelSort) => void;
-  setStoryBundleGalleryScrollTop: (scrollTop: number) => void;
   openSpatialMapDetail: (chatId: string) => void;
   openSpatialMapDraftReview: (review: PendingSpatialMapDraftReview) => void;
   clearPendingSpatialMapDraftReview: () => void;
@@ -2078,7 +2065,6 @@ const MAIN_SURFACE_KEYS = [
   "characterLibraryOpen",
   "agentCatalogOpen",
   "lorebookDetailId",
-  "storyBundleGalleryOpen",
   "storyBundleDetailId",
   "spatialMapDetailChatId",
   "botBrowserOpen",
@@ -2102,7 +2088,6 @@ const CLOSED_MAIN_SURFACE = {
   characterLibraryOpen: false,
   agentCatalogOpen: false,
   lorebookDetailId: null,
-  storyBundleGalleryOpen: false,
   storyBundleDetailId: null,
   spatialMapDetailChatId: null,
   botBrowserOpen: false,
@@ -2749,7 +2734,6 @@ export function selectIsHomeSurfaceVisible(
     | "personaDetailId"
     | "regexDetailId"
     | "storyBundleDetailId"
-    | "storyBundleGalleryOpen"
     | "botBrowserOpen"
     | "gameAssetsBrowserOpen"
     | "characterLibraryOpen"
@@ -2774,7 +2758,6 @@ export function selectIsHomeSurfaceVisible(
     !state.personaDetailId &&
     !state.regexDetailId &&
     !state.storyBundleDetailId &&
-    !state.storyBundleGalleryOpen &&
     !state.botBrowserOpen &&
     !state.gameAssetsBrowserOpen &&
     !state.characterLibraryOpen &&
@@ -2904,10 +2887,6 @@ export function pickPersistedUIState(current: UIState) {
     personaDetailId: state.personaDetailId,
     regexDetailId: state.regexDetailId,
     storyBundleDetailId: state.storyBundleDetailId,
-    storyBundleGalleryOpen: state.storyBundleGalleryOpen,
-    storyBundleGallerySelectedId: state.storyBundleGallerySelectedId,
-    storyBundleGallerySort: state.storyBundleGallerySort,
-    storyBundleGalleryScrollTop: state.storyBundleGalleryScrollTop,
     spatialMapDetailChatId: state.spatialMapDetailChatId,
     botBrowserOpen: state.botBrowserOpen,
     botBrowserKind: state.botBrowserKind,
@@ -3340,10 +3319,6 @@ export const useUIStore = create<UIState>()(
         personaDetailId: null,
         regexDetailId: null,
         storyBundleDetailId: null,
-        storyBundleGalleryOpen: false,
-        storyBundleGallerySelectedId: null,
-        storyBundleGallerySort: "name-asc" as ResourcePanelSort,
-        storyBundleGalleryScrollTop: 0,
         spatialMapDetailChatId: null,
         pendingSpatialMapDraftReview: null,
         regexDetailDefaultCharacterIds: null,
@@ -4024,10 +3999,6 @@ export const useUIStore = create<UIState>()(
         setCharacterPanelScrollTop: (scrollTop) => set({ characterPanelScrollTop: normalizeScrollTop(scrollTop) }),
         setCharacterLibraryScrollTop: (scrollTop) => set({ characterLibraryScrollTop: normalizeScrollTop(scrollTop) }),
         setPersonaLibraryScrollTop: (scrollTop) => set({ personaLibraryScrollTop: normalizeScrollTop(scrollTop) }),
-        setStoryBundleGallerySelectedId: (id) => set({ storyBundleGallerySelectedId: id }),
-        setStoryBundleGallerySort: (sort) => set({ storyBundleGallerySort: normalizeBasicPanelSort(sort) }),
-        setStoryBundleGalleryScrollTop: (scrollTop) =>
-          set({ storyBundleGalleryScrollTop: normalizeScrollTop(scrollTop) }),
         setLorebookLibraryScrollTop: (scrollTop) => set({ lorebookLibraryScrollTop: normalizeScrollTop(scrollTop) }),
         setLorebookPanelCategory: (category) =>
           set({ lorebookPanelCategory: normalizeLorebookPanelCategory(category) }),
@@ -4174,13 +4145,6 @@ export const useUIStore = create<UIState>()(
             ...getMobileDetailReturnState(s),
           })),
         closeStoryBundleDetail: () => set((s) => leaveMainSurface(s, { storyBundleDetailId: null })),
-        openStoryBundleGallery: () =>
-          set((s) => ({
-            ...enterMainSurface(s, { storyBundleGalleryOpen: true }),
-            editorDirty: false,
-            ...getMobileDetailReturnState(s),
-          })),
-        closeStoryBundleGallery: () => set((s) => leaveMainSurface(s, { storyBundleGalleryOpen: false })),
         openSpatialMapDetail: (chatId) =>
           set((s) => ({
             ...enterMainSurface(s, { spatialMapDetailChatId: chatId }),
@@ -4300,7 +4264,6 @@ export const useUIStore = create<UIState>()(
             characterLibraryOpen: actions.closeCharacterLibrary,
             agentCatalogOpen: actions.closeAgentCatalog,
             lorebookDetailId: actions.closeLorebookDetail,
-            storyBundleGalleryOpen: actions.closeStoryBundleGallery,
             storyBundleDetailId: actions.closeStoryBundleDetail,
             spatialMapDetailChatId: actions.closeSpatialMapDetail,
             botBrowserOpen: actions.closeBotBrowser,
@@ -5349,13 +5312,6 @@ export const useUIStore = create<UIState>()(
         persisted.characterPanelScrollTop = normalizeScrollTop(persisted.characterPanelScrollTop);
         persisted.characterLibraryScrollTop = normalizeScrollTop(persisted.characterLibraryScrollTop);
         persisted.personaLibraryScrollTop = normalizeScrollTop(persisted.personaLibraryScrollTop);
-        persisted.storyBundleGalleryOpen = persisted.storyBundleGalleryOpen === true;
-        persisted.storyBundleGallerySelectedId =
-          typeof persisted.storyBundleGallerySelectedId === "string" && persisted.storyBundleGallerySelectedId.trim()
-            ? persisted.storyBundleGallerySelectedId
-            : null;
-        persisted.storyBundleGallerySort = normalizeBasicPanelSort(persisted.storyBundleGallerySort);
-        persisted.storyBundleGalleryScrollTop = normalizeScrollTop(persisted.storyBundleGalleryScrollTop);
         persisted.lorebookLibraryScrollTop = normalizeScrollTop(persisted.lorebookLibraryScrollTop);
         persisted.lorebookPanelCategory = normalizeLorebookPanelCategory(persisted.lorebookPanelCategory);
         persisted.lorebookPanelSearch = stringOrEmpty(persisted.lorebookPanelSearch);

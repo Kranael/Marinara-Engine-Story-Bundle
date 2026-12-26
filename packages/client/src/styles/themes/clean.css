@@ -88,10 +88,6 @@
 
 /* A bundle without a picture: a calm cover instead of the bright panel gradient. The top bar uses that class too. */
 [data-visual-theme="clean"]
-  :is(
-    [data-story-bundle-gallery-card-artwork],
-    [data-story-bundle-gallery-detail-artwork],
-    [data-story-bundle-cover]
-  ).mari-panel-gradient--story-bundles {
+  :is([data-story-bundle-card-artwork], [data-story-bundle-cover]).mari-panel-gradient--story-bundles {
   background: linear-gradient(160deg, #34364a, #1b1b21);
 }

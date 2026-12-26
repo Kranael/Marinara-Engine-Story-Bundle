@@ -1,12 +1,11 @@
 /**
  * Story Bundle GM (Game Mode) — Playwright E2E Tests
  *
- * Covers: the GM button and DirectInject bootstrapper in the Gallery and
+ * Covers: the GM button and DirectInject bootstrapper in
  * the Editor (story-bundle-gm-direct-inject.ts), driven through the single
  * combined "Start Adventure" wizard (StoryBundleGmStartModal): a Persona
  * step, then — only when the bundle has saved scenarios — a Scenario step.
- * - GM button is visible and enabled in the gallery detail card and the
- *   editor header (no longer "Coming soon")
+ * - GM button is visible and enabled in the editor header (no longer "Coming soon")
  * - Clicking GM opens the wizard's Persona step, defaulting to the bundle's
  *   own persona
  * - Canceling the Persona step, or closing the modal (X) from either step,
@@ -29,7 +28,6 @@ import path from "node:path";
 import { BasePage } from "../pages/base.page.js";
 import { HomePage } from "../../pages/home.page.js";
 import { StoryBundlesPanelPage } from "../pages/story-bundles-panel.page.js";
-import { StoryBundleGalleryPage } from "../pages/story-bundle-gallery.page.js";
 import { StoryBundleEditorPage } from "../pages/story-bundle-editor.page.js";
 import { StoryBundleGmStartModalPage } from "../pages/story-bundle-gm-start-modal.page.js";
 import { importStoryBundleFixture } from "../helpers/story-bundle-fixture.js";
@@ -54,20 +52,6 @@ interface CreatedChat {
   characterIds: string[];
   personaId: string | null;
   metadata: Record<string, unknown>;
-}
-
-/** Open the Story Bundles panel, then the gallery, and return the gallery PO. */
-async function openGallery(page: Page): Promise<StoryBundleGalleryPage> {
-  const base = new BasePage(page);
-  const home = new HomePage(page);
-  const panel = new StoryBundlesPanelPage(page);
-  const gallery = new StoryBundleGalleryPage(page);
-
-  await base.goto();
-  await home.openStoryBundlesPanel();
-  await panel.waitFor();
-  await gallery.openFromPanel();
-  return gallery;
 }
 
 /** Navigate to the app, open the panel, and click a bundle row to open its editor. */
@@ -104,21 +88,6 @@ test.afterEach(async ({ page }) => {
 });
 
 test.describe("Story Bundle GM — Positive", () => {
-  test("GM button is visible and enabled in the gallery detail card", async ({ page }) => {
-    const api = new StoryBundleAPI(page);
-    const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title);
-
-    try {
-      const gallery = await openGallery(page);
-      await gallery.clickCard(bundle.name);
-
-      await expect(gallery.gmButton()).toBeVisible();
-      await expect(gallery.gmButton()).toBeEnabled();
-    } finally {
-      await api.delete(bundle.id);
-    }
-  });
-
   test("GM button is visible and enabled in the editor header", async ({ page }) => {
     const api = new StoryBundleAPI(page);
     const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title);
@@ -417,25 +386,6 @@ test.describe("Story Bundle GM — Positive", () => {
       expect(excludedFolders).toContain("music");
     } finally {
       if (chatId) await page.request.delete(`/api/chats/${chatId}?force=true`);
-      await api.delete(bundle.id);
-    }
-  });
-});
-
-test.describe("Story Bundle GM — Negative", () => {
-  test("GM button on a gallery card is enabled even when no connection is configured", async ({ page }) => {
-    // Mirrors "roleplay button is enabled when no connection is configured"
-    // in story-bundle-play.test.ts — the button itself never depends on a
-    // connection existing; only the eventual world-setup call can fail.
-    const api = new StoryBundleAPI(page);
-    const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title);
-
-    try {
-      const gallery = await openGallery(page);
-      await gallery.clickCard(bundle.name);
-
-      await expect(gallery.cardGmButton(bundle.id)).toBeEnabled();
-    } finally {
       await api.delete(bundle.id);
     }
   });
