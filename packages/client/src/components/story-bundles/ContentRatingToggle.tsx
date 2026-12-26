@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { ContentRating } from "@marinara-engine/shared";
 import { cn } from "../../lib/utils";
+import { ContentRatingIcon } from "./ContentRatingBadge";
 
 /** Two buttons, neither pressed while the world is unrated: the rating is always a deliberate choice. */
 export function ContentRatingToggle({
@@ -26,12 +27,13 @@ export function ContentRatingToggle({
           aria-pressed={rating === value}
           disabled={disabled}
           className={cn(
-            "rounded-md px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+            "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
             rating === value
               ? "bg-[var(--primary)]/20 text-[var(--primary)] ring-1 ring-[var(--primary)]/40"
               : "bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
           )}
         >
+          <ContentRatingIcon rating={value} />
           {t(`contentRating.badge.${value}`)}
         </button>
       ))}

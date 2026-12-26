@@ -114,7 +114,7 @@ Every bundle is rated **SFW** or **NSFW**. The rating decides two things for eve
   for one bundle.
 
 You choose the rating when you create the bundle. It can change only while the bundle has no characters, lorebooks or
-scenarios. A badge shows it in the panel, the gallery, and on the chats started from the bundle, and the gallery can
+scenarios. A badge (a leaf for SFW, a flame for NSFW) shows it in the panel, the gallery, and on the chats started from the bundle, and the gallery can
 filter by it.
 
 **Characters carry the same tag.** A character is SFW or NSFW, and only characters with the bundle's tag can be added.

@@ -218,6 +218,7 @@ test.describe("Content separation — character tags", () => {
     await library.confirmButton.click();
     for (const { id } of [first, second]) {
       await expect(library.badge(id)).toHaveAttribute("data-rating", "nsfw");
+      await expect(library.badge(id).locator('[data-rating-icon="nsfw"]')).toBeVisible();
       expect(await tagOf(page, id)).toBe("nsfw");
     }
   });
@@ -298,6 +299,7 @@ test.describe("Content separation — Professor Mari", () => {
     await mari.sfwButton.click();
 
     await expect(mari.mode).toHaveAttribute("data-rating", "sfw");
+    await expect(mari.mode.locator('[data-rating-icon="sfw"]')).toBeVisible();
     await expect(mari.choice).toHaveCount(0);
     await expect(mari.composer).toHaveValue("Hello");
     await expect(mari.hiddenCount).toBeVisible();

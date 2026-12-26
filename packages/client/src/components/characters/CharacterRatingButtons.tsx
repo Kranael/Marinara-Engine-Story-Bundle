@@ -4,6 +4,7 @@ import type { ContentRating } from "@marinara-engine/shared";
 import { useRateCharacters } from "../../hooks/use-characters";
 import { showConfirmDialog } from "../../lib/app-dialogs";
 import { toastError } from "../../lib/error-text";
+import { ContentRatingIcon } from "../story-bundles/ContentRatingBadge";
 import { Button } from "../ui/Button";
 
 /** Tags every selected character as SFW or NSFW. NSFW asks first, because it states that all of them are adults. */
@@ -49,6 +50,7 @@ export function CharacterRatingButtons({
           title={t(`contentRating.character.tagAs.${rating}`)}
           className="flex-1 px-3 py-2 text-xs"
         >
+          <ContentRatingIcon rating={rating} />
           {t(`contentRating.badge.${rating}`)}
         </Button>
       ))}
