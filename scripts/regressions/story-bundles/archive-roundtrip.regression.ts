@@ -54,9 +54,10 @@ try {
 
   const archivePath = join(dataDir, "bundle.storybundle");
   assert.equal(await buildBundleArchive(source.id, db, createWriteStream(archivePath)), true);
-  const { bundle } = await unpackAndBootstrapBundle(archivePath, db);
+  const { bundle, suggestedRating } = await unpackAndBootstrapBundle(archivePath, db);
 
-  assert.equal(bundle.rating, "nsfw");
+  assert.equal(suggestedRating, "nsfw");
+  assert.equal(bundle.rating, null, "the file only suggests its rating; the user decides");
   assert.equal(bundle.ratingNote, "Alle Figuren sind über 30.");
   // Connections are local to one install: a shared bundle must neither point into the void nor reveal the setup.
   assert.equal(/connectionId/iu.test(JSON.stringify(bundle)), false);

@@ -8,6 +8,7 @@ import {
   PROFESSOR_MARI_ID,
   GREETING_IMAGE_BAKE_MAX_PER_REQUEST,
   recordOrEmpty,
+  rateCharactersSchema,
 } from "@marinara-engine/shared";
 import type { CardLibrary } from "@marinara-engine/shared";
 import {
@@ -282,6 +283,12 @@ export async function charactersRoutes(app: FastifyInstance) {
   app.get("/duplicates", async () => findDuplicateCards(app.db));
 
   app.post("/bulk-tags", async (req, reply) => answer(reply, await bulkEditCardTags(app.db, req.body, req.log)));
+
+  // The SFW/NSFW tag, for one character or many. The only way to set it: no card save or import carries it.
+  app.post("/content-rating", async (req) => {
+    const { ids, rating } = rateCharactersSchema.parse(req.body);
+    return { updatedIds: await storage.setContentRating(ids, rating) };
+  });
 
   // The editor wands (card fields, wardrobe items #10461) use the summary connection policy, without saving the
   // generated draft. A closed request aborts the model call; the client words the output-limit error itself.

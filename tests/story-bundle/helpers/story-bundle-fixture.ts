@@ -35,6 +35,8 @@ export async function importStoryBundleFixture(
   page: Page,
   filePath: string,
   nameSuffix?: string,
+  /** An import arrives unrated. Rated SFW here, as the user would after importing; null leaves it as imported. */
+  rating: "sfw" | "nsfw" | null = "sfw",
 ): Promise<StoryBundle> {
   const raw = await readFile(filePath, "utf-8");
   const envelope = JSON.parse(raw);
@@ -69,7 +71,13 @@ export async function importStoryBundleFixture(
     throw new Error(`Failed to fetch imported story bundle ${result.id}: ${getResponse.status()}`);
   }
 
-  return (await getResponse.json()) as StoryBundle;
+  const bundle = (await getResponse.json()) as StoryBundle;
+  if (!rating) return bundle;
+  const rated = await page.request.post(`/api/story-bundles/${bundle.id}/rating`, {
+    data: { rating, tagCharacterIds: bundle.characterIds },
+  });
+  if (!rated.ok()) throw new Error(`Failed to rate the imported bundle: ${rated.status()} ${await rated.text()}`);
+  return (await rated.json()) as StoryBundle;
 }
 
 /**

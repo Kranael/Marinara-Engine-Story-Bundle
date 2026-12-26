@@ -171,6 +171,9 @@ try {
   function withGroupParent(answer: unknown): unknown {
     return Array.isArray(answer) ? answer.map(withGroupParent) : { ...(answer as Json), parentId: null };
   }
+  function withoutContentRating(page: Json): Json {
+    return { ...page, items: (page.items as Json[]).map((item) => ({ ...item, contentRating: null })) };
+  }
   function exportedWardrobeAsObject(file: Json): Json {
     const withData = file.data && typeof file.data === "object" ? { ...file, data: wardrobeAsObject(file.data) } : file;
     return wardrobeAsObject(withData);
@@ -184,11 +187,14 @@ try {
     // One deliberate change since format 11 (#10239): a persona file carries its wardrobe as an object, like a
     // character card, so its pictures can travel with it. Format 11 leaked the storage column's JSON string.
     // And one since #10402: persona groups nest, so a group answers with its parent (null at the top level).
+    // The fork's SFW/NSFW tag is the last: characters from before it have none.
     const want = path.includes("/export")
       ? exportedWardrobeAsObject(expected)
       : path.startsWith("/persona-groups")
         ? withGroupParent(expected)
-        : expected;
+        : path.startsWith("/characters?")
+          ? withoutContentRating(expected as Json)
+          : expected;
     assert.deepEqual(path.includes("/export") ? stripExportedAt(actual) : actual, want, `${key} is unchanged`);
   }
 

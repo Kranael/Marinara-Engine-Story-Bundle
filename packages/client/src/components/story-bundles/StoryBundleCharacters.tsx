@@ -4,7 +4,7 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Dices, Plus, Search, X } from "lucide-react";
-import type { AvatarCrop } from "@marinara-engine/shared";
+import { characterRatingRejection, type AvatarCrop, type ContentRating } from "@marinara-engine/shared";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { HOME_CHAT_MODE_ACCENTS } from "../../lib/home-chat-mode-style";
 import { StoryBundlePartyMemberToggle } from "./StoryBundlePartyMemberToggle";
@@ -16,6 +16,7 @@ interface Character {
   data: unknown;
   comment?: string | null;
   avatarPath: string | null;
+  contentRating?: string | null;
 }
 
 interface CharacterFolder {
@@ -25,6 +26,8 @@ interface CharacterFolder {
 }
 
 export interface StoryBundleCharactersProps {
+  /** Only characters with this tag can be added. */
+  rating: ContentRating | null;
   characterIds: string[];
   onCharacterIdsChange: (ids: string[]) => void;
   partyCharacterIds: string[];
@@ -82,6 +85,7 @@ function CroppedAvatarImage({
 }
 
 export function StoryBundleCharacters({
+  rating,
   characterIds,
   onCharacterIdsChange,
   partyCharacterIds,
@@ -101,17 +105,30 @@ export function StoryBundleCharacters({
 
   const selectedIds = useMemo(() => new Set(characterIds), [characterIds]);
 
+  const fittingIds = useMemo(
+    () =>
+      new Set(
+        characters
+          .filter((c) => validCharacterIds.has(c.id) && rating && !characterRatingRejection(c.contentRating, rating))
+          .map((c) => c.id),
+      ),
+    [characters, rating, validCharacterIds],
+  );
+  const hiddenCount = characters.filter(
+    (c) => validCharacterIds.has(c.id) && !selectedIds.has(c.id) && !fittingIds.has(c.id),
+  ).length;
+
   const available = useMemo(() => {
     const query = search.toLowerCase().trim();
     return characters.filter((c) => {
       if (selectedIds.has(c.id)) return false;
-      if (!validCharacterIds.has(c.id)) return false;
+      if (!fittingIds.has(c.id)) return false;
       if (!query) return true;
       const name = getCharacterName(c).toLowerCase();
       const title = (getCharacterTitle(c) ?? "").toLowerCase();
       return name.includes(query) || title.includes(query);
     });
-  }, [characters, selectedIds, validCharacterIds, search]);
+  }, [characters, selectedIds, fittingIds, search]);
 
   const visibleAvailable = useMemo(() => available.slice(0, characterPickerLimit), [available, characterPickerLimit]);
 
@@ -151,7 +168,7 @@ export function StoryBundleCharacters({
     if (!selectedGroupId) return;
     const folder = characterFolders.find((f) => f.id === selectedGroupId);
     if (!folder) return;
-    const newIds = folder.characterIds.filter((id) => !selectedIds.has(id) && validCharacterIds.has(id));
+    const newIds = folder.characterIds.filter((id) => !selectedIds.has(id) && fittingIds.has(id));
     if (newIds.length === 0) return;
     const next = new Set(selectedIds);
     for (const id of newIds) next.add(id);
@@ -160,7 +177,7 @@ export function StoryBundleCharacters({
   };
 
   const groupNewCount = (folder: CharacterFolder) =>
-    folder.characterIds.filter((id) => !selectedIds.has(id) && validCharacterIds.has(id)).length;
+    folder.characterIds.filter((id) => !selectedIds.has(id) && fittingIds.has(id)).length;
 
   return (
     <div data-testid="story-bundle-editor-characters" className="flex flex-col gap-6">
@@ -236,8 +253,20 @@ export function StoryBundleCharacters({
           >
             {search
               ? t("storyBundles.noCharactersMatch", "No characters match your search.")
-              : t("storyBundles.allCharactersAdded", "All characters have been added.")}
+              : hiddenCount > 0
+                ? t("contentRating.picker.noneFit")
+                : t("storyBundles.allCharactersAdded", "All characters have been added.")}
           </div>
+        )}
+        {hiddenCount > 0 && (
+          <p
+            data-testid="story-bundle-editor-characters-hidden"
+            className="mt-2 text-[0.6875rem] text-[var(--muted-foreground)]"
+          >
+            {t(rating ? `contentRating.picker.hidden.${rating}` : "contentRating.picker.unrated", {
+              count: hiddenCount,
+            })}
+          </p>
         )}
       </section>
 

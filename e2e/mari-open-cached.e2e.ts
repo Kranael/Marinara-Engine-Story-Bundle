@@ -75,7 +75,9 @@ function holdStill(stack: Locator) {
 
 test("a long Mari chat opens at its newest turn and reopens at once", async ({ page, request }) => {
   test.setTimeout(90_000);
-  const restart = await request.post("/api/chats/internal/professor-mari/restart?name=Long%20replies");
+  const restart = await request.post(
+    "/api/chats/internal/professor-mari/restart?contentRating=sfw&name=Long%20replies",
+  );
   expect(restart.ok(), await restart.text()).toBeTruthy();
   const chatId = ((await restart.json()) as { id: string }).id;
   try {
@@ -176,7 +178,7 @@ async function picturesLoadAfterLanding(page: Page, request: APIRequestContext, 
     await picturesReleased;
     await route.fulfill({ status: 200, contentType: "image/png", body: picture }).catch(() => undefined);
   });
-  const restart = await request.post("/api/chats/internal/professor-mari/restart?name=Portraits");
+  const restart = await request.post("/api/chats/internal/professor-mari/restart?contentRating=sfw&name=Portraits");
   expect(restart.ok(), await restart.text()).toBeTruthy();
   const chatId = ((await restart.json()) as { id: string }).id;
   const turns = 12;
@@ -274,7 +276,7 @@ test("a click on her reply text just before the pictures load does not stop the 
  */
 test("a disclosure opened at the bottom stays where the reader opened it", async ({ page, request }) => {
   test.setTimeout(90_000);
-  const restart = await request.post("/api/chats/internal/professor-mari/restart?name=Reasoning");
+  const restart = await request.post("/api/chats/internal/professor-mari/restart?contentRating=sfw&name=Reasoning");
   expect(restart.ok(), await restart.text()).toBeTruthy();
   const chatId = ((await restart.json()) as { id: string }).id;
   const turns = 6;

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
 import { seedUIState } from "./ui-state-fixture.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -39,7 +40,7 @@ test("desktop: opening Mari focuses her window, and Escape from the page goes ba
   const connectionId = ((await connection.json()) as { id: string }).id;
   // The connection is removed again: a later spec on the same server (omnibar-no-model-try) needs none.
   try {
-    const mariChat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const mariChat = await openSfwMariChat(request, connectionId);
     expect(mariChat.ok()).toBeTruthy();
 
     await page.setViewportSize({ width: 1440, height: 900 });

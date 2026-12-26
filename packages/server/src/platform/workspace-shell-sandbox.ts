@@ -19,6 +19,7 @@ import {
 import { getBubblewrapRuntimeStatus } from "./bubblewrap-runtime.js";
 import { getDataDir, getFileStorageDir } from "../config/runtime-config.js";
 import { logger } from "../lib/logger.js";
+import { visibleContentRating } from "./rating-visibility.js";
 
 export type WorkspaceShellSandboxBackend = "macos-seatbelt" | "linux-bubblewrap";
 export type WorkspaceProcessIsolationBackend = WorkspaceShellSandboxBackend | "node-permission-opt-in";
@@ -241,6 +242,8 @@ export async function workspacePolicyPaths(workspaceRoot: string) {
     }
   };
   await visit(workspaceRoot);
+  // A run limited to one rating reads saved data through the app only; the files hold both ratings.
+  if (visibleContentRating()) forbidden.push(getDataDir(), getFileStorageDir());
   // #6984: build output is read-only too. It sits at packages/<pkg>/dist*, so two directory reads find all of
   // it. The folders holding it are listed as well, so neither sandbox lets a command move a package folder away
   // and write a new build in its place.
@@ -277,7 +280,9 @@ export async function workspacePolicyPaths(workspaceRoot: string) {
     if (!path) continue;
     for (let dir = dirname(path); dir.startsWith(workspaceRoot + sep); dir = dirname(dir)) appDataHolders.add(dir);
   }
-  const forbiddenPaths = uniqueExistingPaths(forbidden);
+  const forbiddenPaths = uniqueExistingPaths(forbidden).filter(
+    (path) => path === workspaceRoot || path.startsWith(workspaceRoot + sep),
+  );
   // The workspace itself and the folders between it and each forbidden path, so a command cannot rename one and
   // reach what it holds under a new path. The workspace is always pinned: the name rules match paths under it.
   const forbiddenHolders = new Set<string>([workspaceRoot]);

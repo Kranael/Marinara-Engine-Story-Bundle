@@ -608,21 +608,29 @@ smoke/regression tests:
 
 ### Content rating
 
-| Test ID                                                                                                           | Element                                                 |
-| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `story-bundle-start-connections-modal`                                                                            | Connections dialog in front of every start              |
-| `story-bundle-start-rating-sfw` / `-nsfw`                                                                         | Rating choice for an unrated bundle                     |
-| `rating-connection-main` / `-agents` / `-fallback`                                                                | The three connection selects (dialog and chat settings) |
-| `story-bundle-start-connections-confirm` / `-cancel`                                                              | Continue / cancel                                       |
-| `story-bundle-start-default-blocked`, `story-bundle-start-none-allowed`                                           | Notices                                                 |
-| `story-bundle-editor-rating-sfw` / `-nsfw`, `story-bundle-editor-rating-note`, `story-bundle-editor-rating-frame` | Rating in the editor                                    |
-| `content-frame-modal`, `content-frame-text`, `content-frame-reset`, `content-frame-save`                          | Standard text editor                                    |
-| `story-bundle-gallery-rating-filter-{all,sfw,nsfw,unrated}`                                                       | Gallery filter                                          |
-| `story-bundle-rating-badge-${id}`, `story-bundle-gallery-rating-${id}`, `chat-rating-badge-${id}`                 | Badges                                                  |
-| `chat-content-rating`, `chat-content-rating-sfw` / `-nsfw`, `chat-content-rating-conflict`                        | Chat settings                                           |
+| Test ID                                                                                                                        | Element                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `story-bundle-start-connections-modal`                                                                                         | Connections dialog in front of every start              |
+| `story-bundle-start-rating-sfw` / `-nsfw`                                                                                      | Rating choice for an unrated bundle                     |
+| `rating-connection-main` / `-agents` / `-fallback`                                                                             | The three connection selects (dialog and chat settings) |
+| `story-bundle-start-connections-confirm` / `-cancel`                                                                           | Continue / cancel                                       |
+| `story-bundle-start-default-blocked`, `story-bundle-start-none-allowed`                                                        | Notices                                                 |
+| `story-bundle-editor-rating-sfw` / `-nsfw`, `story-bundle-editor-rating-note`, `story-bundle-editor-rating-frame`              | Rating in the editor                                    |
+| `content-frame-modal`, `content-frame-text`, `content-frame-reset`, `content-frame-save`                                       | Standard text editor                                    |
+| `story-bundle-gallery-rating-filter-{all,sfw,nsfw,unrated}`                                                                    | Gallery filter                                          |
+| `story-bundle-rating-badge-${id}`, `story-bundle-gallery-rating-${id}`, `chat-rating-badge-${id}`                              | Badges                                                  |
+| `chat-content-rating`, `chat-content-rating-sfw` / `-nsfw`, `chat-content-rating-conflict`                                     | Chat settings                                           |
+| `story-bundle-create-name`, `story-bundle-create-rating-sfw` / `-nsfw`, `story-bundle-create-confirm` / `-cancel`              | Creating a bundle                                       |
+| `story-bundle-editor-rating-locked`, `story-bundle-editor-characters-hidden`                                                   | Editor notices                                          |
+| `story-bundle-rating-untagged`, `story-bundle-rating-mismatch`                                                                 | Characters a rating tags or rules out                   |
+| `story-bundle-import-rating-${id}`, `story-bundle-import-rating-sfw` / `-nsfw` / `-save`, `story-bundle-import-rated-${id}`    | Rating after an import                                  |
+| `characters-bulk-rating-sfw` / `-nsfw`, `character-rating-confirm`, `character-rating-${id}`, `character-rating-sfw` / `-nsfw` | Character tags                                          |
+| `chat-content-rating-final`, `chat-content-rating-confirm`                                                                     | Final rating of a chat                                  |
+| `mari-rating-choice`, `mari-rating-sfw` / `-nsfw`, `mari-rating-mode`, `mari-rating-hidden`, `mari-rating-conflict`            | Professor Mari's mode                                   |
 
-Server behavior is covered by `scripts/regressions/story-bundles/content-rating.regression.ts` (connections) and
-`content-frame.regression.ts` (what is sent).
+Server behavior is covered by `scripts/regressions/story-bundles/content-rating.regression.ts` (connections),
+`content-frame.regression.ts` (what is sent) and `content-separation.regression.ts` (tags, final ratings, Professor
+Mari's mode).
 
 ## 6. Validation
 

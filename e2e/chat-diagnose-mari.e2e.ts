@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 // These scripted providers return the Classic JSON-frame protocol. The runtime is shared server state, so the
 // switch happens under the lock every runtime-switching Mari spec takes.
@@ -73,6 +74,8 @@ test("Mari calls chat.diagnose first and names the real limit from the findings"
       await request.post("/api/chats", { data: { name: `Worse reply ${suffix}`, mode: "roleplay", characterIds: [] } })
     ).json();
     roleplayChatId = roleplayChat.id;
+    // She reads only chats with her own mode's tag.
+    await request.patch(`/api/chats/${roleplayChatId}/metadata`, { data: { contentRating: "sfw" } });
     await request.post(`/api/chats/${roleplayChatId}/messages`, {
       data: { role: "user", content: "Tell me the story." },
     });
@@ -101,7 +104,7 @@ test("Mari calls chat.diagnose first and names the real limit from the findings"
       },
     });
 
-    const mariChat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const mariChat = await openSfwMariChat(request, connectionId);
     mariChatId = ((await mariChat.json()) as { id: string }).id;
     const run = async (message: string) => {
       const result = await request.post("/api/professor-mari/workspace/prompt", {

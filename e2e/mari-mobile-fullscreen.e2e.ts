@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -91,7 +92,7 @@ for (const theme of ["dark", "light"] as const) {
     expect(created.ok()).toBeTruthy();
     const connection = await created.json();
     try {
-      await request.get(`/api/chats/internal/professor-mari?connectionId=${connection.id}`);
+      await openSfwMariChat(request, connection.id);
       await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
       await page.goto("/");
       // Home is painted again under her on every resize, keyboard change and screenshot below. Its module glows are

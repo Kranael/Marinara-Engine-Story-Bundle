@@ -22,6 +22,8 @@ import { isFileTable, type FileColumnValue } from "./file-schema.js";
 import type { QuarantinedStorageTable } from "../platform/durable-file.js";
 import { StorageWriterLeaseError, type WriterLeaseTestHooks } from "../platform/writer-lease.js";
 import { createAsyncContext } from "../platform/async-context.js";
+import { noteCreatedInRun, visibleContentRating } from "../platform/rating-visibility.js";
+import { ratingRowFilter } from "./rating-visibility-filter.js";
 import { decodeShardKey, encodeShardKey } from "../platform/shard-file-names.js";
 import {
   addToUniqueRowIndex,
@@ -883,10 +885,17 @@ export abstract class FileTableStore {
   *matchingRows(meta: TableMeta, condition: Condition | undefined): IterableIterator<Row> {
     this.ensureQueryScopeLoaded(meta, condition);
     const ctx: RowContext = { rows: {}, baseTable: meta.name, joined: false };
+    const visible = this.ratingFilter(meta.name);
     for (const row of this.rows(meta.name)) {
       ctx.rows[meta.name] = row;
-      if (evaluateCondition(condition, ctx)) yield row;
+      if (evaluateCondition(condition, ctx) && (!visible || visible(row))) yield row;
     }
+  }
+
+  /** What a run limited to one rating may touch in a table; null, the usual case, when nothing is hidden. */
+  ratingFilter(table: string): ((row: Row) => boolean) | null {
+    const rating = visibleContentRating();
+    return rating ? ratingRowFilter(table, rating, (name) => this.rows(name)) : null;
   }
 
   count(table: Table, condition?: Condition) {
@@ -936,6 +945,7 @@ export abstract class FileTableStore {
               this.ensureUnitsLoaded(destinationKeys);
             }
             const target = this.rows(meta.name);
+            const visible = onConflict ? this.ratingFilter(meta.name) : null;
             // Pointer copy, not per-row clones (#5592): row objects
             // are immutable once installed — every mutation path REPLACES a
             // row — so sharing them between the old and new arrays is safe,
@@ -973,6 +983,7 @@ export abstract class FileTableStore {
               if (onConflict && duplicateIndex !== -1) {
                 if (!onConflict.set) continue;
                 const existing = nextRows[duplicateIndex]!;
+                if (visible && !visible(existing)) continue;
                 const ctx = this.contextForRow(meta, existing);
                 const candidate = cloneRow(existing);
                 for (const [key, value] of Object.entries(onConflict.set)) {
@@ -994,6 +1005,7 @@ export abstract class FileTableStore {
                 }
                 affectedRows.push(row);
                 inserted += 1;
+                noteCreatedInRun(meta.name, row.id);
                 if (isLazyTable && uniqueIndex) {
                   pendingLazyRows.push(row);
                 } else if (isLazyTable) {
@@ -1049,9 +1061,10 @@ export abstract class FileTableStore {
             this.ensureQueryScopeLoaded(meta, condition);
             const target = this.rows(meta.name);
             const changedIndexes: number[] = [];
+            const visible = this.ratingFilter(meta.name);
             const nextRows = target.map((row, index) => {
               const ctx = this.contextForRow(meta, row);
-              if (!evaluateCondition(condition, ctx)) return row;
+              if (!evaluateCondition(condition, ctx) || (visible && !visible(row))) return row;
               const rowPatch = typeof patch === "function" ? patch(row) : patch;
               if (!rowPatch) return row;
               const candidate = cloneRow(row);
@@ -1100,7 +1113,7 @@ export abstract class FileTableStore {
       executable(async () => {
         await this.waitForWritableTurn();
         this.assertWritable();
-        this.deleteWhere(meta, condition);
+        this.deleteWhere(meta, condition, { visible: this.ratingFilter(meta.name) });
       });
     const builder = runDelete() as DeleteBuilder;
     builder.where = (condition) => runDelete(condition);
@@ -2184,7 +2197,12 @@ export abstract class FileTableStore {
     this.unitLastTouch.delete(key);
   }
 
-  private deleteWhere(meta: TableMeta, condition?: Condition, options?: { unitsPreloaded?: boolean }) {
+  private deleteWhere(
+    meta: TableMeta,
+    condition?: Condition,
+    // `visible` limits the delete itself, never its cascades: a deleted parent leaves no orphans.
+    options?: { unitsPreloaded?: boolean; visible?: ((row: Row) => boolean) | null },
+  ) {
     // unitsPreloaded: an intra-unit cascade already loaded every unit its
     // parent rows live in, and the child key (messageId/snapshotId/callId) is
     // one the scope extractor cannot resolve — skipping the hook avoids a
@@ -2194,7 +2212,7 @@ export abstract class FileTableStore {
     const kept: Row[] = [];
     const deleted: Row[] = [];
     target.forEach((row) => {
-      if (evaluateCondition(condition, this.contextForRow(meta, row))) {
+      if (evaluateCondition(condition, this.contextForRow(meta, row)) && (!options?.visible || options.visible(row))) {
         deleted.push(row);
       } else {
         kept.push(row);
@@ -2379,12 +2397,16 @@ class SelectQuery implements SelectQueryBuilder<any> {
     };
     this.store.ensureQueryScopeLoaded(this.fromMeta, combined);
     for (const join of this.joins) this.store.ensureQueryScopeLoaded(join.table, combined);
-    let contexts = this.store.rows(this.fromMeta.name).map((row) => this.store.contextForRow(this.fromMeta, row));
+    const visibleRows = (table: string) => {
+      const visible = this.store.ratingFilter(table);
+      return visible ? this.store.rows(table).filter(visible) : this.store.rows(table);
+    };
+    let contexts = visibleRows(this.fromMeta.name).map((row) => this.store.contextForRow(this.fromMeta, row));
 
     const boundTables = new Set([this.fromMeta.name]);
     for (const join of this.joins) {
       const joinedContexts: RowContext[] = [];
-      const joinRows = this.store.rows(join.table.name);
+      const joinRows = visibleRows(join.table.name);
       const candidatesFor = joinCandidates(join, joinRows, boundTables);
       for (const ctx of contexts) {
         for (const row of candidatesFor(ctx)) {

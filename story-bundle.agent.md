@@ -119,6 +119,26 @@ export interface StoryBundleScenario {
 - A service that creates a chat from another chat must copy `inheritedChatRating(sourceMetadata)`.
 - Connection ids never go into a bundle or its export.
 
+SFW and NSFW never mix. These files hold that part:
+
+| File                                                                        | Responsibility                                                                   |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `packages/server/src/services/generation/content-rating-characters.ts`      | Which characters fit a rating; `ContentRatingRejectedError`                      |
+| `packages/server/src/services/story-bundles/story-bundle-rating.ts`         | When a bundle's rating or members may change; rating an unrated bundle           |
+| `packages/server/src/platform/rating-visibility.ts`                         | The one rating the current work may see (Professor Mari's mode)                  |
+| `packages/server/src/db/rating-visibility-filter.ts`                        | Which rows that leaves out, applied in `file-table-store.ts` to reads and writes |
+| `packages/client/src/components/story-bundles/StoryBundleRatingMembers.tsx` | Names the characters a rating tags                                               |
+| `packages/client/src/components/chat/mari/MariRatingMode.tsx`               | Choosing and showing Professor Mari's mode                                       |
+
+- The character tag is the `content_rating` column, never part of the card, so an imported file cannot bring it. Only
+  `POST /api/characters/content-rating` and `POST /api/story-bundles/:id/rating` set it.
+- A chat's rating is final. Every metadata write goes through `keepChatRating`; a new write path must use it too.
+- Characters are checked when they are added and again whenever a key is handed out for the chat.
+- In a Professor Mari run every database read is filtered, and her file tools and shell cannot open the data folder.
+  A new table with text about chats or characters needs a `chatId` or `characterId` column, or an entry in
+  `UNATTRIBUTED_TABLES`. A cache filled from the database must not be written during such a run.
+- Lorebooks and personas have no tag.
+
 ## 3. Touched Infrastructure Files (Wiring)
 
 | File                                                   | What lives there for the feature                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

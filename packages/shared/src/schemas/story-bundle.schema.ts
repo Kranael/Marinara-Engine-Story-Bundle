@@ -100,5 +100,19 @@ export const updateStoryBundleSchema = z.object({
   gameAssetSelection: storyBundleAssetSelectionSchema.nullable().optional(),
 });
 
+/** A bundle made by hand is rated before anything else. Only an import may arrive without one. */
+export const createRatedStoryBundleSchema = createStoryBundleSchema.extend({ rating: contentRatingSchema });
+
+/** Rates an unrated bundle and tags the characters the user confirmed for it. */
+export const rateStoryBundleSchema = z.object({
+  rating: contentRatingSchema,
+  tagCharacterIds: z.array(z.string().min(1)).max(5000).default([]),
+});
+
+export const rateCharactersSchema = z.object({
+  ids: z.array(z.string().min(1).max(256)).min(1).max(5000),
+  rating: contentRatingSchema,
+});
+
 export type CreateStoryBundleInput = z.input<typeof createStoryBundleSchema>;
 export type UpdateStoryBundleInput = z.infer<typeof updateStoryBundleSchema>;

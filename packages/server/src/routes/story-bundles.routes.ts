@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
-  createStoryBundleSchema,
+  createRatedStoryBundleSchema,
   isContentRating,
+  rateStoryBundleSchema,
   storyBundleIdParamsSchema,
   updateStoryBundleSchema,
 } from "@marinara-engine/shared";
@@ -22,6 +23,8 @@ import { logger } from "../lib/logger.js";
 import { STORY_BUNDLE_RATE_LIMIT } from "../middleware/rate-limit.js";
 import { DATA_DIR } from "../utils/data-dir.js";
 import { assertInsideDir, extensionFromImageMime, isAllowedImageBuffer } from "../utils/security.js";
+import { assertCharactersFitRating } from "../services/generation/content-rating-characters.js";
+import { assertBundleChangeFits, rateStoryBundle } from "../services/story-bundles/story-bundle-rating.js";
 import { buildBundleArchive } from "../services/export/story-bundle-archive.js";
 import { unpackAndBootstrapBundle } from "../services/import/story-bundle-archive-import.js";
 
@@ -151,7 +154,12 @@ export async function storyBundlesRoutes(app: FastifyInstance) {
 
   // ── Create a story bundle ──
   app.post("/", async (req, reply) => {
-    const input = createStoryBundleSchema.parse(req.body);
+    const input = createRatedStoryBundleSchema.parse(req.body);
+    await assertCharactersFitRating(
+      app.db,
+      [...(input.characterIds ?? []), ...(input.partyCharacterIds ?? [])],
+      input.rating,
+    );
     const bundle = await storage.create(input);
     if (!bundle) {
       logger.error("Story bundle storage.create returned no bundle");
@@ -166,11 +174,23 @@ export async function storyBundlesRoutes(app: FastifyInstance) {
     const existing = await storage.getById(id);
     if (!existing) return reply.status(404).send({ error: "Story bundle not found" });
     const input = updateStoryBundleSchema.parse(req.body);
+    await assertBundleChangeFits(app.db, serializeBundle(existing), input);
     const bundle = await storage.update(id, input);
     if (!bundle) {
       logger.error("Story bundle storage.update returned no bundle for %s", id);
       return reply.status(500).send({ error: "Failed to update story bundle" });
     }
+    return reply.send(serializeBundle(bundle));
+  });
+
+  // ── Rate an unrated bundle, together with its untagged characters ──
+  app.post("/:id/rating", async (req, reply) => {
+    const { id } = storyBundleIdParamsSchema.parse(req.params);
+    const existing = await storage.getById(id);
+    if (!existing) return reply.status(404).send({ error: "Story bundle not found" });
+    const { rating, tagCharacterIds } = rateStoryBundleSchema.parse(req.body);
+    const bundle = await rateStoryBundle(app.db, serializeBundle(existing), rating, tagCharacterIds);
+    if (!bundle) return reply.status(404).send({ error: "Story bundle not found" });
     return reply.send(serializeBundle(bundle));
   });
 
@@ -323,8 +343,8 @@ export async function storyBundlesRoutes(app: FastifyInstance) {
       await pipeline(fileStream, createWriteStream(archivePath));
       if (fileStream.truncated) return reply.status(413).send({ error: "Story bundle archive upload was truncated" });
 
-      const { bundle } = await unpackAndBootstrapBundle(archivePath, app.db);
-      return reply.status(201).send(bundle);
+      const { bundle, suggestedRating } = await unpackAndBootstrapBundle(archivePath, app.db);
+      return reply.status(201).send({ ...bundle, suggestedRating });
     } catch (err) {
       logger.error(err, "[story-bundles/import-archive] Failed to import .storybundle archive");
       return reply.status(400).send({ error: err instanceof Error ? err.message : "Failed to import story bundle" });

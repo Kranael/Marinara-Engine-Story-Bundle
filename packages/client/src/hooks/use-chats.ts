@@ -15,6 +15,7 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, ApiError, isRequestTimeoutError, requestTimeoutSignal } from "../lib/api-client";
+import { toastError } from "../lib/error-text";
 import { EXPORT_FAILED_TOAST_ID } from "../lib/file-download";
 import { translate } from "../localization/i18n";
 import { useChatStore } from "../stores/chat.store";
@@ -49,6 +50,7 @@ import {
   type ChatMode,
   type ChatModelPick,
   type ConversationStoryTime,
+  readAppError,
 } from "@marinara-engine/shared";
 import type {
   AdvancedMemoryStatus,
@@ -1356,6 +1358,12 @@ export function useUpdateChat() {
     // While pending, a new name shows at once through usePendingChatNames; a failed rename just stops showing.
     mutationKey: chatUpdateKey,
     onMutate: ({ id }) => ({ metadataVersion: captureChatMetadataVersion(id) }),
+    // Most callers do not wait for the answer, so a character with the wrong SFW/NSFW tag is explained here.
+    onError: (error) => {
+      if (error instanceof ApiError && readAppError(error.payload)?.code === "content_rating_rejected") {
+        toastError(error, error.message);
+      }
+    },
     onSuccess: (updatedChat, vars, context) => {
       const guardedChat = updatedChat ? guardServerChatSnapshot(qc, updatedChat, context?.metadataVersion ?? 0) : null;
       if (guardedChat) {

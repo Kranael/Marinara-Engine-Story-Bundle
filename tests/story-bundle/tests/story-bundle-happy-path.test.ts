@@ -169,7 +169,7 @@ test.describe("Story Bundle Happy Path", () => {
     try {
       const editor = await openEditorForBundle(page, assembled.bundle.name);
       await editor.convoButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       // The picker modal appears (never auto-starts with all characters).
       const picker = new StoryBundleConvoCharacterPickerModalPage(page);
@@ -195,7 +195,7 @@ test.describe("Story Bundle Happy Path", () => {
     try {
       const editor = await openEditorForBundle(page, assembled.bundle.name);
       await editor.playButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       // Persona step → Next → Scenario step → Surprise Me (the default).
       await page.getByTestId("story-bundle-rp-wizard-next").click();
@@ -220,7 +220,7 @@ test.describe("Story Bundle Happy Path", () => {
     try {
       const editor = await openEditorForBundle(page, assembled.bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();

@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
 import { seedUIState } from "./ui-state-fixture.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -76,13 +77,15 @@ test("the Context chip's X sends the next message without the chat", async ({ pa
     });
     expect(connection.ok(), await connection.text()).toBeTruthy();
     connectionId = ((await connection.json()) as { id: string }).id;
-    const mariChat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const mariChat = await openSfwMariChat(request, connectionId);
     expect(mariChat.ok(), await mariChat.text()).toBeTruthy();
     const chat = await request.post("/api/chats", {
       data: { name: "Context chip chat", mode: "conversation", characterIds: [] },
     });
     expect(chat.ok(), await chat.text()).toBeTruthy();
     chatId = ((await chat.json()) as { id: string }).id;
+    // She reads only chats with her own mode's tag.
+    await request.patch(`/api/chats/${chatId}/metadata`, { data: { contentRating: "sfw" } });
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript((v) => localStorage.setItem("marinara:whats-new:seen-version", v), APP_VERSION);

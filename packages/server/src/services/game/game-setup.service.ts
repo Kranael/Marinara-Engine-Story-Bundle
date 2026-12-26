@@ -1,5 +1,6 @@
 // Game: making a game (#10605): the new game's chat, the world setup model call and its JSON repair, and the start.
 // They answer through a GenerationOutput, so a Game room drives them as the routes do.
+import { assertCharactersFitRating } from "../generation/content-rating-characters.js";
 import {
   type RPGStatsConfig,
   type GameSetupConfig,
@@ -574,6 +575,10 @@ export function createGameSetup(db: DB, getActiveGenerations: () => Map<string, 
     }
     const { name, connectionId, promptPresetId, chatId, preferences, shareLabels, ratingPolicy } =
       parsedCreateGameInput;
+    if (ratingPolicy) {
+      const { partyCharacterIds, gmCharacterId } = parsedCreateGameInput.setupConfig;
+      await assertCharactersFitRating(db, [...(partyCharacterIds ?? []), gmCharacterId], ratingPolicy.rating);
+    }
     const normalizedSpatialMapDraftOptions =
       parsedCreateGameInput.setupConfig.spatialMapDraftSize !== undefined ||
       parsedCreateGameInput.setupConfig.spatialMapTargetLocationCount !== undefined

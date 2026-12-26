@@ -144,7 +144,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
@@ -167,7 +167,7 @@ test.describe("Story Bundle GM — Positive", () => {
     try {
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
@@ -191,7 +191,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
@@ -224,7 +224,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
@@ -253,7 +253,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
@@ -300,7 +300,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
@@ -351,7 +351,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();
@@ -398,7 +398,7 @@ test.describe("Story Bundle GM — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.gmButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const modal = new StoryBundleGmStartModalPage(page);
       await modal.waitFor();

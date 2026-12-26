@@ -13,6 +13,16 @@ import { Download, FileArchive, CheckCircle, XCircle, Loader2 } from "lucide-rea
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api-client";
 import { useTranslation } from "react-i18next";
+import type { ContentRating } from "@marinara-engine/shared";
+import { StoryBundleImportRating } from "../story-bundles/StoryBundleImportRating";
+
+interface ImportResult {
+  filename: string;
+  success: boolean;
+  message: string;
+  bundleId?: string;
+  suggestedRating?: ContentRating | null;
+}
 
 interface Props {
   open: boolean;
@@ -23,19 +33,24 @@ export function ImportStoryBundleModal({ open, onClose }: Props) {
   const { t } = useTranslation();
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "done">("idle");
-  const [results, setResults] = useState<Array<{ filename: string; success: boolean; message: string }>>([]);
+  const [results, setResults] = useState<ImportResult[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const qc = useQueryClient();
 
   /** Upload a .storybundle ZIP archive via multipart to the archive endpoint. */
-  const importArchiveFile = async (file: File): Promise<{ filename: string; success: boolean; message: string }> => {
+  const importArchiveFile = async (file: File): Promise<ImportResult> => {
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const data = await api.upload<{ id?: string; name?: string }>("/story-bundles/import-archive", formData);
+      const data = await api.upload<{ id?: string; name?: string; suggestedRating?: ContentRating | null }>(
+        "/story-bundles/import-archive",
+        formData,
+      );
       return {
         filename: file.name,
         success: true,
+        bundleId: data.id,
+        suggestedRating: data.suggestedRating ?? null,
         message: t("storyBundles.importedAs", {
           name: data.name ?? "Story Bundle",
           defaultValue: "Imported “{{name}}”",
@@ -59,9 +74,7 @@ export function ImportStoryBundleModal({ open, onClose }: Props) {
     const archiveFiles = files.filter(isArchive);
     const rejectedFiles = files.filter((file) => !isArchive(file));
 
-    const nextResults: Array<{ filename: string; success: boolean; message: string }> = await Promise.all(
-      archiveFiles.map(importArchiveFile),
-    );
+    const nextResults: ImportResult[] = await Promise.all(archiveFiles.map(importArchiveFile));
     for (const file of rejectedFiles) {
       nextResults.push({
         filename: file.name,
@@ -158,7 +171,7 @@ export function ImportStoryBundleModal({ open, onClose }: Props) {
               {results.filter((result) => result.success).length} {t("storyBundles.importSucceeded", "succeeded")}{" "}
               {results.filter((result) => !result.success).length} {t("storyBundles.importFailedCount", "failed")}
             </div>
-            <div className="max-h-52 overflow-y-auto rounded-lg border border-[var(--border)]">
+            <div className="max-h-[50vh] overflow-y-auto rounded-lg border border-[var(--border)]">
               {results.map((result) => (
                 <div
                   key={`${result.filename}-${result.message}`}
@@ -169,9 +182,15 @@ export function ImportStoryBundleModal({ open, onClose }: Props) {
                   ) : (
                     <XCircle size="0.8125rem" className="mt-0.5 shrink-0 text-[var(--destructive)]" />
                   )}
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{result.filename}</div>
                     <div className="text-[var(--muted-foreground)]">{result.message}</div>
+                    {result.bundleId && (
+                      <StoryBundleImportRating
+                        bundleId={result.bundleId}
+                        suggestedRating={result.suggestedRating ?? null}
+                      />
+                    )}
                   </div>
                 </div>
               ))}

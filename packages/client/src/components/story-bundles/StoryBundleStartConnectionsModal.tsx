@@ -5,7 +5,6 @@
 // filled in, so a usual start is one click; a connection the rating rules out is never offered or kept.
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { AlertTriangle } from "lucide-react";
 import {
   contentRatingConflict,
@@ -17,12 +16,14 @@ import {
 } from "@marinara-engine/shared";
 import { useConnections } from "../../hooks/use-connections";
 import { useRatingConnectionChoices, useSaveRatingConnectionChoice } from "../../hooks/use-content-rating";
-import { useUpdateStoryBundle } from "../../hooks/use-story-bundles";
+import { useRateStoryBundle } from "../../hooks/use-story-bundles";
+import { toastError } from "../../lib/error-text";
 import { useSidecarStore } from "../../stores/sidecar.store";
 import { useStoryBundleStartStore } from "../../stores/story-bundle-start.store";
 import { Modal } from "../ui/Modal";
 import { ContentRatingBadge } from "./ContentRatingBadge";
 import { ContentRatingToggle } from "./ContentRatingToggle";
+import { StoryBundleRatingMembers, useStoryBundleRatingMembers } from "./StoryBundleRatingMembers";
 import { RatingConnectionFields, type RatingConnectionOption } from "./RatingConnectionFields";
 
 const EMPTY_CHOICE: RatingConnectionChoice = {
@@ -40,10 +41,11 @@ export function StoryBundleStartConnectionsModal() {
   const { data: choices, isFetchedAfterMount, isError } = useRatingConnectionChoices(request !== null);
   const choicesLoading = !isFetchedAfterMount && !isError;
   const saveChoice = useSaveRatingConnectionChoice();
-  const updateBundle = useUpdateStoryBundle();
+  const rateBundle = useRateStoryBundle();
   const [rating, setRating] = useState<ContentRating | null>(null);
   const [choice, setChoice] = useState<RatingConnectionChoice>(EMPTY_CHOICE);
   const [saving, setSaving] = useState(false);
+  const members = useStoryBundleRatingMembers(request?.bundleId ?? null, rating);
 
   const connections = useMemo<RatingConnectionOption[]>(() => {
     const list = ((rows ?? []) as unknown as RatingConnectionOption[]).filter((row) => isChatProvider(row.provider));
@@ -87,11 +89,16 @@ export function StoryBundleStartConnectionsModal() {
     : false;
   const defaultConflict = rating && defaultConnection ? contentRatingConflict(defaultConnection, rating) : null;
 
+  const membersReady = !members.loading && members.mismatched.length === 0;
+
   const handleStart = async () => {
-    if (!request || !rating || !choice.mainConnectionId) return;
+    if (!request || !rating || !choice.mainConnectionId || !membersReady) return;
     setSaving(true);
     try {
-      if (request.rating !== rating) await updateBundle.mutateAsync({ id: request.bundleId, rating });
+      if (request.rating !== rating || members.untagged.length > 0) {
+        const tagCharacterIds = members.untagged.map((member) => member.id);
+        await rateBundle.mutateAsync({ id: request.bundleId, rating, tagCharacterIds });
+      }
       // Remembering the choice is a convenience; failing at it must not stop the start.
       await saveChoice
         .mutateAsync({ rating, choice })
@@ -107,7 +114,7 @@ export function StoryBundleStartConnectionsModal() {
       });
     } catch (error) {
       console.error("[storyBundleStart] Could not save the rating:", error);
-      toast.error(t("contentRating.start.saveFailed"));
+      toastError(error, t("contentRating.start.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -145,6 +152,7 @@ export function StoryBundleStartConnectionsModal() {
         {rating && (
           <>
             <p className="text-xs text-[var(--muted-foreground)]">{t(`contentRating.start.hint.${rating}`)}</p>
+            <StoryBundleRatingMembers rating={rating} members={members} />
             {defaultConflict && (
               <p
                 data-testid="story-bundle-start-default-blocked"
@@ -184,7 +192,7 @@ export function StoryBundleStartConnectionsModal() {
             type="button"
             data-testid="story-bundle-start-connections-confirm"
             onClick={() => void handleStart()}
-            disabled={saving || choicesLoading || !rating || !choice.mainConnectionId}
+            disabled={saving || choicesLoading || !rating || !choice.mainConnectionId || !membersReady}
             className="rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t("contentRating.start.continue")}

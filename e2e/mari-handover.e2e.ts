@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { readFileSync } from "node:fs";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
 import { isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -99,6 +100,7 @@ async function openMariWithFixture(
   });
   expect(connection.ok(), await connection.text()).toBeTruthy();
   const connectionId = ((await connection.json()) as { id: string }).id;
+  await openSfwMariChat(request, connectionId);
   await page.setViewportSize({ width, height });
   await page.addInitScript((v) => localStorage.setItem("marinara:whats-new:seen-version", v), APP_VERSION);
   await page.route("**/sprites/mari/**", async (route) => {

@@ -51,6 +51,7 @@ import {
   type CharacterData,
   type PersonaCardSnapshot,
   type UpdateCharacterInput,
+  type ContentRating,
 } from "@marinara-engine/shared";
 import { normalizeTimestampOverrides, type TimestampOverrides } from "../import/import-timestamps.js";
 import { toPaginatedList } from "../../utils/list-pagination.js";
@@ -1549,6 +1550,18 @@ export function createCharactersStorage(db: DB) {
       });
     },
 
+    /** Tags characters as SFW or NSFW. No card revision: the tag is not part of the card. Personas have none. */
+    async setContentRating(ids: readonly string[], contentRating: ContentRating): Promise<string[]> {
+      const wanted = [...new Set(ids)].filter((id) => id !== PROFESSOR_MARI_ID);
+      if (wanted.length === 0) return [];
+      const rows = await db.select().from(characters).where(inArray(characters.id, wanted));
+      const tagged = rows.filter((row) => row.library === "character").map((row) => row.id);
+      if (tagged.length > 0) {
+        await db.update(characters).set({ contentRating }).where(inArray(characters.id, tagged));
+      }
+      return tagged;
+    },
+
     async duplicateCharacter(id: string) {
       return withAvatarFileLifecycleLock(async () => {
         const source = await this.getById(id);
@@ -1576,8 +1589,9 @@ export function createCharactersStorage(db: DB) {
           comment: source.comment ?? "",
           avatarPath: source.avatarPath,
           spriteFolderPath: source.spriteFolderPath,
-          // A copy stays in its source's library.
+          // A copy stays in its source's library and keeps its rating.
           library: source.library,
+          contentRating: source.contentRating,
           createdAt: timestamp,
           updatedAt: timestamp,
         });

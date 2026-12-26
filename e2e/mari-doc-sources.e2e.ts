@@ -10,7 +10,9 @@ test("Mari opens the cited section from saved replies and the work timeline", as
   await acquireMariThreadLock();
   let chatId: string | undefined;
   try {
-    const restart = await request.post("/api/chats/internal/professor-mari/restart?name=Guide%20links");
+    const restart = await request.post(
+      "/api/chats/internal/professor-mari/restart?contentRating=sfw&name=Guide%20links",
+    );
     expect(restart.ok()).toBeTruthy();
     chatId = (await restart.json()).id;
     const path = "docs/chats/sending-and-streaming.md";

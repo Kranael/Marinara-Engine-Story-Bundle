@@ -3,7 +3,13 @@
 // ──────────────────────────────────────────────
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api-client";
-import type { StoryBundle, CreateStoryBundleInput, UpdateStoryBundleInput } from "@marinara-engine/shared";
+import type {
+  ContentRating,
+  StoryBundle,
+  CreateStoryBundleInput,
+  UpdateStoryBundleInput,
+} from "@marinara-engine/shared";
+import { characterKeys } from "./use-characters";
 
 export const storyBundleKeys = {
   all: ["story-bundles"] as const,
@@ -32,7 +38,8 @@ export function useStoryBundle(id: string | null) {
 export function useCreateStoryBundle() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: CreateStoryBundleInput) => api.post<StoryBundle>("/story-bundles", data),
+    mutationFn: (data: CreateStoryBundleInput & { rating: ContentRating }) =>
+      api.post<StoryBundle>("/story-bundles", data),
     onSuccess: () => qc.invalidateQueries({ queryKey: storyBundleKeys.all }),
   });
 }
@@ -43,6 +50,22 @@ export function useUpdateStoryBundle() {
     mutationFn: ({ id, ...data }: UpdateStoryBundleInput & { id: string }) =>
       api.patch<StoryBundle>(`/story-bundles/${id}`, data),
     onSuccess: () => qc.invalidateQueries({ queryKey: storyBundleKeys.all }),
+  });
+}
+
+/** Rates an unrated bundle and tags the characters the user confirmed for it, all or nothing. */
+export function useRateStoryBundle() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: { id: string; rating: ContentRating; tagCharacterIds: string[] }) =>
+      api.post<StoryBundle>(`/story-bundles/${id}/rating`, data),
+    onSuccess: (bundle) => {
+      qc.setQueryData(storyBundleKeys.detail(bundle.id), bundle);
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: storyBundleKeys.all }),
+        qc.invalidateQueries({ queryKey: characterKeys.all }),
+      ]);
+    },
   });
 }
 

@@ -8,6 +8,8 @@
  *   story-bundle-import-loading
  *   story-bundle-import-results
  *   story-bundle-import-close-button
+ *   story-bundle-import-rating-{id}, story-bundle-import-rated-{id}
+ *   story-bundle-import-rating-sfw / story-bundle-import-rating-nsfw / story-bundle-import-rating-save
  */
 import { type Locator, type Page } from "@playwright/test";
 
@@ -19,6 +21,10 @@ export class ImportStoryBundleModalPage {
   readonly loadingIndicator: Locator;
   readonly results: Locator;
   readonly closeButton: Locator;
+  readonly rateSfwButton: Locator;
+  readonly rateNsfwButton: Locator;
+  readonly saveRatingButton: Locator;
+  readonly untaggedCharacters: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -28,6 +34,10 @@ export class ImportStoryBundleModalPage {
     this.loadingIndicator = page.getByTestId("story-bundle-import-loading");
     this.results = page.getByTestId("story-bundle-import-results");
     this.closeButton = page.getByTestId("story-bundle-import-close-button");
+    this.rateSfwButton = page.getByTestId("story-bundle-import-rating-sfw");
+    this.rateNsfwButton = page.getByTestId("story-bundle-import-rating-nsfw");
+    this.saveRatingButton = page.getByTestId("story-bundle-import-rating-save");
+    this.untaggedCharacters = page.getByTestId("story-bundle-rating-untagged");
   }
 
   // ── Actions ───────────────────────────────────────────────

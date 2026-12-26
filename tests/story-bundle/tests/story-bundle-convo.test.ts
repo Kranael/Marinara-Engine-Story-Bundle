@@ -157,7 +157,7 @@ test.describe("Story Bundle CONVO — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.convoButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       // The picker modal appears (never auto-starts with all characters).
       const picker = new StoryBundleConvoCharacterPickerModalPage(page);
@@ -201,7 +201,7 @@ test.describe("Story Bundle CONVO — Positive", () => {
 
       const editor = await openEditorForBundle(page, bundle.name);
       await editor.convoButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
 
       const picker = new StoryBundleConvoCharacterPickerModalPage(page);
       await picker.waitFor();

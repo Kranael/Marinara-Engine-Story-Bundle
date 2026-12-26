@@ -6,6 +6,7 @@ import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock
 import { pressGlobalSearchShortcut } from "./topbar-navigation.js";
 import { seedUIState } from "./ui-state-fixture.js";
 import { settled } from "./settle.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -87,6 +88,7 @@ async function openMariWithProvider(
   });
   expect(connection.ok(), await connection.text()).toBeTruthy();
   const connectionId = ((await connection.json()) as { id: string }).id;
+  await openSfwMariChat(request, connectionId);
   await page.route("**/api/app-settings/feature-model-connections", (route) =>
     route.fulfill({
       json: { mariConnectionId: connectionId, omnibarAsideConnectionId: null, impersonateConnectionId: null },

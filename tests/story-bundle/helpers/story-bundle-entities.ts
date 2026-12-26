@@ -13,8 +13,21 @@ export interface EntityRef {
   name: string;
 }
 
-/** Create a character via POST /api/characters. */
-export async function createCharacter(request: APIRequestContext, name: string): Promise<EntityRef> {
+/** Tag characters as SFW or NSFW via POST /api/characters/content-rating. */
+export async function rateCharacters(request: APIRequestContext, ids: string[], rating: "sfw" | "nsfw"): Promise<void> {
+  const response = await request.post("/api/characters/content-rating", { data: { ids, rating } });
+  if (!response.ok()) throw new Error(`Failed to tag characters: ${response.status()} ${await response.text()}`);
+}
+
+/**
+ * Create a character via POST /api/characters. Tagged SFW, like the bundles of the other helpers, unless the test
+ * asks for another tag or for none.
+ */
+export async function createCharacter(
+  request: APIRequestContext,
+  name: string,
+  rating: "sfw" | "nsfw" | null = "sfw",
+): Promise<EntityRef> {
   const response = await request.post("/api/characters", {
     data: { data: { name } },
   });
@@ -22,6 +35,7 @@ export async function createCharacter(request: APIRequestContext, name: string):
     throw new Error(`Failed to create character "${name}": ${response.status()} ${await response.text()}`);
   }
   const body = (await response.json()) as { id: string };
+  if (rating) await rateCharacters(request, [body.id], rating);
   return { id: body.id, name };
 }
 

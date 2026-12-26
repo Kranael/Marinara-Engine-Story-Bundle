@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   MariWorkspaceStatus,
   MariSuggestionChip,
@@ -80,6 +81,8 @@ type MariComposerProps = {
   refreshWorkspaceStatus: () => Promise<MariWorkspaceStatus>;
   attachComposerDock: (dock: HTMLFormElement | null) => (() => void) | undefined;
   attachedContext: MariWorkspaceContextItem[] | undefined;
+  /** Her SFW/NSFW mode, inside the dock so the floating composer never covers it. */
+  modeSlot: ReactNode;
   openAttachmentPicker: () => void;
   attachments: ProfessorMariAttachment[];
   canSubmitMessage: boolean;
@@ -177,6 +180,7 @@ export function MariComposer({
   refreshWorkspaceStatus,
   attachComposerDock,
   attachedContext,
+  modeSlot,
   openAttachmentPicker,
   attachments,
   canSubmitMessage,
@@ -469,6 +473,7 @@ export function MariComposer({
       }}
     >
       <MariRuntimeRecovery status={workspaceStatus} busy={isBusy} refreshStatus={refreshWorkspaceStatus} />
+      {modeSlot}
       <AnimatePresence>
         {showJumpToLatest ? (
           <motion.button

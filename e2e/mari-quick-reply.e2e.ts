@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
 import { seedUIState } from "./ui-state-fixture.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -79,9 +80,7 @@ async function setUp(page: Page, request: APIRequestContext, baseUrl: string) {
   });
   expect(connection.ok(), await connection.text()).toBeTruthy();
   const connectionId = ((await connection.json()) as { id: string }).id;
-  const thread = (await (
-    await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`)
-  ).json()) as { id: string };
+  const thread = (await (await openSfwMariChat(request, connectionId)).json()) as { id: string };
   const chat = await request.post("/api/chats", { data: { name: "Quick reply target", mode: "conversation" } });
   expect(chat.ok(), await chat.text()).toBeTruthy();
   const chatId = ((await chat.json()) as { id: string }).id;

@@ -11,6 +11,8 @@ This file is the release-notes source of truth for Marinara Engine. Reuse these 
 
 - Story Bundles have a content rating, SFW or NSFW, for the whole world. Starting a bundle asks for its main, agents and fallback connection and offers only what the rating allows: NSFW never runs on a Claude, ChatGPT or Grok subscription or Anthropic's API, SFW never on a connection billed per use. The server refuses a blocked connection before anything is saved or sent. Bundles without a rating ask for one at the next start; existing chats stay as they are until you rate them.
 - Every request of a rated chat starts with standard rules for its rating, which you can edit, plus optional lines from the bundle. `{{rating}}` and `{{isNsfw}}` are available in prompts, lorebooks and agent prompts.
+- SFW and NSFW stay apart: characters are tagged SFW or NSFW and only fit bundles and chats with the same tag, a chat's rating is final, a bundle's is fixed once it holds anything, and an imported bundle asks you for its rating.
+- Professor Mari works in SFW or NSFW mode, chosen once per chat. She sees only characters, chats and bundles with that tag.
 
 ## [2.5.4] - 2026-12-20
 

@@ -14,6 +14,11 @@ export const characters = fileTable("characters", {
    * before the column existed load as "character".
    */
   library: text("library").notNull().default("character"),
+  /**
+   * "sfw", "nsfw", or null until the user tags the card. A column and not part of `data`, so an imported card file
+   * can never bring its own tag.
+   */
+  contentRating: text("content_rating"),
   /** Pre-computed semantic embedding (JSON float[]), null until vectorized (#4768) */
   embedding: text("embedding"),
   createdAt: text("created_at").notNull(),

@@ -236,6 +236,8 @@ test("quick answer streaming keeps omnibar updates within the browser frame budg
     expect.soft(afterHover - beforeHover).toBeLessThanOrEqual(2);
     await askRow.click();
     await expect(page.locator('[data-component="GlobalOmnibar.Mari"]')).toBeVisible();
+    // A new chat asks for her mode first; the question waits for it.
+    await page.getByTestId("mari-rating-sfw").click();
     await expect(page.locator('[data-component="GlobalOmnibar.Mari"]')).toContainText("Raise", { timeout: 20_000 });
     await expect(page.locator('[data-component="GlobalOmnibar.Mari"]')).toContainText(
       "I can help with your reply length.",
@@ -312,6 +314,8 @@ test("Continue with Mari on a quick answer opens a new Mari chat named after the
       name: string;
     }>;
     expect(chats.map((chat) => chat.name)).toContain(QUESTION);
+    // A new chat asks for her mode first; the question waits for it and then goes out by itself.
+    await page.getByTestId("mari-rating-sfw").click();
     // Keep the connection alive until the workspace has answered the handoff.
     await expect(page.locator('[data-component="GlobalOmnibar.Mari"]')).toContainText(
       "I can help with your reply length.",

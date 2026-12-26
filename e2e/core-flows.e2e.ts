@@ -42,6 +42,7 @@ import { DEFAULT_MESSAGE_ACTION_PINS } from "../packages/client/src/lib/message-
 import { chooseFiles } from "./file-chooser.js";
 import { createChat as createApiChat } from "./chat-fixture.js";
 import { nextFrames, settled } from "./settle.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const TRANSPARENT_GIF_BASE64 = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 const TRANSPARENT_PNG_BASE64 =
@@ -19193,7 +19194,7 @@ test("Professor Mari creates a character when its own authorization quote omits 
     expect(connectionResponse.ok(), await connectionResponse.text()).toBeTruthy();
     connectionId = ((await connectionResponse.json()) as { id: string }).id;
 
-    const chatResponse = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const chatResponse = await openSfwMariChat(request, connectionId);
     expect(chatResponse.ok(), await chatResponse.text()).toBeTruthy();
     chatId = ((await chatResponse.json()) as { id: string }).id;
 
@@ -19350,7 +19351,7 @@ Her expression hardens slightly.
     expect(connectionResponse.ok(), await connectionResponse.text()).toBeTruthy();
     connectionId = ((await connectionResponse.json()) as { id: string }).id;
 
-    const chatResponse = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const chatResponse = await openSfwMariChat(request, connectionId);
     expect(chatResponse.ok(), await chatResponse.text()).toBeTruthy();
     chatId = ((await chatResponse.json()) as { id: string }).id;
 

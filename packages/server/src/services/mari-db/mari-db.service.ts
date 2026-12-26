@@ -16,6 +16,7 @@ import {
   readChatModelOverride,
   resolveChatConnectionOrFallback,
 } from "../generation/connection-resolution.js";
+import { visibleContentRating } from "../../platform/rating-visibility.js";
 import { createAsyncContext } from "../../platform/async-context.js";
 import {
   appendMariDbHistory,
@@ -10107,6 +10108,35 @@ export class MariDbService {
         id: PROFESSOR_MARI_ID,
         message:
           "Professor Mari's own built-in card is managed by Marinara and reset on every start, so it cannot be edited or deleted.",
+      });
+    }
+    // SFW and NSFW tags are the user's decision; hers would open one world to the other's characters.
+    for (const change of changes) {
+      if (change.table !== "characters" && change.table !== "story_bundles") continue;
+      if (!change.afterRaw) continue;
+      const key = change.table === "characters" ? "contentRating" : "rating";
+      // A character she creates in SFW mode is SFW. One from NSFW mode stays untagged: only the user can say that it
+      // is an adult.
+      if (
+        change.table === "characters" &&
+        !change.beforeRaw &&
+        change.afterRaw.library !== "persona" &&
+        visibleContentRating() === "sfw" &&
+        (change.afterRaw[key] ?? "sfw") === "sfw"
+      ) {
+        change.afterRaw = { ...change.afterRaw, [key]: "sfw" };
+        continue;
+      }
+      // A replacement is built from the card alone, so it does not name the tag; the character keeps the one it has.
+      if (change.beforeRaw && change.afterRaw[key] === undefined) {
+        change.afterRaw = { ...change.afterRaw, [key]: change.beforeRaw[key] ?? null };
+      }
+      if ((change.afterRaw[key] ?? null) === (change.beforeRaw?.[key] ?? null)) continue;
+      issues.push({
+        level: "error",
+        table: change.table,
+        id: change.id,
+        message: "The SFW/NSFW tag can only be set by the user, in the app.",
       });
     }
     // Same floor for the per-chat override: a chats-row write whose metadata

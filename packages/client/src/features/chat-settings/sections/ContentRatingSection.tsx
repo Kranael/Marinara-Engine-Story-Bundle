@@ -8,12 +8,15 @@ import {
   readChatRatingPolicy,
   type ContentRating,
 } from "@marinara-engine/shared";
+import { ContentRatingBadge } from "../../../components/story-bundles/ContentRatingBadge";
 import { ContentRatingToggle } from "../../../components/story-bundles/ContentRatingToggle";
 import {
   RatingConnectionFields,
   type RatingConnectionOption,
 } from "../../../components/story-bundles/RatingConnectionFields";
 import { useUpdateChatMetadata } from "../../../hooks/use-chats";
+import { showConfirmDialog } from "../../../lib/app-dialogs";
+import { toastError } from "../../../lib/error-text";
 import { ChatSettingsSection } from "../ChatSettingsSection";
 
 /** The chat's rating and the agents and fallback connections it brought from its start. The Model is set above. */
@@ -37,21 +40,19 @@ export function ContentRatingSection({
     : options.find((connection) => isTrueFlag((connection as { isDefault?: unknown }).isDefault));
   const conflict = policy && main ? contentRatingConflict(main, policy.rating) : null;
 
-  const changeRating = (rating: ContentRating) => {
-    // A choice the new rating rules out is dropped here; keeping it would only block the next message.
-    const keep = (id: string | null | undefined) => {
-      const connection = id ? options.find((entry) => entry.id === id) : undefined;
-      return connection && !contentRatingConflict(connection, rating) ? connection.id : null;
-    };
-    updateMeta.mutate({
-      id: chatId,
-      ...chatRatingMetadata({
-        rating,
-        agentConnectionId: keep(policy?.agentConnectionId),
-        fallbackConnectionId: keep(policy?.fallbackConnectionId),
-        note: policy?.note ?? null,
-      }),
+  // Final once set, so it asks first. The server refuses any later change.
+  const setRating = async (rating: ContentRating) => {
+    const confirmed = await showConfirmDialog({
+      title: t(`contentRating.chat.confirmTitle.${rating}`),
+      message: t("contentRating.chat.confirmMessage"),
+      confirmLabel: t("contentRating.chat.confirm"),
+      testId: "chat-content-rating-confirm",
     });
+    if (!confirmed) return;
+    updateMeta.mutate(
+      { id: chatId, ...chatRatingMetadata({ rating, agentConnectionId: null, fallbackConnectionId: null }) },
+      { onError: (error) => toastError(error, t("contentRating.chat.failed")) },
+    );
   };
 
   return (
@@ -62,13 +63,22 @@ export function ContentRatingSection({
       help={t("contentRating.chat.help")}
     >
       <div data-testid="chat-content-rating" className="space-y-3">
-        <ContentRatingToggle
-          rating={policy?.rating ?? null}
-          onChange={changeRating}
-          disabled={updateMeta.isPending}
-          testIdPrefix="chat-content-rating"
-        />
-        {!policy && <p className="text-[0.6875rem] text-foreground/50">{t("contentRating.chat.unrated")}</p>}
+        {policy ? (
+          <div className="flex items-center gap-2">
+            <ContentRatingBadge rating={policy.rating} testId="chat-content-rating-final" />
+            <p className="text-[0.6875rem] text-foreground/50">{t("contentRating.chat.final")}</p>
+          </div>
+        ) : (
+          <>
+            <ContentRatingToggle
+              rating={null}
+              onChange={(rating) => void setRating(rating)}
+              disabled={updateMeta.isPending}
+              testIdPrefix="chat-content-rating"
+            />
+            <p className="text-[0.6875rem] text-foreground/50">{t("contentRating.chat.unrated")}</p>
+          </>
+        )}
         {conflict && (
           <p
             data-testid="chat-content-rating-conflict"

@@ -1,4 +1,11 @@
-import { type Chat, type ChatMode, type AutoActiveCharactersMode, type CardOnboarding } from "@marinara-engine/shared";
+import {
+  characterRatingRejection,
+  type Chat,
+  type ChatMode,
+  type AutoActiveCharactersMode,
+  type CardOnboarding,
+  type ContentRating,
+} from "@marinara-engine/shared";
 import {
   type CastCardLike,
   type CastCharacter,
@@ -8,7 +15,7 @@ import {
 import { useUpdateChat, useUpdateChatMetadata } from "../../../hooks/use-chats";
 import { useTranslation as useUiTranslation, useTranslation } from "react-i18next";
 import { showAlertDialog } from "../../../lib/app-dialogs";
-import { useState, useRef } from "react";
+import { useMemo, useState, useRef } from "react";
 import { useTouchFolderDrag } from "../../../hooks/use-touch-folder-drag";
 import { insertLibraryItems } from "../../../lib/library-order";
 import { Users, Pin, EyeOff, Eye, UserPlus, Pencil, Trash2, Plus } from "lucide-react";
@@ -21,6 +28,8 @@ import type { CharacterDisplayInfo } from "../../../lib/character-display";
 
 interface CharactersSectionProps {
   chat: Chat;
+  /** The chat's rating, or null for an unrated chat, which takes any character. */
+  rating: ContentRating | null;
   chatMode: ChatMode;
   characters: CastCharacter[];
   chatCharIds: string[];
@@ -53,6 +62,7 @@ interface CharactersSectionProps {
 
 export function CharactersSection({
   chat,
+  rating,
   chatMode,
   characters,
   chatCharIds,
@@ -130,6 +140,19 @@ export function CharactersSection({
   });
 
   const addCharBtnRef = useRef<HTMLButtonElement>(null);
+  // A rated chat takes only characters with its own tag; the server refuses the rest.
+  const excludedIds = useMemo(
+    () =>
+      rating
+        ? [
+            ...PICKER_EXCLUDED_IDS,
+            ...characters
+              .filter((c) => !chatCharIds.includes(c.id) && characterRatingRejection(c.contentRating, rating))
+              .map((c) => c.id),
+          ]
+        : PICKER_EXCLUDED_IDS,
+    [characters, chatCharIds, rating],
+  );
   return (
     <ChatSettingsSection
       id={`${chatMode}-characters`}
@@ -297,7 +320,7 @@ export function CharactersSection({
         anchorRef={addCharBtnRef}
         value={chatCharIds}
         onChange={toggleChangedCharacter}
-        exclude={PICKER_EXCLUDED_IDS}
+        exclude={excludedIds}
         busy={updateChat.isPending || roomRosterPending}
         badge={(id) =>
           onboardingByCharacterId.has(id) ? (

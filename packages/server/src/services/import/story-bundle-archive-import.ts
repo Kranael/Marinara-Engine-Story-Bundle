@@ -26,6 +26,7 @@ import { serializeBundle } from "../../routes/story-bundles.routes.js";
 import {
   BUNDLE_MANIFEST_FORMAT,
   isContentRating,
+  type ContentRating,
   type BundleManifest,
   type StoryBundle,
   type StoryBundleScenario,
@@ -184,6 +185,8 @@ async function moveDirectoryContents(src: string, dest: string): Promise<void> {
 
 export interface BootstrapBundleResult {
   bundle: StoryBundle;
+  /** What the file says about itself. Only offered: the user decides, and the bundle stays unrated until then. */
+  suggestedRating: ContentRating | null;
 }
 
 /**
@@ -325,14 +328,17 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
       agentIds: manifest.agents.map((agent) => agent.id),
       scenarios,
       partyCharacterIds,
-      rating: isContentRating(manifest.rating) ? manifest.rating : null,
       ratingNote: typeof manifest.ratingNote === "string" ? manifest.ratingNote.slice(0, 4000) : "",
-      gameConfig: manifest.gameConfig,
+      // Without its rating, which the storage would otherwise take over as the bundle's own.
+      gameConfig: manifest.gameConfig ? { ...manifest.gameConfig, rating: "sfw" } : manifest.gameConfig,
       gameAssetSelection: manifest.assetSelection,
     });
     if (!created) throw new Error("Failed to create the imported story bundle");
 
-    return { bundle: serializeBundle(created as unknown as Record<string, unknown>) };
+    return {
+      bundle: serializeBundle(created as unknown as Record<string, unknown>),
+      suggestedRating: isContentRating(manifest.rating) ? manifest.rating : null,
+    };
   } finally {
     await cleanup();
   }

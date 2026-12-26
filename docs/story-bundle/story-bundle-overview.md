@@ -113,12 +113,27 @@ Every bundle is rated **SFW** or **NSFW**. The rating decides two things for eve
   **Edit the NSFW rules** changes that text for all worlds with the rating; **Extra rules for this world** adds lines
   for one bundle.
 
-A badge shows the rating in the panel, the gallery, and on the chats started from the bundle. The gallery can filter
-by it. Bundles saved before ratings existed show **Not rated** and ask for one at the next start, unless their GM
-Settings already said NSFW.
+You choose the rating when you create the bundle. It can change only while the bundle has no characters, lorebooks or
+scenarios. A badge shows it in the panel, the gallery, and on the chats started from the bundle, and the gallery can
+filter by it.
+
+**Characters carry the same tag.** A character is SFW or NSFW, and only characters with the bundle's tag can be added.
+Set the tag in the character's details, or select several characters in the library and choose **SFW** or **NSFW**.
+The tag says which worlds a character belongs to: an adult can be SFW too, while a minor or an unclear age is always
+SFW. A character without a tag fits no rated world. Personas have no tag.
+
+**Bundles from a file have no rating until you choose one.** After an import you see what the file calls itself, but
+you decide, and the characters listed there get the same tag. Older bundles without a rating ask at their next start.
+
+**Lorebooks have no tag yet.** Don't put an explicit lorebook into an SFW bundle: its text would go to your
+subscription.
 
 In prompts, lorebooks and agent prompts, `{{rating}}` is `sfw` or `nsfw` and `{{isNsfw}}` is `true` or `false`, for
 example `{{#if isNsfw}}…{{/if}}`.
+
+**Professor Mari works in one mode per chat.** Choose SFW or NSFW before your first message. She then finds only
+characters, chats and bundles with that tag, and uses only connections the mode allows. A line above the message box
+counts what is hidden from her. To switch, start a new chat with her. Lorebooks and personas are visible in both modes.
 
 ### Description tab
 
@@ -212,8 +227,9 @@ Each start first asks which connections the world runs on: **Main model**, **Age
 one fails**. Only connections the rating allows are offered, and your last choice for that rating is filled in. The
 choice belongs to the new chat; your global agent and fallback settings stay as they are and are not used by it.
 
-You can change it later under **Content rating** in the chat's settings. If the chat's model no longer fits the
-rating, sending stops before anything is saved or sent, and a message names the connection.
+A chat keeps its rating for good; start a new chat for another one. The agents and fallback connections can change under
+**Content rating** in the chat's settings. If the chat's model or a character no longer fits the
+rating, sending stops before anything is saved or sent, and a message says why.
 
 ### Start a roleplay (RP)
 

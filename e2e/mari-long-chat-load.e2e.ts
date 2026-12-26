@@ -58,7 +58,7 @@ test("a long Mari chat stays light under the RGB accent and while you type", asy
   test.skip(!testInfo.project.name.includes("desktop"), "The browser work is the same on mobile.");
   test.setTimeout(90_000);
 
-  const restart = await request.post("/api/chats/internal/professor-mari/restart?name=Long%20thread");
+  const restart = await request.post("/api/chats/internal/professor-mari/restart?contentRating=sfw&name=Long%20thread");
   expect(restart.ok(), await restart.text()).toBeTruthy();
   const chatId = ((await restart.json()) as { id: string }).id;
   // A failed run in an earlier spec leaves the server's last error, which shows her "broken" in every chat and
@@ -389,7 +389,9 @@ test("a change that waits on you is brought into view in a chat you switched to"
   const chats: string[] = [];
   try {
     for (const name of ["Other thread", "First thread"]) {
-      const restart = await request.post(`/api/chats/internal/professor-mari/restart?name=${encodeURIComponent(name)}`);
+      const restart = await request.post(
+        `/api/chats/internal/professor-mari/restart?contentRating=sfw&name=${encodeURIComponent(name)}`,
+      );
       expect(restart.ok(), await restart.text()).toBeTruthy();
       const id = ((await restart.json()) as { id: string }).id;
       chats.push(id);

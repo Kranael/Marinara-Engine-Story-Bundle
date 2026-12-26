@@ -8,11 +8,14 @@ import { ContentRatingToggle } from "./ContentRatingToggle";
 export function StoryBundleRatingForm({
   rating,
   onRatingChange,
+  locked,
   note,
   onNoteChange,
 }: {
   rating: ContentRating | null;
   onRatingChange: (rating: ContentRating) => void;
+  /** The bundle holds something, so its rating can no longer change. */
+  locked: boolean;
   note: string;
   onNoteChange: (note: string) => void;
 }) {
@@ -25,10 +28,23 @@ export function StoryBundleRatingForm({
     >
       <div className="space-y-1.5">
         <h4 className="text-xs font-semibold text-[var(--foreground)]">{t("contentRating.label")}</h4>
-        <ContentRatingToggle rating={rating} onChange={onRatingChange} testIdPrefix="story-bundle-editor-rating" />
+        <ContentRatingToggle
+          rating={rating}
+          onChange={onRatingChange}
+          disabled={locked}
+          testIdPrefix="story-bundle-editor-rating"
+        />
         <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
           {t(rating ? `contentRating.editor.hint.${rating}` : "contentRating.editor.hint.unrated")}
         </p>
+        {locked && (
+          <p
+            data-testid="story-bundle-editor-rating-locked"
+            className="text-[0.6875rem] text-[var(--muted-foreground)]"
+          >
+            {t("contentRating.editor.locked")}
+          </p>
+        )}
         {rating && (
           <button
             type="button"

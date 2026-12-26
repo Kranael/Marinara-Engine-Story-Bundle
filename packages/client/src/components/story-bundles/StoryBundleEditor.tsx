@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -116,7 +117,13 @@ export function StoryBundleEditor() {
 
   const characters = useMemo(
     () =>
-      (allCharacters ?? []) as Array<{ id: string; data: unknown; comment?: string | null; avatarPath: string | null }>,
+      (allCharacters ?? []) as Array<{
+        id: string;
+        data: unknown;
+        comment?: string | null;
+        avatarPath: string | null;
+        contentRating?: string | null;
+      }>,
     [allCharacters],
   );
 
@@ -318,6 +325,12 @@ export function StoryBundleEditor() {
   const scenariosDirty = bundle ? JSON.stringify(scenarios) !== JSON.stringify(bundle.scenarios ?? []) : false;
   const avatarCropDirty = bundle ? JSON.stringify(avatarCrop) !== JSON.stringify(bundle.avatarCrop ?? null) : false;
   const gameConfigDirty = bundle ? JSON.stringify(gameConfig) !== JSON.stringify(bundle.gameConfig ?? null) : false;
+  // The server's rule: a saved rating stays while the saved bundle holds anything. An unrated one is rated at its start.
+  const holdsAnything = (
+    value: { characterIds?: string[]; lorebookIds?: string[]; scenarios?: unknown[] } | undefined,
+  ) => !!value && [value.characterIds, value.lorebookIds, value.scenarios].some((list) => (list?.length ?? 0) > 0);
+  const ratingLocked =
+    !!bundle?.rating && (holdsAnything(bundle) || holdsAnything({ characterIds, lorebookIds, scenarios }));
   const ratingDirty = bundle ? rating !== (bundle.rating ?? null) : false;
   const ratingNoteDirty = bundle ? ratingNote !== (bundle.ratingNote ?? "") : false;
   const isDirty =
@@ -391,8 +404,8 @@ export function StoryBundleEditor() {
       if (gameConfigDirty) payload.gameConfig = gameConfig;
       await updateMutation.mutateAsync({ id: storyBundleDetailId, ...payload });
       toast.success(t("storyBundles.saveSuccess", "Story bundle saved."));
-    } catch {
-      toast.error(t("storyBundles.saveFailed", "Failed to save the story bundle."));
+    } catch (error) {
+      toastError(error, t("storyBundles.saveFailed", "Failed to save the story bundle."));
     } finally {
       setSaving(false);
     }
@@ -798,6 +811,7 @@ export function StoryBundleEditor() {
                 <StoryBundleRatingForm
                   rating={rating}
                   onRatingChange={setRating}
+                  locked={ratingLocked}
                   note={ratingNote}
                   onNoteChange={setRatingNote}
                 />
@@ -829,6 +843,7 @@ export function StoryBundleEditor() {
 
             {activeTab === "characters" && (
               <StoryBundleCharacters
+                rating={rating}
                 characterIds={characterIds}
                 onCharacterIdsChange={setCharacterIds}
                 partyCharacterIds={partyCharacterIds}

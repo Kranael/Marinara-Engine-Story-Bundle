@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
 import { ONE_THEME, isolateSyncedUISettings, seedUIState, prepareApp } from "./ui-state-fixture.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -104,7 +105,7 @@ test("Ctrl+J in a chat with existing Mari history appends the arrival instead of
     expect(connection.ok(), await connection.text()).toBeTruthy();
     connectionId = ((await connection.json()) as { id: string }).id;
 
-    const mariChat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const mariChat = await openSfwMariChat(request, connectionId);
     expect(mariChat.ok(), await mariChat.text()).toBeTruthy();
     mariChatId = ((await mariChat.json()) as { id: string }).id;
     // One real completed turn, so her own chat is non-empty before the arrival door opens.
@@ -216,7 +217,7 @@ test("mobile: Ctrl+J in a chat with existing Mari history appends the arrival", 
     expect(connection.ok(), await connection.text()).toBeTruthy();
     connectionId = ((await connection.json()) as { id: string }).id;
 
-    const mariChat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const mariChat = await openSfwMariChat(request, connectionId);
     mariChatId = ((await mariChat.json()) as { id: string }).id;
     const prompted = await request.post("/api/professor-mari/workspace/prompt", {
       data: { chatId: mariChatId, connectionId, message: "Hello Mari" },
@@ -285,7 +286,7 @@ for (const theme of ONE_THEME) {
       });
       expect(connection.ok(), await connection.text()).toBeTruthy();
       connectionId = ((await connection.json()) as { id: string }).id;
-      const mariChat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+      const mariChat = await openSfwMariChat(request, connectionId);
       mariChatId = ((await mariChat.json()) as { id: string }).id;
       const prompted = await request.post("/api/professor-mari/workspace/prompt", {
         data: { chatId: mariChatId, connectionId, message: "Hello Mari" },
@@ -461,7 +462,7 @@ test("an arrival during a run waits until the finished run has been shown", asyn
     expect(connection.ok(), await connection.text()).toBeTruthy();
     connectionId = ((await connection.json()) as { id: string }).id;
 
-    const general = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const general = await openSfwMariChat(request, connectionId);
     const generalId = ((await general.json()) as { id: string }).id;
     mariChatIds.push(generalId);
     // A first message, so the restart below cannot reuse this thread as an empty one.
@@ -476,7 +477,7 @@ test("an arrival during a run waits until the finished run has been shown", asyn
     chatId = ((await chat.json()) as { id: string }).id;
     // That chat's own thread, with one earlier exchange in it.
     const keyed = await request.post(
-      `/api/chats/internal/professor-mari/restart?connectionId=${connectionId}&contextKey=chat:${chatId}&contextLabel=Arrival%20during%20run%20chat`,
+      `/api/chats/internal/professor-mari/restart?contentRating=sfw&connectionId=${connectionId}&contextKey=chat:${chatId}&contextLabel=Arrival%20during%20run%20chat`,
     );
     expect(keyed.ok(), await keyed.text()).toBeTruthy();
     const keyedId = ((await keyed.json()) as { id: string }).id;

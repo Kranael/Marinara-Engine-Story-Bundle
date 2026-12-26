@@ -74,7 +74,7 @@ test.describe("Story Bundle Editor Save — Positive", () => {
     const home = new HomePage(page);
     const panel = new StoryBundlesPanelPage(page);
 
-    const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title);
+    const bundle = await importStoryBundleFixture(page, path.join(DATA_DIR, "empty.json"), test.info().title, null);
 
     try {
       await base.goto();

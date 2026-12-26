@@ -5,6 +5,7 @@ import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock
 import { ONE_THEME, isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
 import { chooseFiles } from "./file-chooser.js";
 import { settled } from "./settle.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const APP_VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -137,7 +138,7 @@ async function withFixtureProvider(request: APIRequestContext, run: (bodies: str
     });
     expect(connection.ok(), await connection.text()).toBeTruthy();
     connectionId = ((await connection.json()) as { id: string }).id;
-    const mariChat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const mariChat = await openSfwMariChat(request, connectionId);
     expect(mariChat.ok(), await mariChat.text()).toBeTruthy();
 
     await run(bodies);
@@ -325,9 +326,11 @@ for (const theme of ONE_THEME)
 
 test("a file still reading when her window closes shows, and holds Send, when she opens again", async ({
   page,
+  request,
 }, testInfo) => {
   test.skip(!testInfo.project.name.includes("desktop"), "The reading state is the same on phones.");
   test.setTimeout(60_000);
+  await openSfwMariChat(request);
   await holdSlowRead(page);
   await openApp(page);
   await openMari(page);

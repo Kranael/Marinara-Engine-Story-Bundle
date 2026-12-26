@@ -8,6 +8,10 @@ import {
   parseLorebookWriterOrder,
   partialInput,
   personaStatBarSchema,
+  CHAT_CONTENT_RATING_KEY,
+  changesChatRating,
+  isContentRating,
+  readChatRatingPolicy,
 } from "@marinara-engine/shared";
 import {
   cleanupDeletedMessagesInfluences,
@@ -19,6 +23,11 @@ import {
 import { parseJsonRecord } from "../utils/large-json.js";
 import { chatResourceRequestOptions } from "./chat-request-validation.js";
 import { logger } from "../lib/logger.js";
+import {
+  assertCharactersFitRating,
+  chatCharacterIds,
+  ContentRatingRejectedError,
+} from "../services/generation/content-rating-characters.js";
 import { sleep } from "../utils/sleep.js";
 import { prepareJsonResponse } from "../platform/compress-json.js";
 import { requirePrivilegedAccess } from "../middleware/privileged-gate.js";
@@ -608,6 +617,9 @@ export async function chatsRoutes(app: FastifyInstance) {
     if (input.mode === "game" && !(await isGamePlayerCard(app.db, chatPlayerCardId(input)))) {
       return reply.status(400).send({ error: "Only a card from Personas can be the Game player." });
     }
+    if (ratingPolicy) {
+      await assertCharactersFitRating(app.db, [...input.characterIds, input.personaCharacterId], ratingPolicy.rating);
+    }
     const body = req.body as Record<string, unknown>;
     let chat = await storage.create(
       input,
@@ -976,6 +988,15 @@ export async function chatsRoutes(app: FastifyInstance) {
     const chat = await storage.getById(req.params.id);
     if (!chat) return notFound(reply, "Chat not found");
     const incoming = req.body as Record<string, unknown>;
+    const storedMetadata = parseChatMetadata(chat.metadata);
+    if (changesChatRating(storedMetadata, incoming)) {
+      throw new ContentRatingRejectedError("chat_final", readChatRatingPolicy(storedMetadata)?.rating ?? null);
+    }
+    // Rating a chat that has none yet: its characters must already belong there.
+    const newRating = storedMetadata[CHAT_CONTENT_RATING_KEY] === undefined && incoming[CHAT_CONTENT_RATING_KEY];
+    if (isContentRating(newRating)) {
+      await assertCharactersFitRating(app.db, chatCharacterIds(chat, storedMetadata), newRating);
+    }
     // The mask (or nothing) keeps a saved DeepL key or webhook, "" clears it, a new value replaces it; the
     // chat storage encrypts it on write.
     // A settings profile named in the patch (Chat Setup, applying a profile) sends its own masked key or webhook.

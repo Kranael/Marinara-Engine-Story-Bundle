@@ -59,7 +59,7 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
 
       await editor.playButton.click();
 
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       const scenarioCard = page.getByTestId("story-bundle-rp-scenario-tavern-start");
@@ -96,7 +96,7 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
 
       await editor.playButton.click();
 
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       const customButton = page.getByTestId("story-bundle-rp-custom-scenario-button");
@@ -137,7 +137,7 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
 
       await editor.playButton.click();
 
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       const scenarioCard = page.getByTestId("story-bundle-rp-scenario-cancel-start");
@@ -172,7 +172,7 @@ test.describe("Story Bundle Play — Scenario First Message", () => {
 
       await editor.playButton.click();
 
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
       const wizardCancel = page.getByTestId("story-bundle-rp-wizard-cancel");
       await expect(wizardCancel).toBeVisible();
       await wizardCancel.click();

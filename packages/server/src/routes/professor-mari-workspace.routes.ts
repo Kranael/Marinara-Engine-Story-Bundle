@@ -37,6 +37,9 @@ import {
   readStoredMariSkillGate,
   readStoredMariContextDepth,
 } from "../services/professor-mari/workspace-agent.service.js";
+import { isContentRating, readChatRatingPolicy } from "@marinara-engine/shared";
+import { parseChatMetadata } from "../services/chats/chat-records.js";
+import { countHiddenFromMari, isHomeProfessorMariChat } from "../services/professor-mari/home-chats.js";
 import { createAppSettingsStorage } from "../services/storage/app-settings.storage.js";
 import { createChatsStorage } from "../services/storage/chats.storage.js";
 import { getProfessorMariWorkspaceService } from "../services/professor-mari/workspace-agent.service.js";
@@ -392,9 +395,19 @@ export async function professorMariWorkspaceRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  app.get<{ Querystring: { rating?: string } }>("/hidden-by-rating", async (req, reply) => {
+    if (!isContentRating(req.query.rating)) return reply.status(400).send({ error: "Choose SFW or NSFW" });
+    return countHiddenFromMari(app.db, req.query.rating);
+  });
+
   app.post("/prompt", async (req, reply) => {
     if (!privileged(req, reply)) return;
     const body = professorMariPromptSchema.parse(req.body);
+    // Without a mode nothing says what she may read or which connection fits. An old chat without one stays readable.
+    const mariChat = await createChatsStorage(app.db).getById(body.chatId);
+    if (mariChat && isHomeProfessorMariChat(mariChat) && !readChatRatingPolicy(parseChatMetadata(mariChat.metadata))) {
+      return reply.status(409).send({ error: "Choose SFW or NSFW for this Professor Mari chat first." });
+    }
     const service = getProfessorMariWorkspaceService(app);
     startSseReply(reply, { "X-Accel-Buffering": "no" });
     reply.raw.flushHeaders?.();

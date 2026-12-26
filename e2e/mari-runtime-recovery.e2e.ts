@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture.js";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version as string;
 
@@ -47,6 +48,7 @@ for (const width of [390, 768, 1440]) {
       });
       expect(response.ok()).toBe(true);
       connectionId = ((await response.json()) as { id: string }).id;
+      await openSfwMariChat(request, connectionId);
       await request.put("/api/professor-mari/workspace/runtime", { data: { runtime: "pi" } });
       await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
       await page.setViewportSize({ width, height: 900 });

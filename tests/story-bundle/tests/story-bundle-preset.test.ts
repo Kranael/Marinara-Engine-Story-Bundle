@@ -116,7 +116,7 @@ test.describe("Story Bundle Presets — Positive", () => {
     // (no full wizard). The modal uses a generic role="dialog" since
     // ChoiceSelectionModal does not expose dedicated data-testid attributes.
     await editor.playButton.click();
-    await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+    await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
     await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
     // The "Configure Preset Variables" dialog should appear directly
@@ -183,7 +183,7 @@ test.describe("Story Bundle Presets — Positive", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
       // The "Configure Preset Variables" dialog should appear directly
@@ -246,7 +246,7 @@ test.describe("Story Bundle Presets — Positive", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
       await page.getByTestId("story-bundle-rp-wizard-confirm").click();
 
       // The "Configure Preset Variables" dialog should appear directly
@@ -327,7 +327,7 @@ test.describe("Story Bundle Presets — Positive", () => {
       await panel.clickRow(bundle.name);
       await editor.waitFor();
       await editor.playButton.click();
-      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name, "sfw");
+      await new StoryBundleStartConnectionsModalPage(page).start(startConnection.name);
       await page.getByTestId("story-bundle-rp-wizard-next").click();
 
       // Step 1: the scenario pick dialog appears first.

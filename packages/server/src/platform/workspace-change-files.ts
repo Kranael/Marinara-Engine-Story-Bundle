@@ -8,7 +8,9 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "no
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { MariDependencyTarget } from "@marinara-engine/shared";
+import { getDataDir, getFileStorageDir } from "../config/runtime-config.js";
 import { getMariPendingDir } from "./mari-pending-files.js";
+import { visibleContentRating } from "./rating-visibility.js";
 import {
   fileSystemName,
   isServerSecretName,
@@ -108,6 +110,16 @@ export function isProtectedDataPath(dataDir: string, absolutePath: string): bool
   if (target.length < base.length || base.some((part, index) => part !== target[index])) return false;
   const rest = target.slice(base.length).join("/");
   return !MARI_WRITABLE_DATA_FOLDERS.some((folder) => rest.startsWith(`${folder}/`));
+}
+
+/** Saved data in a run limited to one rating: read through the app only, which leaves the other rating out. */
+export function isHiddenDataPath(absolutePath: string): boolean {
+  if (!visibleContentRating()) return false;
+  const real = (path: string) => (existsSync(path) ? realpathSync(path) : resolve(path));
+  const roots = [getDataDir(), getFileStorageDir()].map(real);
+  return [resolve(absolutePath), real(absolutePath)].some((path) =>
+    roots.some((root) => isProtectedDataPath(root, path)),
+  );
 }
 
 /**

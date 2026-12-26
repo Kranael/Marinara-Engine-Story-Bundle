@@ -4,6 +4,7 @@ import { useTranslation as useUiTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { mariPatchFieldId, type CardLibrary, type CharacterData } from "@marinara-engine/shared";
 import { copyToClipboard } from "../../lib/utils";
+import { CharacterRatingField } from "../characters/CharacterRatingField";
 import { MariFieldReview } from "../characters/MariFieldReview";
 import { SettingsSwitch } from "../panels/settings/SettingControls";
 import { HelpTooltip } from "../ui/HelpTooltip";
@@ -96,6 +97,8 @@ export function CardDetailsSection({
               </button>
             </div>
           )}
+
+          {library === "character" && cardId && <CharacterRatingField characterId={cardId} />}
 
           <div className="space-y-1.5" data-mari-field={versionField ?? undefined}>
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">

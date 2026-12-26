@@ -1,3 +1,5 @@
+import type { ContentRating } from "../utils/content-rating.js";
+
 export type CharacterCatalogEntry = {
   id: string;
   name: string;
@@ -8,6 +10,8 @@ export type CharacterCatalogEntry = {
   version: string;
   tags: string[];
   favorite: boolean;
+  /** The user's SFW/NSFW tag; null until the character is tagged. */
+  contentRating: ContentRating | null;
   summary: string;
   explicitSummary: string;
   description: string;

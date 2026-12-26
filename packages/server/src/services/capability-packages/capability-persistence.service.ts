@@ -20,6 +20,7 @@ import {
   type SpatialContextSnapshot,
   type SpatialSnapshotSource,
   chatPlayerCardId,
+  keepChatRating,
   normalizeChatSummaryEntries,
 } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
@@ -176,7 +177,8 @@ async function writeCapabilityChatMetadata(
   metadata: Record<string, unknown>,
   write: (metadata: Record<string, unknown>) => PromiseLike<unknown>,
 ) {
-  const next = { ...metadata };
+  // A package may replace the whole blob, but never the chat's rating.
+  const next = keepChatRating(parseMetadata(previous), { ...metadata });
   const incoming = takeSummaryEntries(next);
   const left = previous === undefined ? undefined : takeSummaryEntries({ ...(parseMetadata(previous) ?? {}) });
   await withNewGlobalGalleryCapabilityReferences(transaction, previous, next, () => write(next));

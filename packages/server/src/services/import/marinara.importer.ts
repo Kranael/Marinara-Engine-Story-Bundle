@@ -1523,7 +1523,8 @@ async function importStoryBundle(data: unknown, db: DB) {
     presetIds: finalPresetIds,
     agentIds: finalAgentIds,
     scenarios: finalScenarios,
-    rating: isContentRating(d.rating) ? d.rating : null,
+    // The file's rating is only offered below: the user decides, and the bundle stays unrated until then.
+    rating: null,
   });
   if (!result) {
     return { success: false, type: "marinara_story_bundle" as const, error: "Failed to create story bundle" };
@@ -1549,6 +1550,7 @@ async function importStoryBundle(data: unknown, db: DB) {
     type: "marinara_story_bundle" as const,
     id: importedId,
     name,
+    suggestedRating: isContentRating(d.rating) ? d.rating : null,
     embeddedImported,
     embeddedSkipped,
     missingAgents,

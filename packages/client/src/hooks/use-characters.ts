@@ -48,7 +48,7 @@ import {
   type TrackerCardColorConfig,
 } from "@marinara-engine/shared";
 import type { CustomTagPatch } from "../lib/custom-emoji";
-import type { GalleryTagKind } from "@marinara-engine/shared";
+import type { ContentRating, GalleryTagKind } from "@marinara-engine/shared";
 import { galleryImageUploadForm, type GalleryImageUploadInput } from "../lib/gallery-image-upload";
 import { commitFolderParent, withPendingParents, type PendingFolderMove } from "../lib/folder-tree";
 import { readBlobAsDataUrl } from "../lib/read-file";
@@ -229,6 +229,7 @@ function catalogEntryToCharacterRow(entry: CharacterCatalogSummaryEntry) {
   return {
     id: entry.id,
     comment: entry.comment,
+    contentRating: entry.contentRating,
     avatarPath: entry.avatarPath,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
@@ -1674,6 +1675,16 @@ export function useDeletePersonaGroup() {
 }
 
 // Library maintenance: bulk tags
+
+/** Sets the SFW/NSFW tag of one or many characters. */
+export function useRateCharacters() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { ids: string[]; rating: ContentRating }) =>
+      api.post<{ updatedIds: string[] }>("/characters/content-rating", input),
+    onSettled: () => qc.invalidateQueries({ queryKey: characterKeys.all }),
+  });
+}
 
 export function useBulkEditCharacterTags() {
   const qc = useQueryClient();

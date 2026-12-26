@@ -23,6 +23,25 @@ export const CHAT_RATING_NOTE_KEY = "contentRatingNote";
 export const CONTENT_RATING_CONFLICTS = ["nsfw_subscription", "nsfw_anthropic", "sfw_pay_per_use"] as const;
 export type ContentRatingConflict = (typeof CONTENT_RATING_CONFLICTS)[number];
 
+/** Why a change that would mix SFW and NSFW was turned down. */
+export const CONTENT_RATING_REJECTIONS = [
+  "chat_final",
+  "bundle_final",
+  "bundle_unrated",
+  "character_untagged",
+  "character_mismatch",
+] as const;
+export type ContentRatingRejection = (typeof CONTENT_RATING_REJECTIONS)[number];
+
+/** Whether a character may be used in a world with this rating. One without a tag fits nowhere until it is tagged. */
+export function characterRatingRejection(
+  characterRating: unknown,
+  rating: ContentRating,
+): "character_untagged" | "character_mismatch" | null {
+  if (!isContentRating(characterRating)) return "character_untagged";
+  return characterRating === rating ? null : "character_mismatch";
+}
+
 /** The fields of a connection the rule reads. */
 export interface RatedConnection {
   id?: string | null;
@@ -100,6 +119,33 @@ export function connectionsForContentRating<T extends RatedConnection>(
 ): T[] {
   return connections.filter(
     (connection) => isChatProvider(connection.provider) && contentRatingConflict(connection, rating) === null,
+  );
+}
+
+/**
+ * The metadata to store for a chat. A chat's rating is final once set: its history was written under it, and turning
+ * an NSFW chat into an SFW one would send that history to a subscription. Every metadata write goes through here.
+ */
+export function keepChatRating<T extends Record<string, unknown>>(
+  stored: Record<string, unknown> | null | undefined,
+  next: T,
+): T {
+  const rating = stored?.[CHAT_CONTENT_RATING_KEY];
+  return isContentRating(rating) && next[CHAT_CONTENT_RATING_KEY] !== rating
+    ? { ...next, [CHAT_CONTENT_RATING_KEY]: rating }
+    : next;
+}
+
+/** Whether a metadata patch asks for another rating than the chat already has. */
+export function changesChatRating(
+  stored: Record<string, unknown> | null | undefined,
+  patch: Record<string, unknown>,
+): boolean {
+  const rating = stored?.[CHAT_CONTENT_RATING_KEY];
+  return (
+    isContentRating(rating) &&
+    Object.hasOwn(patch, CHAT_CONTENT_RATING_KEY) &&
+    patch[CHAT_CONTENT_RATING_KEY] !== rating
   );
 }
 

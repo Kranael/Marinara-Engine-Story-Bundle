@@ -39,6 +39,10 @@ function describeAppError(info: AppErrorInfo): DescribedError {
         message: i18n.t(`errors.generationTimeout.${info.params.task}`, { duration: duration(info.params.seconds) }),
         ...(info.params.setting ? { openSetting: openRequestTimeouts } : {}),
       };
+    case "content_rating_rejected": {
+      const { reason, names, rating } = info.params;
+      return { message: i18n.t(`contentRating.rejected.${reason}${rating ? `.${rating}` : ""}`, { names }) };
+    }
     case "content_rating_connection_blocked":
       return { message: i18n.t(`contentRating.blocked.${info.params.conflict}`, { name: info.params.connection }) };
   }

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
+import { openSfwMariChat } from "./mari-mode.js";
 
 // These scripted providers return the Classic JSON-frame protocol. The runtime is shared server state, so the
 // switch happens under the lock every runtime-switching Mari spec takes.
@@ -75,7 +76,7 @@ test("Mari Decision authoring waits for the setup answer and preserves it across
     });
     expect(connection.ok(), await connection.text()).toBeTruthy();
     connectionId = ((await connection.json()) as { id: string }).id;
-    const chat = await request.get(`/api/chats/internal/professor-mari?connectionId=${connectionId}`);
+    const chat = await openSfwMariChat(request, connectionId);
     chatId = ((await chat.json()) as { id: string }).id;
     const run = async (message: string) => {
       const result = await request.post("/api/professor-mari/workspace/prompt", {

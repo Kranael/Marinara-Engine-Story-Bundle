@@ -2,9 +2,17 @@
 import { logger } from "../../lib/logger.js";
 import { getMariDbService } from "../mari-db/mari-db.service.js";
 import { deletePendingForChat } from "./workspace-pending-store.js";
-import { PROFESSOR_MARI_ID } from "@marinara-engine/shared";
+import {
+  chatRatingMetadata,
+  isContentRating,
+  PROFESSOR_MARI_ID,
+  readChatRatingPolicy,
+  type ContentRating,
+} from "@marinara-engine/shared";
 import { ChatRequestError } from "../chats/chat-request-error.js";
 import type { DB } from "../../db/connection.js";
+import { characters, chats, storyBundles } from "../../db/schema/index.js";
+import { runWithRatingVisibility } from "../../platform/rating-visibility.js";
 import {
   parseChatMetadata,
   normalizeChatForResponse,
@@ -58,6 +66,8 @@ export type ProfessorMariRestartQuery = {
   contextKey?: string;
   contextLabel?: string;
   name?: string;
+  /** Her mode for the new thread. Fixed from then on; without one the thread waits for the user's choice. */
+  contentRating?: string;
 };
 
 export async function listProfessorMariChats(storage: ChatsStorage) {
@@ -134,6 +144,13 @@ export async function restartProfessorMariChat(storage: ChatsStorage, query: Pro
   // Quick answer hand-off: the new thread is named after the question it starts with.
   const name = typeof query.name === "string" ? query.name.trim().slice(0, 120) : "";
   const contextLabel = typeof query.contextLabel === "string" ? query.contextLabel.trim().slice(0, 120) : "";
+  // Asked from a rated chat, only that chat's own mode can show it, so the new thread takes it without asking.
+  const contextChatId = /^chat:(.+)$/u.exec(contextKey)?.[1];
+  const contextChat = contextChatId ? await storage.getById(contextChatId) : null;
+  const rating = isContentRating(query.contentRating)
+    ? query.contentRating
+    : (readChatRatingPolicy(parseChatMetadata(contextChat?.metadata))?.rating ?? null);
+  const ratingPatch = rating ? chatRatingMetadata({ rating, agentConnectionId: null, fallbackConnectionId: null }) : {};
   const professorChats = sortProfessorMariChats((await storage.list()).filter(isHomeProfessorMariChat));
   const active = professorChats.find(isActiveHomeProfessorMariChat) ?? professorChats[0] ?? null;
   const connectionId =
@@ -144,7 +161,11 @@ export async function restartProfessorMariChat(storage: ChatsStorage, query: Pro
   const activeMessageCount = active ? await storage.countMessages(active.id) : 0;
   // An empty thread about nothing yet (the one opening her made) becomes the new one,
   // instead of leaving an empty "general" thread behind in her Chats list.
-  if (active && activeMessageCount === 0 && !parseChatMetadata(active.metadata).mariContextKey) {
+  // Its mode is final, so an empty thread with a mode is reused only for the same one.
+  const activeMetadata = active ? parseChatMetadata(active.metadata) : {};
+  const activeRating = readChatRatingPolicy(activeMetadata)?.rating ?? null;
+  const sameSubject = !activeMetadata.mariContextKey || activeMetadata.mariContextKey === contextKey;
+  if (active && activeMessageCount === 0 && sameSubject && (!activeRating || activeRating === rating)) {
     await storage.update(active.id, { connectionId, personaId, ...(name ? { name } : {}) });
     const reused = await storage.patchMetadata(active.id, {
       internalAssistant: PROFESSOR_MARI_INTERNAL_CHAT_MARKER,
@@ -152,6 +173,7 @@ export async function restartProfessorMariChat(storage: ChatsStorage, query: Pro
       professorMariArchived: false,
       mariContextKey: contextKey || null,
       mariContextLabel: contextKey ? contextLabel || null : null,
+      ...ratingPatch,
     });
     return normalizeChatForResponse(reused ?? active);
   }
@@ -204,6 +226,7 @@ export async function restartProfessorMariChat(storage: ChatsStorage, query: Pro
     tags: ["internal"],
     mariContextKey: contextKey || null,
     mariContextLabel: contextKey ? contextLabel || null : null,
+    ...ratingPatch,
   });
   return normalizeChatForResponse(updated ?? created);
 }
@@ -267,4 +290,22 @@ export async function deleteProfessorMariChat(db: DB, storage: ChatsStorage, cha
       });
     }
   }
+}
+
+/** How many characters, chats and bundles a mode keeps from her. Shown to the user only; she is never told. */
+export async function countHiddenFromMari(db: DB, rating: ContentRating) {
+  const count = async () => ({
+    characters: (await db.select({ id: characters.id }).from(characters)).length,
+    chats: (await db.select({ id: chats.id, metadata: chats.metadata }).from(chats)).filter(
+      (chat) => !isHomeProfessorMariChat(chat),
+    ).length,
+    storyBundles: (await db.select({ id: storyBundles.id }).from(storyBundles)).length,
+  });
+  const all = await count();
+  const visible = await runWithRatingVisibility(rating, count);
+  return {
+    characters: all.characters - visible.characters,
+    chats: all.chats - visible.chats,
+    storyBundles: all.storyBundles - visible.storyBundles,
+  };
 }

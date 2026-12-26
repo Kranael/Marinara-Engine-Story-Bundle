@@ -4,6 +4,7 @@ import {
   estimateCharacterCardTokens,
   folderAncestorIds,
   folderParents,
+  isContentRating,
   isTokenSort,
   matchesAllCardSearchTags,
   normalizeNameAliases,
@@ -17,6 +18,7 @@ import {
   type CharacterCatalogSummaryEntry,
 } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
+import { visibleContentRating } from "../../platform/rating-visibility.js";
 import { characterGroups, characters } from "../../db/schema/index.js";
 
 type CachedCharacterCatalogEntry = CharacterCatalogEntry & {
@@ -131,6 +133,7 @@ function entry(row: typeof characters.$inferSelect): CachedCharacterCatalogEntry
     version: typeof data.character_version === "string" ? data.character_version : "",
     tags,
     favorite: extensions.fav === true,
+    contentRating: isContentRating(row.contentRating) ? row.contentRating : null,
     summary,
     explicitSummary: typeof data.summary === "string" ? data.summary : "",
     description: typeof data.description === "string" ? data.description : "",
@@ -189,8 +192,10 @@ function sortEntries(entries: CachedCharacterCatalogEntry[], sort: string) {
 
 export function createCharacterCatalog(db: DB) {
   async function getEntries(): Promise<{ entries: CachedCharacterCatalogEntry[]; generation: number }> {
-    const cached = caches.get(db);
     const generation = db._fileStore.getTableWriteGeneration("characters");
+    // A run limited to one rating reads part of the table, which must never become everybody's catalog.
+    if (visibleContentRating()) return { entries: (await db.select().from(characters)).map(entry), generation };
+    const cached = caches.get(db);
     if (cached?.generation === generation) return { entries: cached.entries, generation };
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const before = db._fileStore.getTableWriteGeneration("characters");

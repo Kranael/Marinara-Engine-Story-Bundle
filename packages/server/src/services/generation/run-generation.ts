@@ -1,5 +1,6 @@
 // One generation from the request to its last event (#10605): the chat's checks, the prompt, the agents, the reply
 // and the work after it. routes/generate.routes.ts registers the routes and passes in the registries it shares.
+import { ContentRatingRejectedError } from "./content-rating-characters.js";
 import { isDeepStrictEqual } from "../../platform/deep-equal.js";
 import {
   characterDepthPeekBlocks,
@@ -17881,7 +17882,8 @@ export function createGenerationRunner(
       try {
         await assertActiveChatConnectionsFit(db, connections, input.connectionId || chat.connectionId);
       } catch (error) {
-        if (!(error instanceof ContentRatingConnectionError)) throw error;
+        if (!(error instanceof ContentRatingConnectionError || error instanceof ContentRatingRejectedError))
+          throw error;
         return rejectGenerationOutput(output, error.statusCode, {
           error: error.message,
           code: error.code,

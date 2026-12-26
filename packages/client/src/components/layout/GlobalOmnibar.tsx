@@ -1787,6 +1787,8 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
       // /touch and moved the page off the chat the question came from.
       setMariOpenChatId(chat.id);
       queryClient.setQueryData(chatKeys.detail(chat.id), chat);
+      // Her pane reads the chat's mode from this list, and a new chat asks for one before anything is sent.
+      await queryClient.invalidateQueries({ queryKey: chatKeys.professorMari() });
       await api.post("/professor-mari/workspace/reset", { clearHistory: true });
     } catch {
       toast.error(t("omnibar.aside.escalateFailed", "Professor Mari could not start a new chat. Try again."));

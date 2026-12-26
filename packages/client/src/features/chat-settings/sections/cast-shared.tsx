@@ -11,6 +11,7 @@ export type CastCharacter = {
   data: string;
   comment?: string | null;
   avatarPath: string | null;
+  contentRating?: string | null;
 };
 
 /** Anything with card data a name, title or avatar crop can be read from. */

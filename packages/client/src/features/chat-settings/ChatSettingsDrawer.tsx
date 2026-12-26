@@ -66,7 +66,7 @@ import { createAgentSettingsRenderers } from "./agents/agent-settings-renderers"
 import { ConversationNotesSection } from "./sections/ConversationNotesSection";
 import { PendingInfluencesSection } from "./sections/PendingInfluencesSection";
 import { CombatStyleSection } from "./sections/CombatStyleSection";
-import { readCombatNarrationMode } from "@marinara-engine/shared";
+import { readCombatNarrationMode, readChatRatingPolicy } from "@marinara-engine/shared";
 import { useGameRuleset } from "../../hooks/use-game-ruleset";
 import { isRulesetCombatFight } from "../../lib/ruleset-combat-bridge";
 import { resolvePersonaInlineNames } from "../../lib/inline-name-colors";
@@ -1669,6 +1669,7 @@ export function ChatSettingsDrawer({
     ) : null;
   const charactersSectionProps = {
     chat,
+    rating: readChatRatingPolicy(metadata)?.rating ?? null,
     chatMode,
     characters,
     chatCharIds,

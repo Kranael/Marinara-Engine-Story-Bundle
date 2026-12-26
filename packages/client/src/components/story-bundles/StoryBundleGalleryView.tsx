@@ -28,9 +28,8 @@ import {
   Upload,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import type { StoryBundle } from "@marinara-engine/shared";
-import { useCreateStoryBundle, useStoryBundles } from "../../hooks/use-story-bundles";
+import { useStoryBundles } from "../../hooks/use-story-bundles";
 import { useStoryBundleActions } from "../../hooks/use-story-bundle-actions";
 import { useStartStoryBundleAdventure } from "../../lib/story-bundle-gm-direct-inject";
 import { useStartStoryBundleConversation } from "../../lib/story-bundle-convo-direct-inject";
@@ -39,7 +38,6 @@ import { StoryBundleRpStartModal } from "./StoryBundleRpStartModal";
 import { StoryBundleConvoCharacterPickerModal } from "./StoryBundleConvoCharacterPickerModal";
 import { ChatModeIcon } from "../chat/ChatModeIcon";
 import { HOME_CHAT_MODE_ACCENTS } from "../../lib/home-chat-mode-style";
-import { showPromptDialog } from "../../lib/app-dialogs";
 import {
   formatCardLibraryMeta,
   matchesCardLibrarySearch,
@@ -50,6 +48,7 @@ import { sanitizeStoryBundleDescription } from "../../lib/story-bundle-html";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { useUIStore, type ResourcePanelSort } from "../../stores/ui.store";
 import { ContentRatingBadge } from "./ContentRatingBadge";
+import { StoryBundleCreateModal } from "./StoryBundleCreateModal";
 
 const galleryToolbarFieldClass = "mari-chrome-field h-10 w-full text-[0.75rem] md:h-9";
 const galleryToolbarButtonClass =
@@ -286,7 +285,6 @@ export function StoryBundleGalleryView() {
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>("all");
   const [creating, setCreating] = useState(false);
   const { data: bundles, isLoading } = useStoryBundles();
-  const createMutation = useCreateStoryBundle();
   const { pendingPlayBundle, requestPlay, confirmPlay, cancelPlay, playingId } = useStoryBundleActions();
   const {
     pendingBundle: pendingGmBundle,
@@ -406,30 +404,7 @@ export function StoryBundleGalleryView() {
     setSort(value as ResourcePanelSort);
   };
 
-  const handleCreate = useCallback(async () => {
-    if (creating) return;
-    const title = await showPromptDialog({
-      title: t("storyBundles.createDialogTitle", "Create Story Bundle"),
-      message: t("storyBundles.createPromptMessage", "Enter a title for the new story bundle."),
-      placeholder: t("storyBundles.namePlaceholder", "Title of this story bundle…"),
-      confirmLabel: t("storyBundles.create", "Create"),
-      cancelLabel: t("storyBundles.cancel", "Cancel"),
-      tone: "accent",
-      testId: "story-bundle-create-dialog",
-    });
-    if (title === null) return;
-    const name = title.trim();
-    if (!name) return;
-    setCreating(true);
-    try {
-      const bundle = await createMutation.mutateAsync({ name });
-      openStoryBundleDetail(bundle.id);
-    } catch {
-      toast.error(t("storyBundles.createFailed", "Failed to create the story bundle."));
-    } finally {
-      setCreating(false);
-    }
-  }, [createMutation, creating, openStoryBundleDetail, t]);
+  const handleCreate = useCallback(() => setCreating(true), []);
 
   return (
     <div
@@ -473,7 +448,7 @@ export function StoryBundleGalleryView() {
               title={t("storyBundles.newBundle", "New Bundle")}
               aria-label={t("storyBundles.newBundle", "New Bundle")}
             >
-              {creating ? <Loader2 size="0.75rem" className="animate-spin" /> : <Plus size="0.75rem" />}
+              <Plus size="0.75rem" />
             </button>
             <button
               data-testid="story-bundle-gallery-import-button"
@@ -796,6 +771,7 @@ export function StoryBundleGalleryView() {
         onConfirm={confirmConvoCharacters}
         onCancel={cancelConvo}
       />
+      <StoryBundleCreateModal open={creating} onClose={() => setCreating(false)} />
     </div>
   );
 }

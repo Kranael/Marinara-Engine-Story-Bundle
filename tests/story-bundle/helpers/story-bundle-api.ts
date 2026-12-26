@@ -16,6 +16,8 @@ export interface StoryBundle {
 export interface CreateStoryBundleInput {
   name: string;
   description?: string | null;
+  /** Every bundle made by hand has one; SFW unless the test is about the rating. */
+  rating?: "sfw" | "nsfw";
 }
 
 /**
@@ -28,7 +30,7 @@ export class StoryBundleAPI {
   /** Create a story bundle via POST /api/story-bundles. */
   async create(input: CreateStoryBundleInput): Promise<StoryBundle> {
     const response = await this.page.request.post("/api/story-bundles", {
-      data: { name: input.name, description: input.description ?? null },
+      data: { name: input.name, description: input.description ?? null, rating: input.rating ?? "sfw" },
     });
     if (!response.ok()) {
       throw new Error(`Failed to create story bundle: ${response.status()} ${await response.text()}`);

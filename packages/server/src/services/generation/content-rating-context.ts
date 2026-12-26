@@ -15,12 +15,20 @@ import {
 import type { DB } from "../../db/connection.js";
 import { AppError } from "../../lib/app-error.js";
 import { desc, eq } from "../../db/file-query.js";
-import { appSettings, chats } from "../../db/schema/index.js";
+import { appSettings, characters, chats } from "../../db/schema/index.js";
 import { createAsyncContext } from "../../platform/async-context.js";
+import { assertCharactersFitRating, chatCharacterIds } from "./content-rating-characters.js";
 
-/** `frame` is filled when a key is handed out, so the provider built from it can add the frame without a read. */
+/**
+ * `frame` is filled when a key is handed out, so the provider built from it can add the frame without a read.
+ * `characterId` is the card a character tool works on outside any chat.
+ */
 type RatingScope =
-  (({ chatId: string } | { gameId: string }) & { frame?: string | null; rating?: ContentRating | null }) | null;
+  | (({ chatId: string } | { gameId: string } | { characterId: string }) & {
+      frame?: string | null;
+      rating?: ContentRating | null;
+    })
+  | null;
 
 const ratingScope = createAsyncContext<RatingScope>();
 
@@ -57,12 +65,18 @@ export const contentRatingHook: preHandlerHookHandler = (request, _reply, done) 
     textId(body?.chatId) ??
     textId(body?.sceneChatId);
   const gameId = textId(body?.gameId);
-  ratingScope.run(chatId ? { chatId } : gameId ? { gameId } : null, done);
+  const characterId = request.routeOptions.url?.startsWith("/api/characters/:id") ? textId(params?.id) : null;
+  ratingScope.run(chatId ? { chatId } : gameId ? { gameId } : characterId ? { characterId } : null, done);
 };
 
 /** For work that does not come from a request of its own chat: queues, timers and the multiplayer runner. */
 export function runInChatRatingScope<R>(chatId: string, fn: () => R): R {
   return ratingScope.run({ chatId }, fn);
+}
+
+/** For a tool that works on one character outside a chat and does not name it in its address. */
+export function runInCharacterRatingScope<R>(characterId: string, fn: () => R): R {
+  return ratingScope.run({ characterId }, fn);
 }
 
 export function parseChatRatingMetadata(value: unknown): Record<string, unknown> | null {
@@ -76,28 +90,64 @@ export function parseChatRatingMetadata(value: unknown): Record<string, unknown>
   }
 }
 
-/** The rating and chosen connections of the chat being worked on; null outside a chat and for unrated chats. */
-export async function activeChatRatingPolicy(db: DB): Promise<ChatRatingPolicy | null> {
+const chatRatingColumns = {
+  metadata: chats.metadata,
+  characterIds: chats.characterIds,
+  personaCharacterId: chats.personaCharacterId,
+};
+
+async function activeChatRow(db: DB) {
   const scope = ratingScope.getStore();
-  if (!scope) return null;
+  if (!scope || "characterId" in scope) return undefined;
   // Read every time: the user may change the chat's connections while a long request is still running.
   const [row] =
     "chatId" in scope
-      ? await db.select({ metadata: chats.metadata }).from(chats).where(eq(chats.id, scope.chatId)).limit(1)
+      ? await db.select(chatRatingColumns).from(chats).where(eq(chats.id, scope.chatId)).limit(1)
       : await db
-          .select({ metadata: chats.metadata })
+          .select(chatRatingColumns)
           .from(chats)
           .where(eq(chats.groupId, scope.gameId))
           .orderBy(desc(chats.updatedAt))
           .limit(1);
-  return readChatRatingPolicy(parseChatRatingMetadata(row?.metadata));
+  return row;
+}
+
+/**
+ * The rating and chosen connections of the chat being worked on; null outside a chat and for unrated chats. A tool
+ * that works on an NSFW character outside a chat gets the NSFW rule, so the card never reaches a subscription.
+ */
+export async function activeChatRatingPolicy(db: DB): Promise<ChatRatingPolicy | null> {
+  const scope = ratingScope.getStore();
+  if (scope && "characterId" in scope) {
+    const [card] = await db
+      .select({ contentRating: characters.contentRating, library: characters.library })
+      .from(characters)
+      .where(eq(characters.id, scope.characterId))
+      .limit(1);
+    return card?.library === "character" && card.contentRating === "nsfw"
+      ? { rating: "nsfw", agentConnectionId: null, fallbackConnectionId: null }
+      : null;
+  }
+  return readChatRatingPolicy(parseChatRatingMetadata((await activeChatRow(db))?.metadata));
+}
+
+/** Throws when a character of the active rated chat has the other tag or none. Checked again before every send. */
+async function assertActiveChatCharactersFit(db: DB, rating: ContentRating): Promise<void> {
+  const row = await activeChatRow(db);
+  if (row) await assertCharactersFitRating(db, chatCharacterIds(row, parseChatRatingMetadata(row.metadata)), rating);
 }
 
 async function rememberFrame(db: DB, policy: ChatRatingPolicy | null): Promise<void> {
   const scope = ratingScope.getStore();
   if (!scope) return;
   scope.rating = policy?.rating ?? null;
-  if (!policy) {
+  // The frame describes how to tell a story, which a character tool does not.
+  if (!policy || "characterId" in scope) {
+    scope.frame = null;
+    return;
+  }
+  // Professor Mari's own chats carry a rating as her mode, but she answers questions and tells no story.
+  if (parseChatRatingMetadata((await activeChatRow(db))?.metadata)?.internalAssistant) {
     scope.frame = null;
     return;
   }
@@ -150,6 +200,7 @@ export async function assertConnectionFitsActiveChat(db: DB, connection: Checked
   const policy = await activeChatRatingPolicy(db);
   await rememberFrame(db, policy);
   if (!policy) return;
+  await assertActiveChatCharactersFit(db, policy.rating);
   const conflict = contentRatingConflict({ ...connection, provider: connection.provider }, policy.rating);
   if (!conflict) return;
   const name = connection.name?.trim() || connection.model?.trim() || connection.provider;
@@ -170,6 +221,7 @@ export async function assertActiveChatConnectionsFit(
 ): Promise<void> {
   const policy = await activeChatRatingPolicy(db);
   if (!policy) return;
+  await assertActiveChatCharactersFit(db, policy.rating);
   // The random pool is filtered where it is drawn.
   if (mainConnectionId !== "random") {
     const main = mainConnectionId ? await connections.getById(mainConnectionId) : await connections.getDefault();

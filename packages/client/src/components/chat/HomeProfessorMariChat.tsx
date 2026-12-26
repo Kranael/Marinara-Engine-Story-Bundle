@@ -48,11 +48,13 @@ import {
   type ProfessorMariAskContext,
   type ProfessorMariContextResource,
   type ProfessorMariHandoff,
+  type ContentRating,
+  readChatRatingPolicy,
 } from "@marinara-engine/shared";
 import { useConnections } from "../../hooks/use-connections";
 import { useFeatureModels } from "../../hooks/use-connection-accounts";
 import { useTrackAchievement } from "../../hooks/use-achievements";
-import { chatKeys, useChats } from "../../hooks/use-chats";
+import { chatKeys, useChats, useProfessorMariChats } from "../../hooks/use-chats";
 import { characterKeys, useCharacterListRows, usePersonas } from "../../hooks/use-characters";
 import { getCharacterDisplayIdentity } from "../../lib/character-display";
 import { buildCharacterPreviewModel, type CharacterPreviewModel } from "../../lib/character-preview";
@@ -164,6 +166,7 @@ import { executeStateNavigation } from "../../lib/state-navigation";
 import {
   chooseMariThread,
   readMariThread,
+  MARI_GENERAL_CONTEXT,
   type MariArrival,
   type MariArrivalAction,
   type MariThreadContext,
@@ -229,6 +232,7 @@ import type { MariReplacedMessage } from "./mari/MariImageLightbox";
 import { MariChatsPanel } from "./mari/MariChatsPanel";
 import { MariChangesPanel } from "./mari/MariChangesPanel";
 import { MariComposer } from "./mari/MariComposer";
+import { MariRatingMode } from "./mari/MariRatingMode";
 import { MariQuestionCard } from "./mari/MariQuestionCard";
 import { MariTodoList } from "./mari/MariTodoList";
 import { MariTranscript, type MariTurnReviewEntry } from "./mari/MariTranscript";
@@ -833,6 +837,21 @@ export function HomeProfessorMariChat({
     [messages, workspaceStatus?.connection?.maxContext],
   );
   const isBusy = sending || stopping || hasActiveGeneration || workspaceActive;
+  const { data: mariThreads, refetch: refetchMariThreads } = useProfessorMariChats();
+  const mariThread = mariThreads?.find((thread) => thread.id === chatId) ?? null;
+  const mariRating =
+    readChatRatingPolicy(
+      typeof mariThread?.metadata === "string"
+        ? (JSON.parse(mariThread.metadata) as Record<string, unknown>)
+        : (mariThread?.metadata as Record<string, unknown> | undefined),
+    )?.rating ?? null;
+  // Only once her chats are loaded: a message sent right after opening is checked by the server.
+  const mariNeedsMode = mariThread !== null && !mariRating;
+  const mariThreadKnown = mariThread !== null;
+  // A chat that was just created is missing from a list loaded before it.
+  useEffect(() => {
+    if (chatId && !mariThreadKnown) void refetchMariThreads();
+  }, [chatId, mariThreadKnown, refetchMariThreads]);
   // A run ended while focus waited on the composer shell: hand it to the field (not on touch, see above).
   useEffect(() => {
     if (isBusy || !document.activeElement?.classList.contains("mari-workspace-composer")) return;
@@ -841,7 +860,8 @@ export function HomeProfessorMariChat({
   useEffect(() => {
     messageMutationBusyRef.current = isBusy;
   }, [isBusy]);
-  const canSubmitMessage = !stopping && (draft.trim().length > 0 || attachments.length > 0) && !isReadingAttachments;
+  const canSubmitMessage =
+    !mariNeedsMode && !stopping && (draft.trim().length > 0 || attachments.length > 0) && !isReadingAttachments;
   const starterSuggestionsAvailable = shouldOfferProfessorMariStarterSuggestions({
     chatId,
     loadedMessagesChatId,
@@ -1196,8 +1216,9 @@ export function HomeProfessorMariChat({
 
   /** A fresh thread about `context` ("+", or an arrival with no thread for its screen yet). The open one is kept. */
   const startMariThread = useCallback(
-    async (context: MariThreadContext | null) => {
+    async (context: MariThreadContext | null, rating?: ContentRating) => {
       const params = new URLSearchParams();
+      if (rating) params.set("contentRating", rating);
       // The ref, not the render's effectiveConnectionId: the first-load arrival starts a thread right
       // after restoring her connection, before a re-render, and the stale fallback (the default
       // connection, often a chat's small one) would move her thread onto it.
@@ -1210,6 +1231,7 @@ export function HomeProfessorMariChat({
       const chat = await api.post<Chat>(`/chats/internal/professor-mari/restart?${params.toString()}`);
       setActiveChatId(chat.id);
       qc.setQueryData(chatKeys.detail(chat.id), chat);
+      await qc.invalidateQueries({ queryKey: chatKeys.professorMari() });
       return chat;
     },
     [connectionOptions, effectiveConnectionId, qc, setActiveChatId],
@@ -2243,6 +2265,32 @@ export function HomeProfessorMariChat({
     toast.success(localizeUi("ui.chat.homeprofessormarichat.professorMariSPreviousChatWasSaved"));
   }, [chatHistoryOpen, clearMariChips, loadChatHistory, qc, setAttachments, setDraft, startMariThread, localizeUi]);
 
+  // Her mode is part of the thread. An empty thread takes the choice; one with messages stays as it is and readable,
+  // and a new thread starts in the chosen mode.
+  const handleChooseRating = useCallback(
+    async (rating: ContentRating) => {
+      if (isBusy) return;
+      const previousId = activeChatIdRef.current;
+      const thread = mariThread ? readMariThread(mariThread) : null;
+      const context =
+        thread && thread.contextKey !== MARI_GENERAL_CONTEXT
+          ? { key: thread.contextKey, label: thread.contextLabel }
+          : null;
+      try {
+        const chat = await startMariThread(context, rating);
+        if (chat.id === previousId) return;
+        await api.post("/professor-mari/workspace/reset", { clearHistory: true });
+        setMessages([]);
+        setLoadedMessagesChatId(chat.id);
+        setWorkspaceTimeline([]);
+        setWorkspaceRunClock(null);
+      } catch (error) {
+        toast.error(t("contentRating.mari.failed"), { description: describeProfessorMariError(error) });
+      }
+    },
+    [isBusy, mariThread, startMariThread, t],
+  );
+
   // A question card replaces chips: tapping one would send past the question.
   const chipRowChips = pendingQuestions.length > 0 ? NO_CHIPS : visibleSuggestionChips;
   // #5820: the Accept action for held edits is NOT a suggestion. Captioning
@@ -2663,6 +2711,11 @@ export function HomeProfessorMariChat({
         : baseContext;
     const messageText = text || (submittedAttachments.length > 0 ? "Please inspect the attached file." : "");
     if (!messageText || regenerationInFlightRef.current || isReadingAttachments) return;
+    // Buttons elsewhere can send too; without a mode nothing says what she may read.
+    if (mariNeedsMode) {
+      toast.info(t("contentRating.mari.choose"));
+      return;
+    }
     // A send that never went out comes back ahead of anything typed since, instead of being lost.
     const returnToComposer = () => {
       setDraft((current) => [text, current].filter((part) => part.trim()).join("\n\n"));
@@ -3035,6 +3088,8 @@ export function HomeProfessorMariChat({
     if (pendingSubmitRef.current?.request !== submitDraftRequest)
       pendingSubmitRef.current = { request: submitDraftRequest, text: draft.trim() };
     if (isBusy || workspaceTimelineActive || connectionsLoading || isReadingAttachments) return;
+    // The question waits for her SFW/NSFW mode too, and goes out as soon as it is chosen.
+    if (!mariThreadKnown || mariNeedsMode) return;
     handledSubmitRequestRef.current = submitDraftRequest;
     submitHandoffDraft(initialAskContext);
     keepKeyboardInWindow();
@@ -3045,6 +3100,8 @@ export function HomeProfessorMariChat({
     isBusy,
     isReadingAttachments,
     keepKeyboardInWindow,
+    mariNeedsMode,
+    mariThreadKnown,
     omnibarMode,
     workspaceTimelineActive,
     submitDraftRequest,
@@ -3391,6 +3448,7 @@ export function HomeProfessorMariChat({
   } | null>(null);
   // handleSubmit's own guards: when one holds, nothing is sent (it may open the connection menu).
   const canSend = () =>
+    !mariNeedsMode &&
     !isBusy &&
     !workspaceTimelineActive &&
     !regenerationInFlightRef.current &&
@@ -4222,8 +4280,18 @@ export function HomeProfessorMariChat({
                           workspaceTimelineVisible={workspaceTimelineVisible}
                           workspaceToolsIssue={workspaceToolsIssue}
                         />
-
                         <MariComposer
+                          modeSlot={
+                            chatId && mariThread ? (
+                              <MariRatingMode
+                                rating={mariRating}
+                                hasMessages={messages.length > 0}
+                                connection={effectiveConnection}
+                                disabled={isBusy}
+                                onChoose={(rating) => void handleChooseRating(rating)}
+                              />
+                            ) : null
+                          }
                           pendingMessages={pendingMessages ?? []}
                           onRemovePendingMessage={(id) => void removePendingMessage(id)}
                           onSendHeldMessage={sendHeldMessage}

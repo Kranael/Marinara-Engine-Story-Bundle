@@ -62,12 +62,14 @@ import {
   parseChatWindowDefault,
   readGameInventoryTurn,
   PROFESSOR_MARI_ID,
+  keepChatRating,
   type CreateChatInput,
   type Chat,
   type CreateMessageInput,
   type MariPresetId,
   type RoleplayCommandActivity,
 } from "@marinara-engine/shared";
+import { assertAddedCharactersFit } from "../generation/content-rating-characters.js";
 import { prepareRoleplayInterruption } from "../generation/roleplay-interrupt.js";
 import { prepareUserRoleplayCommands } from "../generation/roleplay-commands.js";
 import { resolveChatUserIdentity } from "../chat-user-identity.js";
@@ -2178,6 +2180,17 @@ export function createChatsStorage(db: DB) {
           : data.personaCharacterId
             ? { personaId: null, personaCharacterId: data.personaCharacterId }
             : { personaId: data.personaId ?? null, personaCharacterId: null };
+      if (data.characterIds !== undefined || data.personaCharacterId) {
+        const [stored] = await conn.select().from(chats).where(eq(chats.id, id));
+        if (stored) {
+          await assertAddedCharactersFit(
+            conn,
+            parseMetadata(stored.metadata),
+            [...parseCharacterIds(stored.characterIds), stored.personaCharacterId],
+            [...(data.characterIds ?? []), data.personaCharacterId],
+          );
+        }
+      }
       await conn
         .update(chats)
         .set({
@@ -2288,7 +2301,7 @@ export function createChatsStorage(db: DB) {
         });
       }
       const stored = parseMetadata((await this.getById(id))?.metadata);
-      const next = { ...metadata };
+      const next = keepChatRating(stored, { ...metadata });
       const incoming = takeSummaryEntries(next);
       const rowHeldEntries = !!takeSummaryEntries(stored)?.length;
       await this.writeRowWithSummaryEntries(id, incoming, rowHeldEntries, () =>
@@ -2421,7 +2434,7 @@ export function createChatsStorage(db: DB) {
         if (incomingSummaryEntries !== undefined && typeof patchOrUpdater === "function" && !opts.withSummaryEntries) {
           throw new Error("A metadata updater that returns summaryEntries needs withSummaryEntries (#10629).");
         }
-        const merged = mergeMetadataPatch(current, patch);
+        const merged = keepChatRating(current, mergeMetadataPatch(current, patch));
         // Explicitly detaching a pinned book resets its chat-local entry state.
         // Temporary exclusions retain it so disabling/re-enabling a book is reversible.
         if (Array.isArray(patch.activeLorebookIds) && Array.isArray(current.activeLorebookIds)) {
@@ -2490,6 +2503,7 @@ export function createChatsStorage(db: DB) {
         }
         const before = fingerprintMetadata(current);
         const { metadata: raw, characterIds } = await updater({ ...current });
+        await assertAddedCharactersFit(db, current, parseCharacterIds(existing.characterIds), characterIds);
         const patch = { ...exclusiveMemoryRecallPatch(current, stripOrdinalMirrorKey(room ? { ...raw } : raw)) };
         if (takeSummaryEntries(patch) !== undefined) {
           throw new Error("Party updates cannot change summaryEntries (#10629).");
@@ -2500,7 +2514,7 @@ export function createChatsStorage(db: DB) {
           room.signal?.throwIfAborted();
           protectRoomMetadata(patch);
         }
-        const merged = mergeMetadataPatch(current, patch);
+        const merged = keepChatRating(current, mergeMetadataPatch(current, patch));
         const stamp = stampMetadataWriteOrdinals(existing.writeOrdinalCounter, current, merged, patch, before);
         applyOrdinalStamp(merged, stamp);
 

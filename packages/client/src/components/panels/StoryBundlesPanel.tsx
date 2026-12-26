@@ -6,15 +6,14 @@
 // StoryBundleEditor.
 // ──────────────────────────────────────────────
 import { useCallback, useState } from "react";
-import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { BookMarked, Download, Loader2, Plus, Trash2, Upload } from "lucide-react";
-import { useStoryBundles, useCreateStoryBundle } from "../../hooks/use-story-bundles";
+import { useStoryBundles } from "../../hooks/use-story-bundles";
 import { useStoryBundleActions } from "../../hooks/use-story-bundle-actions";
 import { useUIStore } from "../../stores/ui.store";
-import { showPromptDialog } from "../../lib/app-dialogs";
 import { cn } from "../../lib/utils";
 import { ContentRatingBadge } from "../story-bundles/ContentRatingBadge";
+import { StoryBundleCreateModal } from "../story-bundles/StoryBundleCreateModal";
 
 export function StoryBundlesPanel() {
   const { t } = useTranslation();
@@ -22,34 +21,10 @@ export function StoryBundlesPanel() {
   const openStoryBundleGallery = useUIStore((s) => s.openStoryBundleGallery);
   const openModal = useUIStore((s) => s.openModal);
   const { data: bundles, isLoading } = useStoryBundles();
-  const createMutation = useCreateStoryBundle();
   const [creating, setCreating] = useState(false);
   const { exportBundle, remove, exportingId } = useStoryBundleActions();
 
-  const handleCreate = useCallback(async () => {
-    if (creating) return;
-    const title = await showPromptDialog({
-      title: t("storyBundles.createDialogTitle", "Create Story Bundle"),
-      message: t("storyBundles.createPromptMessage", "Enter a title for the new story bundle."),
-      placeholder: t("storyBundles.namePlaceholder", "Title of this story bundle…"),
-      confirmLabel: t("storyBundles.create", "Create"),
-      cancelLabel: t("storyBundles.cancel", "Cancel"),
-      tone: "accent",
-      testId: "story-bundle-create-dialog",
-    });
-    if (title === null) return;
-    const name = title.trim();
-    if (!name) return;
-    setCreating(true);
-    try {
-      const bundle = await createMutation.mutateAsync({ name });
-      openStoryBundleDetail(bundle.id);
-    } catch {
-      toast.error(t("storyBundles.createFailed", "Failed to create the story bundle."));
-    } finally {
-      setCreating(false);
-    }
-  }, [createMutation, creating, openStoryBundleDetail, t]);
+  const handleCreate = useCallback(() => setCreating(true), []);
 
   const handleDelete = useCallback(
     async (id: string, name: string) => {
@@ -96,7 +71,7 @@ export function StoryBundlesPanel() {
             title={t("storyBundles.newBundle", "New Bundle")}
             aria-label={t("storyBundles.newBundle", "New Bundle")}
           >
-            {creating ? <Loader2 size="0.8125rem" className="animate-spin" /> : <Plus size="0.8125rem" />}
+            <Plus size="0.8125rem" />
           </button>
           <button
             data-testid="story-bundles-import-button"
@@ -195,6 +170,7 @@ export function StoryBundlesPanel() {
           </ul>
         )}
       </div>
+      <StoryBundleCreateModal open={creating} onClose={() => setCreating(false)} />
     </div>
   );
 }

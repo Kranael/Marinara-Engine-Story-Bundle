@@ -90,6 +90,8 @@ import { usePanelListColumns } from "../layout/panel-layout";
 import { clearActiveChatResourceDrag, writeChatResourceDragPayload } from "../../lib/chat-resource-drag";
 import { ChatResourceActionButton } from "../chat/ChatResourceActionButton";
 import { CharacterBulkTagsModal } from "../characters/CharacterBulkTagsModal";
+import { CharacterRatingButtons } from "../characters/CharacterRatingButtons";
+import { ContentRatingBadge } from "../story-bundles/ContentRatingBadge";
 import { avatarPreviewSrc } from "../../lib/avatar-preview";
 import { PHONE_LAYOUT_QUERY, useMatchMedia } from "../../hooks/use-match-media";
 import { LibraryDeleteButton, LibraryRowActions } from "../ui/LibraryRowActions";
@@ -1729,6 +1731,13 @@ export function CharactersPanel() {
                 {char.hasOnboarding && (
                   <OnboardingMarker label={localizeUi("ui.characters.onboarding.hasOnboarding")} />
                 )}
+                {char.contentRating && (
+                  <ContentRatingBadge
+                    rating={char.contentRating}
+                    testId={`character-rating-${char.id}`}
+                    className="absolute -bottom-1 left-1/2 -translate-x-1/2"
+                  />
+                )}
                 {isFavorite && (
                   <div
                     aria-hidden="true"
@@ -1903,6 +1912,7 @@ export function CharactersPanel() {
                 <Tag size="0.75rem" />
                 {localizeUi("characters.bulkTags.actionShort")}
               </Button>
+              <CharacterRatingButtons selectedIds={selectedCharacterIds} onApplied={exitSelectionMode} />
             </>
           }
           onExport={() => {

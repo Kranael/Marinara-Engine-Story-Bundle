@@ -10,7 +10,8 @@ import {
   writeFileBytes,
 } from "../../platform/files.js";
 import { basename, dirname, fileURLToPath, join, relative, resolve } from "../../platform/host-path.js";
-import { readWorkspaceText, writeWorkspaceText } from "../../platform/workspace-change-files.js";
+import { isHiddenDataPath, readWorkspaceText, writeWorkspaceText } from "../../platform/workspace-change-files.js";
+import { DATA_FOLDER_HIDDEN_REFUSAL } from "../../platform/rating-visibility.js";
 import type { FastifyInstance } from "fastify";
 import { executeMariDecisionAction, withMariDecisionContext } from "./decision-authoring.js";
 import { getFileStorageDir, getMonorepoRoot, getPort, getServerProtocol } from "../../config/runtime-config.js";
@@ -528,7 +529,9 @@ export class WorkspaceCommands {
     inputPath: string,
     options: Parameters<typeof workspaceMutationTargetForPath>[2] = {},
   ): { absolute: string; sensitiveTarget: string | null } {
-    return workspaceMutationTargetForPath(this.workspaceRoot, inputPath, options);
+    const target = workspaceMutationTargetForPath(this.workspaceRoot, inputPath, options);
+    if (isHiddenDataPath(target.absolute)) throw new Error(DATA_FOLDER_HIDDEN_REFUSAL);
+    return target;
   }
 
   private displayPath(absolute: string) {
@@ -618,6 +621,7 @@ export class WorkspaceCommands {
         if (entry.isDirectory && SKIPPED_DIRS.has(entry.name)) continue;
         const absolute = join(dir, entry.name);
         if (workspacePathAccessPolicy(this.workspaceRoot, absolute) === "forbidden") continue;
+        if (isHiddenDataPath(absolute)) continue;
         if (entry.isDirectory) await visit(absolute);
         else if (entry.isFile) files.push(absolute);
       }
