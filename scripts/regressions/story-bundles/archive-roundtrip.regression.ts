@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createWriteStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import AdmZip from "adm-zip";
 
 const dataDir = mkdtempSync(join(tmpdir(), "marinara-story-bundle-archive-"));
 process.env.DATA_DIR = dataDir;
@@ -21,6 +22,8 @@ const { createStoryBundlesStorage } =
 const { importCharacter, importPersona } =
   await import("../../../packages/server/src/services/import/marinara.importer.js");
 const { buildBundleArchive } = await import("../../../packages/server/src/services/export/story-bundle-archive.js");
+const { eq } = await import("../../../packages/server/src/db/file-query.js");
+const schema = await import("../../../packages/server/src/db/schema/index.js");
 const { unpackAndBootstrapBundle } =
   await import("../../../packages/server/src/services/import/story-bundle-archive-import.js");
 
@@ -83,6 +86,28 @@ try {
     bundle.scenarios.map(({ title, openingMessage }) => ({ title, openingMessage })),
     [{ title: "The gate", openingMessage: "The gate opens." }],
   );
+
+  // A complete import tells which copy stands for which entry, and one with a hole leaves nothing behind.
+  const complete = await unpackAndBootstrapBundle(archivePath, db, { complete: true });
+  assert.deepEqual(
+    [party.id, npc.id].map((id) => complete.ids[id]),
+    complete.bundle.characterIds,
+  );
+  assert.deepEqual([complete.ids[persona.id]], complete.bundle.personaIds);
+  const count = async () => [
+    (await db.select().from(schema.characters)).length,
+    (await db.select().from(schema.storyBundles)).length,
+  ];
+  const before = await count();
+  const zip = new AdmZip(archivePath);
+  zip.deleteFile(`characters/${npc.id}/card.json`);
+  const holes = join(dataDir, "holes.storybundle");
+  zip.writeZip(holes);
+  await assert.rejects(unpackAndBootstrapBundle(holes, db, { complete: true }), /misses the entry/u);
+  assert.deepEqual(await count(), before, "a failed complete import removes what it had created");
+  const lenient = await unpackAndBootstrapBundle(holes, db);
+  assert.equal(lenient.bundle.characterIds.length, 1, "a shared file still loads with what it has");
+  assert.equal((await db.select().from(schema.characters).where(eq(schema.characters.id, npc.id))).length, 1);
 } finally {
   await db._fileStore.close();
   rmSync(dataDir, { recursive: true, force: true });

@@ -326,7 +326,12 @@ binary is a raw zip entry read one at a time. `format` is
     `manifest.json` into memory.
   - `unpackAndBootstrapBundle(archivePath, db)` — inserts
     characters/personas/lorebooks/presets, maps `isPartyMember` →
-    `partyCharacterIds`, and creates the `StoryBundle` row.
+    `partyCharacterIds`, and creates the `StoryBundle` row. With
+    `{ complete: true }` it is all or nothing: a missing or unreadable entry
+    fails the import and removes what it had created, and references between
+    entries point to the new copies. It returns `ids` (id in the archive to
+    local id). The RP library's connector, an extension with a repo of its own,
+    relies on this option and on `removeImportedEntries()`.
 - **Deduplication**: import deduplicates by name (case-insensitive) — existing
   characters/personas/lorebooks/presets are skipped, only new ones are created.
 - **Binary restore**: avatars/sprites/gallery are read one small, size-bounded

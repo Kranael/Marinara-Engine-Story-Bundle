@@ -23,6 +23,11 @@ import { GAME_ASSETS_DIR, buildAssetManifest } from "../game/asset-manifest.serv
 import { createStoryBundlesStorage } from "../storage/story-bundles.storage.js";
 import { importCharacter, importPersona, importLorebookPayload, importPreset } from "./marinara.importer.js";
 import { serializeBundle } from "../../routes/story-bundles.routes.js";
+import { deleteCard } from "../characters/card-writes.js";
+import { createLorebooksStorage } from "../storage/lorebooks.storage.js";
+import { createPromptsStorage } from "../storage/prompts.storage.js";
+import { characters } from "../../db/schema/index.js";
+import { inArray } from "../../db/file-query.js";
 import {
   BUNDLE_MANIFEST_FORMAT,
   isContentRating,
@@ -187,6 +192,56 @@ export interface BootstrapBundleResult {
   bundle: StoryBundle;
   /** What the file says about itself. Only offered: the user decides, and the bundle stays unrated until then. */
   suggestedRating: ContentRating | null;
+  /** Id in the archive to local id, for every entry that was taken over. */
+  ids: Record<string, string>;
+}
+
+export interface BootstrapBundleOptions {
+  /**
+   * Everything or nothing: an entry that cannot be read fails the import and removes what it had created. References
+   * between the entries then point to the new copies. Without it a broken entry is skipped, as for a shared file.
+   */
+  complete?: boolean;
+}
+
+/** Deletes imported cards, lorebooks and presets by id, with their files. Ids that no longer exist are skipped. */
+export async function removeImportedEntries(db: DB, ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const cards = await db
+    .select({ id: characters.id })
+    .from(characters)
+    .where(inArray(characters.id, [...ids]));
+  const cardIds = new Set(cards.map(({ id }) => id));
+  const lorebooks = createLorebooksStorage(db);
+  const presets = createPromptsStorage(db);
+  for (const id of ids) {
+    if (cardIds.has(id)) await deleteCard(db, id);
+    else if (await lorebooks.getById(id)) await lorebooks.remove(id);
+    else if (await presets.getById(id)) await presets.remove(id);
+  }
+}
+
+const swapIds = (value: unknown, ids: ReadonlyMap<string, string>): unknown =>
+  Array.isArray(value) ? value.flatMap((id) => (typeof id === "string" ? [ids.get(id) ?? id] : [])) : value;
+
+/** A lorebook names characters and personas by id, in its links and in the filters of its entries. */
+function withLocalCardIds(payload: unknown, ids: ReadonlyMap<string, string>): unknown {
+  const { lorebook, entries, ...rest } = payload as { lorebook?: Record<string, unknown>; entries?: unknown };
+  if (!lorebook) return payload;
+  return {
+    ...rest,
+    lorebook: {
+      ...lorebook,
+      characterIds: swapIds(lorebook.characterIds, ids),
+      personaIds: swapIds(lorebook.personaIds, ids),
+    },
+    entries: Array.isArray(entries)
+      ? entries.map((entry: Record<string, unknown>) => ({
+          ...entry,
+          characterFilterIds: swapIds(entry.characterFilterIds, ids),
+        }))
+      : entries,
+  };
 }
 
 /**
@@ -195,8 +250,20 @@ export interface BootstrapBundleResult {
  * insert every character/persona/lorebook/preset, map `isPartyMember` into
  * `partyCharacterIds`, and create the resulting StoryBundle row.
  */
-export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Promise<BootstrapBundleResult> {
+export async function unpackAndBootstrapBundle(
+  zipFilePath: string,
+  db: DB,
+  { complete = false }: BootstrapBundleOptions = {},
+): Promise<BootstrapBundleResult> {
   const { manifest, extractDir, cleanup } = await unpackBundleArchive(zipFilePath);
+  const ids = new Map<string, string>();
+  /** Remembers a taken over entry, or reports one that is missing. */
+  const settle = (map: Map<string, string>, id: string, result: { success: boolean; id?: string } | null) => {
+    if (result?.success && result.id) {
+      map.set(id, result.id);
+      ids.set(id, result.id);
+    } else if (complete) throw new Error(`The archive misses the entry ${id} or it cannot be read`);
+  };
   try {
     // Crucial: physical assets land in the real library BEFORE any DB work,
     // so a game can use them the instant the bundle is created.
@@ -210,7 +277,10 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
     for (const entry of manifest.characters) {
       const folder = join(extractDir, "characters", entry.id);
       const cardPath = join(folder, "card.json");
-      if (!existsSync(cardPath)) continue;
+      if (!existsSync(cardPath)) {
+        settle(characterIdMap, entry.id, null);
+        continue;
+      }
       const card = JSON.parse(await readFile(cardPath, "utf8")) as {
         data: Record<string, unknown>;
         comment?: string;
@@ -227,8 +297,9 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
           { data: card.data, metadata: { comment: card.comment }, avatar, sprites, gallery },
           db,
         );
-        if (result.success && result.id) characterIdMap.set(entry.id, result.id);
+        settle(characterIdMap, entry.id, result);
       } catch (err) {
+        if (complete) throw err;
         logger.warn(err, "[story-bundle-archive] Failed to import character %s from archive", entry.id);
       }
     }
@@ -237,7 +308,10 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
     for (const personaId of manifest.personaIds) {
       const folder = join(extractDir, "personas", personaId);
       const personaJsonPath = join(folder, "persona.json");
-      if (!existsSync(personaJsonPath)) continue;
+      if (!existsSync(personaJsonPath)) {
+        settle(personaIdMap, personaId, null);
+        continue;
+      }
       const personaRow = JSON.parse(await readFile(personaJsonPath, "utf8")) as Record<string, unknown>;
       const avatarFile = await findFileByStem(folder, "avatar");
       const [avatar, sprites, gallery] = await Promise.all([
@@ -247,8 +321,9 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
       ]);
       try {
         const result = await importPersona({ ...personaRow, avatar, sprites, gallery }, db);
-        if (result.success && result.id) personaIdMap.set(personaId, result.id);
+        settle(personaIdMap, personaId, result);
       } catch (err) {
+        if (complete) throw err;
         logger.warn(err, "[story-bundle-archive] Failed to import persona %s from archive", personaId);
       }
     }
@@ -256,12 +331,16 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
     const lorebookIdMap = new Map<string, string>();
     for (const lorebookId of manifest.lorebookIds) {
       const filePath = join(extractDir, "lorebooks", lorebookId, "lorebook.json");
-      if (!existsSync(filePath)) continue;
+      if (!existsSync(filePath)) {
+        settle(lorebookIdMap, lorebookId, null);
+        continue;
+      }
       try {
         const payload = JSON.parse(await readFile(filePath, "utf8"));
-        const result = await importLorebookPayload(payload, db);
-        if (result.success && result.id) lorebookIdMap.set(lorebookId, result.id);
+        const result = await importLorebookPayload(complete ? withLocalCardIds(payload, ids) : payload, db);
+        settle(lorebookIdMap, lorebookId, result);
       } catch (err) {
+        if (complete) throw err;
         logger.warn(err, "[story-bundle-archive] Failed to import lorebook %s from archive", lorebookId);
       }
     }
@@ -269,12 +348,16 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
     const presetIdMap = new Map<string, string>();
     for (const presetId of manifest.presetIds) {
       const filePath = join(extractDir, "presets", presetId, "preset.json");
-      if (!existsSync(filePath)) continue;
+      if (!existsSync(filePath)) {
+        settle(presetIdMap, presetId, null);
+        continue;
+      }
       try {
         const payload = JSON.parse(await readFile(filePath, "utf8"));
         const result = await importPreset(payload, db);
-        if (result.success && result.id) presetIdMap.set(presetId, result.id);
+        settle(presetIdMap, presetId, result);
       } catch (err) {
+        if (complete) throw err;
         logger.warn(err, "[story-bundle-archive] Failed to import preset %s from archive", presetId);
       }
     }
@@ -311,6 +394,11 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
       .map((entry) => characterIdMap.get(entry.id))
       .filter((id): id is string => !!id);
 
+    const gameConfig = manifest.gameConfig ? { ...manifest.gameConfig, rating: "sfw" as const } : manifest.gameConfig;
+    if (complete && gameConfig?.promptPresetId) {
+      gameConfig.promptPresetId = presetIdMap.get(gameConfig.promptPresetId) ?? null;
+    }
+
     const bundleStorage = createStoryBundlesStorage(db);
     const created = await bundleStorage.create({
       name: manifest.name,
@@ -330,7 +418,7 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
       partyCharacterIds,
       ratingNote: typeof manifest.ratingNote === "string" ? manifest.ratingNote.slice(0, 4000) : "",
       // Without its rating, which the storage would otherwise take over as the bundle's own.
-      gameConfig: manifest.gameConfig ? { ...manifest.gameConfig, rating: "sfw" } : manifest.gameConfig,
+      gameConfig,
       gameAssetSelection: manifest.assetSelection,
     });
     if (!created) throw new Error("Failed to create the imported story bundle");
@@ -338,7 +426,11 @@ export async function unpackAndBootstrapBundle(zipFilePath: string, db: DB): Pro
     return {
       bundle: serializeBundle(created as unknown as Record<string, unknown>),
       suggestedRating: isContentRating(manifest.rating) ? manifest.rating : null,
+      ids: Object.fromEntries(ids),
     };
+  } catch (error) {
+    if (complete) await removeImportedEntries(db, [...ids.values()]);
+    throw error;
   } finally {
     await cleanup();
   }
