@@ -9888,6 +9888,8 @@
   "storyBundles.world.chats": "Your stories",
   "storyBundles.world.scenes": "Ways to begin",
   "storyBundles.world.startScene": "Start with “{{name}}”",
+  "tts.assignedVoicesOnly.help": "Characters and player personas without their own voice stay silent in chats. Narration needs a separate narrator voice.",
+  "tts.assignedVoicesOnly.label": "Only read explicitly assigned voices",
   "tts.assignments.alreadyHasVoice": "Already has a voice",
   "tts.assignments.personaOption": "{{name}} (Persona)",
   "tts.assignments.selectSpeaker": "Select character or persona",

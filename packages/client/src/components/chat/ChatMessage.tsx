@@ -1204,7 +1204,13 @@ function RoleplayThinkingDisclosure({
   );
 }
 
-type DecorateQuote = (raw: string, speaker: string | null, node: ReactNode, key: number, gloss?: string) => ReactNode;
+type DecorateQuote = (
+  raw: string,
+  speaker: string | null,
+  node: ReactNode,
+  key: number,
+  gloss?: ReactNode,
+) => ReactNode;
 
 /**
  * Process speaker tags into ReactNodes with per-character dialogue coloring.
@@ -1292,7 +1298,7 @@ function highlightDialogue(
   dialogueColor?: string,
   boldDialogue = true,
   ownDialogueColor = false,
-  decorateQuote?: (raw: string, node: ReactNode, key: number, gloss?: string) => ReactNode,
+  decorateQuote?: (raw: string, node: ReactNode, key: number, gloss?: ReactNode) => ReactNode,
   taggedSpeaker = false,
 ): ReactNode[] {
   // Step 1: Find protected zones where quotes should NOT trigger dialogue detection.
@@ -1341,15 +1347,17 @@ function highlightDialogue(
     const closeQuote = raw[raw.length - 1];
     const inner = raw.slice(1, -1);
     const DialogueTag = boldDialogue ? "strong" : "span";
+    const dialogueStyle = dialogueColor ? { color: dialogueColor } : undefined;
+    const dialogueClass = !dialogueColor
+      ? "text-black dark:text-white"
+      : ownDialogueColor
+        ? CHARACTER_COLOR_CLASS
+        : undefined;
 
     // Apply markdown inside the quoted text, then wrap in a dialogue span/strong.
     const innerNodes = applyInlineMarkdown(inner, `mq${key}`);
     const quoteNode = (
-      <DialogueTag
-        key={`d${key}`}
-        style={dialogueColor ? { color: dialogueColor } : undefined}
-        className={!dialogueColor ? "text-black dark:text-white" : ownDialogueColor ? CHARACTER_COLOR_CLASS : undefined}
-      >
+      <DialogueTag key={`d${key}`} style={dialogueStyle} className={dialogueClass}>
         {openQuote}
         {innerNodes}
         {closeQuote}
@@ -1364,7 +1372,18 @@ function highlightDialogue(
       const looksSpoken = !leadIn || /[,:]$/.test(leadIn) || /[.!?…。！？]$/.test(inner.trim());
       const gloss = roleplayQuoteGloss(raw, text.slice(q.end));
       if (taggedSpeaker || looksSpoken || gloss) {
-        result.push(decorateQuote(raw, quoteNode, key, gloss?.text));
+        result.push(
+          decorateQuote(
+            raw,
+            quoteNode,
+            key,
+            gloss && (
+              <span data-roleplay-dialogue-gloss="" style={dialogueStyle} className={cn(dialogueClass, "font-medium")}>
+                {gloss.text}
+              </span>
+            ),
+          ),
+        );
         lastIndex += gloss?.length ?? 0;
       } else result.push(quoteNode);
     } else result.push(quoteNode);
@@ -3976,9 +3995,16 @@ export const ChatMessage = memo(function ChatMessage({
         extractedDialogue && matchRoleplayDialogueAudio(quote, taggedSpeaker, extractedDialogue.requests, ttsConfig);
       const dialogue = matchRoleplayDialogueAudio(quote, taggedSpeaker, inlineDialogueRequests, ttsConfig);
       const actor = (extracted ?? dialogue)?.[0];
+      // In assigned-only mode, an untagged line rejected by speaker extraction must not borrow the reply author's voice.
+      const requireExtractedSpeaker =
+        !taggedSpeaker &&
+        ttsConfig?.voiceMode === "per-character" &&
+        ttsConfig.assignedVoicesOnly &&
+        usesTTSSpeakerExtractor;
       const requests =
         extracted ??
-        (dialogue &&
+        (!requireExtractedSpeaker &&
+          dialogue &&
           (matchRoleplayDialogueAudio(
             quote,
             taggedSpeaker ?? actor?.speaker ?? null,

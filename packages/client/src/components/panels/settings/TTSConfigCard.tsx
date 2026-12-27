@@ -713,6 +713,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
   const [voice, setVoice] = useState("alloy");
   const [voiceMode, setVoiceMode] = useState<TTSVoiceMode>("single");
   const [voiceAssignments, setVoiceAssignments] = useState<TTSVoiceAssignment[]>([]);
+  const [assignedVoicesOnly, setAssignedVoicesOnly] = useState(false);
   const [narratorVoiceEnabled, setNarratorVoiceEnabled] = useState(false);
   const [narratorVoice, setNarratorVoice] = useState("");
   /** The narrator's own source (#9970): "" for the character voices' source, an Audio connection or the built-in model. */
@@ -839,6 +840,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
     setVoice(savedConfig.voice);
     setVoiceMode(savedConfig.voiceMode ?? "single");
     setVoiceAssignments(savedConfig.voiceAssignments ?? []);
+    setAssignedVoicesOnly(savedConfig.assignedVoicesOnly ?? false);
     setNarratorVoiceEnabled(savedConfig.narratorVoiceEnabled ?? false);
     setNarratorVoice(savedConfig.narratorVoice ?? "");
     setNarratorSource(savedConfig.narratorSource ?? "");
@@ -934,6 +936,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
     voice,
     voiceMode,
     voiceAssignments,
+    assignedVoicesOnly,
     narratorVoiceEnabled,
     narratorVoice,
     narratorSource,
@@ -1455,6 +1458,17 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
               <span>{localizeUi("ui.panels.ttsconfigcard.refresh")}</span>
             </Button>
           </div>
+          <ToggleRow
+            label={localizeUi("tts.assignedVoicesOnly.label")}
+            checked={voiceMode === "per-character" && assignedVoicesOnly}
+            onChange={(enabled) => {
+              const nextMode = enabled ? "per-character" : voiceMode;
+              setAssignedVoicesOnly(enabled);
+              setVoiceMode(nextMode);
+              mark({ assignedVoicesOnly: enabled, voiceMode: nextMode });
+            }}
+          />
+          <p className="text-xs text-[var(--muted-foreground)]">{localizeUi("tts.assignedVoicesOnly.help")}</p>
           {voiceAssignments.map((assignment, index) => (
             <div
               key={`voice-assignment-${index}`}

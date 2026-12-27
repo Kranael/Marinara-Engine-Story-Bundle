@@ -31,6 +31,7 @@ for (const [mode, extractor] of [
   }) => {
     const characterIds: string[] = [];
     let chatId: string | undefined;
+    let personaId: string | undefined;
     let releaseFirst = () => {};
     let releaseSecond = () => {};
     const first = new Promise<void>((resolve) => (releaseFirst = resolve));
@@ -55,10 +56,14 @@ for (const [mode, extractor] of [
         });
         expect(uploaded.ok(), await uploaded.text()).toBe(true);
       }
+      const player = await request.post("/api/characters/personas", { data: { name: "Kranael" } });
+      expect(player.ok()).toBe(true);
+      personaId = ((await player.json()) as { id: string }).id;
       const chat = await createChat(request, {
         name: "Dialogue audio",
         mode: "roleplay",
         characterIds,
+        personaId,
         metadata: { groupChatMode: mode },
       });
       chatId = chat.id;
@@ -81,13 +86,14 @@ for (const [mode, extractor] of [
           (mode === "individual"
             ? '<speaker="Mira">«Я рядом.» [Ich bin hier.]</speaker>'
             : '<speaker="Mira">«Я рядом.»</speaker> [Ich bin hier.]') +
-          " Die Tür fällt leise zu.",
+          ' Die Tür fällt leise zu. <speaker="Kranael">"Das mache ich selbst."</speaker> <speaker="NPC">"Nicht mein Problem."</speaker>',
       });
       const expected = [
         { text: "Komm kurz rein.", speaker: "Lina", ...(extractor ? { tone: "quiet" } : {}) },
         { text: "Я рядом.", speaker: "Mira", ...(extractor ? { tone: "tender" } : {}) },
       ];
       const spoken: { text: string; speaker: string; tone?: string }[] = [];
+      const spokenVoices: string[] = [];
       let extractionCalls = 0;
       await page.route("**/api/tts/roleplay-speaker-extractor", (route) => {
         extractionCalls++;
@@ -96,6 +102,8 @@ for (const [mode, extractor] of [
             segments: [
               { kind: "narration", text: "Lina öffnet die Tür." },
               ...expected.map((line) => ({ kind: "dialogue", ...line })),
+              { kind: "dialogue", speaker: "Kranael", text: "Das mache ich selbst." },
+              { kind: "dialogue", speaker: "NPC", text: "Nicht mein Problem." },
             ],
           },
         });
@@ -106,13 +114,21 @@ for (const [mode, extractor] of [
             enabled: true,
             autoplayRP: false,
             dialogueOnly: false,
-            voice: "test",
+            voice: "test-fallback",
+            voiceMode: "per-character",
+            assignedVoicesOnly: true,
+            voiceAssignments: characterIds.map((id, index) => ({
+              characterId: id,
+              characterName: index === 0 ? "Lina" : "Mira",
+              voice: index === 0 ? "test-lina" : "test-mira",
+            })),
             roleplaySpeakerExtractorEnabled: extractor,
           }),
         }),
       );
       await page.route("**/api/tts/speak", async (route) => {
-        const { text, speaker, tone } = route.request().postDataJSON();
+        const { text, speaker, tone, voice } = route.request().postDataJSON();
+        spokenVoices.push(voice);
         spoken.push({ text, speaker, ...(tone ? { tone } : {}) });
         await (text === "Komm kurz rein." ? first : second);
         await route.fulfill({ contentType: "audio/wav", body: silentWave() });
@@ -136,6 +152,14 @@ for (const [mode, extractor] of [
       await expect(row.getByText("[Ich bin hier.]", { exact: true })).toHaveCount(1);
       await expect(german.locator("[data-roleplay-dialogue-gloss]")).toHaveCount(0);
       expect(await gloss.evaluate((node) => node.previousElementSibling?.textContent)).toContain("Я рядом.");
+      expect(await gloss.evaluate((node) => getComputedStyle(node).color)).toBe(
+        await gloss.evaluate((node) => getComputedStyle(node.previousElementSibling!).color),
+      );
+      for (const text of ["Das mache ich selbst.", "Nicht mein Problem."]) {
+        const mutedSpeaker = row.locator("[data-roleplay-dialogue]").filter({ hasText: text });
+        await expect(mutedSpeaker).toBeVisible();
+        await expect(mutedSpeaker.getByRole("button")).toHaveCount(0);
+      }
       const historyLine = page.locator(`[data-message-id="${history.id}"] [data-roleplay-dialogue]`);
       await expect(german.getByRole("img", { name: "Lina", exact: true })).toBeVisible();
       await expect(russian.getByRole("img", { name: "Mira", exact: true })).toBeVisible();
@@ -152,14 +176,14 @@ for (const [mode, extractor] of [
         await russian.locator("img").getAttribute("src"),
       );
       await expect(row).toContainText("Lina öffnet die Tür.");
-      await expect(row.locator("[data-roleplay-dialogue]")).toHaveCount(2);
+      await expect(row.locator("[data-roleplay-dialogue]")).toHaveCount(4);
       await expect(row.locator("strong").filter({ hasText: "Mira nickt." })).toBeVisible();
       if (mode === "individual") {
         const turns = row.locator("[data-roleplay-turn]");
-        await expect(turns).toHaveCount(5);
+        await expect(turns).toHaveCount(7);
         expect(
           await turns.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-roleplay-turn"))),
-        ).toEqual(["narration", "dialogue", "narration", "dialogue", "narration"]);
+        ).toEqual(["narration", "dialogue", "narration", "dialogue", "narration", "dialogue", "dialogue"]);
         await expect(turns.nth(0)).toContainText("Eisprinzessin");
         await expect(turns.nth(2)).toContainText("Mira nickt.");
         await expect(turns.nth(4)).toContainText("Die Tür fällt leise zu.");
@@ -228,12 +252,14 @@ for (const [mode, extractor] of [
       await russian.getByRole("button", { name: "Play dialogue" }).click();
       await expect.poll(played).toBe(1);
       expect(spoken).toEqual(expected);
+      expect(spokenVoices).toEqual(["test-lina", "test-mira"]);
       expect(extractionCalls).toBe(extractor ? 1 : 0);
       await expect(historyLine.getByRole("button", { name: "Generate dialogue audio" })).toBeVisible();
     } finally {
       releaseFirst();
       releaseSecond();
       if (chatId) await request.delete(`/api/chats/${chatId}?force=true`);
+      if (personaId) await request.delete(`/api/characters/personas/${personaId}`);
       for (const id of characterIds) await request.delete(`/api/characters/${id}`);
     }
   });

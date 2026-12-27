@@ -16,6 +16,7 @@ import {
 import {
   buildTTSVoiceRequests,
   cleanTTSInputText,
+  explicitTTSChatVoice,
   filterTTSText,
   hashTTSCacheKey,
   normalizeTTSCharacterName,
@@ -335,9 +336,10 @@ export function buildExtractedRoleplayTTSVoiceRequestsWithOrigins(
 
   return spokenEntries.flatMap<TTSVoiceRequestWithSegmentOrigin>(({ segment, segmentIndex }, spokenPos) => {
     if (segment.kind === "narration") {
-      const voice = resolveTTSNarratorVoice(config);
+      const explicit = explicitTTSChatVoice(config, "Narrator");
+      const voice = explicit ?? resolveTTSNarratorVoice(config);
       const narrator = isTTSNarratorSourceLine(config, "Narrator");
-      if (config.source === "elevenlabs" && !voice && !narrator) return [];
+      if ((explicit !== undefined || config.source === "elevenlabs") && !voice && !narrator) return [];
       return splitTTSChunks(cleanTTSInputText(segment.text, config), config).map((text, chunkIndex) => ({
         segmentIndex,
         chunkIndex,
@@ -367,17 +369,19 @@ export function buildExtractedRoleplayTTSVoiceRequestsWithOrigins(
       persona?.id && (persona.id === characterId || (!characterId && isTTSPersonaSpeaker(speaker, persona))),
     );
     const personaVoice = persona?.id === characterId ? getTTSPersonaVoice(config, persona) : "";
+    const explicit = explicitTTSChatVoice(config, speaker, characterId);
     const voice =
-      personaVoice ||
-      resolveTTSVoiceForSpeaker(
-        personaSpeaker && characterId !== persona?.id ? { ...config, voiceMode: "single" } : config,
-        speaker,
-        characterId,
-        npcFallbackHint,
-        !characterId && Boolean(isAmbiguousSpeaker?.(speaker)),
-      );
+      explicit ??
+      (personaVoice ||
+        resolveTTSVoiceForSpeaker(
+          personaSpeaker && characterId !== persona?.id ? { ...config, voiceMode: "single" } : config,
+          speaker,
+          characterId,
+          npcFallbackHint,
+          !characterId && Boolean(isAmbiguousSpeaker?.(speaker)),
+        ));
     const narrator = isTTSNarratorSourceLine(config, speaker, personaVoice);
-    if (config.source === "elevenlabs" && !voice && !narrator) return [];
+    if ((explicit !== undefined || config.source === "elevenlabs") && !voice && !narrator) return [];
 
     const chunks = splitTTSChunks(segment.text, config);
     const tone = segment.tone?.trim();

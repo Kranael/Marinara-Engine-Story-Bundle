@@ -209,6 +209,8 @@ const ttsConfigBaseSchema = z.object({
   elevenLabsGameMusic: z.boolean().default(false),
   voiceMode: ttsVoiceModeSchema.default("single"),
   voiceAssignments: z.array(ttsVoiceAssignmentSchema).default([]),
+  /** In per-character mode, do not synthesize chat lines for speakers without an explicit voice. */
+  assignedVoicesOnly: z.boolean().default(false),
   narratorVoiceEnabled: z.boolean().default(false),
   narratorVoice: z.string().default(""),
   /**

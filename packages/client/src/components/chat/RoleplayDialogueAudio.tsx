@@ -169,7 +169,7 @@ export function RoleplayDialogueAudio({
   avatarUrl?: string | null;
   avatarCrop?: AvatarCrop | null;
   audio?: LineAudioProps;
-  gloss?: string;
+  gloss?: ReactNode;
   layout?: "inline" | "turn";
 }) {
   const { t } = useTranslation();
@@ -189,14 +189,7 @@ export function RoleplayDialogueAudio({
   const line = (
     <>
       {children}
-      {gloss && (
-        <>
-          {" "}
-          <span data-roleplay-dialogue-gloss="" className="font-normal text-[var(--marinara-chat-chrome-panel-muted)]">
-            {gloss}
-          </span>
-        </>
-      )}
+      {gloss && <> {gloss}</>}
     </>
   );
   if (turn) {

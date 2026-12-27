@@ -242,6 +242,7 @@ function buildTTSConfigCacheSignature(config: TTSConfig): string {
     config.npcDefaultVoicesEnabled ? "npc-defaults" : "npc-global",
     JSON.stringify(config.npcDefaultMaleVoices ?? []),
     JSON.stringify(config.npcDefaultFemaleVoices ?? []),
+    ...(config.voiceMode === "per-character" && config.assignedVoicesOnly ? ["assigned-only"] : []),
   ].join("\n");
 }
 
@@ -344,6 +345,13 @@ export function getCharacterNameVoice(
     character.characterName,
     character.characterId,
   );
+}
+
+/** Undefined preserves legacy routing. An empty string in assigned-only mode means the speaker stays silent. */
+export function explicitTTSChatVoice(config: TTSConfig, speaker?: string | null, characterId?: string | null) {
+  if (config.voiceMode !== "per-character" || !config.assignedVoicesOnly) return undefined;
+  if (isTTSNarratorSpeaker(speaker) && config.narratorVoiceEnabled) return config.narratorVoice.trim();
+  return characterId ? getCharacterVoiceAssignment(config.voiceAssignments, characterId).trim() : "";
 }
 
 export function resolveTTSVoiceForSpeaker(
@@ -765,18 +773,20 @@ export function buildTTSVoiceRequests(
       (persona.id === resolvedCharacterId || (!resolvedCharacterId && isTTSPersonaSpeaker(speaker, persona))),
     );
     const personaVoice = persona?.id === resolvedCharacterId ? getTTSPersonaVoice(config, persona) : "";
+    const explicit = explicitTTSChatVoice(config, speaker, resolvedCharacterId);
     const voice =
-      personaVoice ||
-      resolveTTSVoiceForSpeaker(
-        personaSpeaker && resolvedCharacterId !== persona?.id ? { ...config, voiceMode: "single" } : config,
-        speaker,
-        resolvedCharacterId,
-        undefined,
-        !resolvedCharacterId && Boolean(isAmbiguousSpeaker?.(speaker)),
-      );
+      explicit ??
+      (personaVoice ||
+        resolveTTSVoiceForSpeaker(
+          personaSpeaker && resolvedCharacterId !== persona?.id ? { ...config, voiceMode: "single" } : config,
+          speaker,
+          resolvedCharacterId,
+          undefined,
+          !resolvedCharacterId && Boolean(isAmbiguousSpeaker?.(speaker)),
+        ));
     // The narrator's own source has voices of its own, so the main source's missing voice does not silence it.
     const narrator = isTTSNarratorSourceLine(config, speaker, personaVoice);
-    if (config.source === "elevenlabs" && !voice && !narrator) return [];
+    if ((explicit !== undefined || config.source === "elevenlabs") && !voice && !narrator) return [];
 
     const chunks = splitTTSChunks(utterance.text, config);
     return chunks.map((chunk, chunkIndex) => ({
