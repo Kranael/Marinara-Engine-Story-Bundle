@@ -1,6 +1,6 @@
 import type { GameNpc } from "@marinara-engine/shared";
 import { UPSTREAM_NAMES } from "../../lib/app-names.js";
-import { ASSISTANT_AVATAR } from "../professor-mari/luna.js";
+import { ASSISTANT_AVATAR } from "../professor-mari/assistant-character.js";
 
 export const BUILT_IN_MARI_AVATAR = UPSTREAM_NAMES ? "/sprites/mari/Mari_profile.png" : ASSISTANT_AVATAR;
 

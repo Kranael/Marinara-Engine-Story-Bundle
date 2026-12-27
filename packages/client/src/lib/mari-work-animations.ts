@@ -222,7 +222,7 @@ export const MARI_APPEARANCE_PACKS: readonly MariAppearancePack[] = UPSTREAM_NAM
   : [ownPack(UPSTREAM_PACKS[0]!)];
 
 function ownPack(pack: MariAppearancePack): MariAppearancePack {
-  return JSON.parse(JSON.stringify(pack).replaceAll("/sprites/mari/basic/", "/sprites/luna/"));
+  return JSON.parse(JSON.stringify(pack).replaceAll("/sprites/mari/basic/", "/sprites/assistant/"));
 }
 
 /**

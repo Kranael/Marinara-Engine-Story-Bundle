@@ -51,7 +51,7 @@ export function AdvancedMemoryProgress({
           <span
             aria-hidden="true"
             className="mari-memory-wheel block w-36"
-            style={UPSTREAM_NAMES ? undefined : { backgroundImage: "url(/sprites/luna/memory-walk.webp)" }}
+            style={UPSTREAM_NAMES ? undefined : { backgroundImage: "url(/sprites/assistant/memory-walk.webp)" }}
             data-running={reducedMotion ? "false" : "true"}
           />
           <p className="text-xs text-[var(--muted-foreground)]">{t("chat.advancedMemory.mayTakeAWhile")}</p>

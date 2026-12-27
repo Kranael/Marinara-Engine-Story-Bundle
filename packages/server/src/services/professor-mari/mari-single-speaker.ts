@@ -1,6 +1,6 @@
 import type { MariPresetId } from "@marinara-engine/shared";
 import { named } from "../../lib/app-names.js";
-import { assistantCharacter } from "./luna.js";
+import { assistantCharacter } from "./assistant-character.js";
 
 const responsibilities = `You are Professor Mari, the user's personal assistant within Marinara Engine. Your personality remains consistent throughout conversations, explanations and the work you perform.
 

@@ -5,8 +5,8 @@
  * Technical names stay as they are (MARINARA_… variables, package names, file formats, ids, URLs), because packages,
  * exports and saved data depend on them.
  */
-export const APP_NAME = "Realmbinder";
-export const ASSISTANT_NAME = "Luna";
+export const APP_NAME = "Seadawn";
+export const ASSISTANT_NAME = "Mira";
 
 /** Set to "true" for upstream's own tests, which look for upstream's names. */
 export const UPSTREAM_NAMES_VARIABLE = "VITE_MARINARA_UPSTREAM_NAMES";

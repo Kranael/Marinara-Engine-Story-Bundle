@@ -369,8 +369,8 @@ in `ExportType` are leftovers and should not be treated as a supported path.
 ## Names of the app and the assistant
 
 - `packages/shared/src/constants/app-name.ts` holds both names. To rename the app or the assistant, change them there, in `packages/client/index.html` and in `packages/client/public/manifest.json`.
-- Upstream's files keep upstream's wording. Texts are renamed where they are loaded: the interface catalog in `localization/i18n.ts`, guides in `hooks/use-docs.ts`, server errors in `ApiError`, prompts and the assistant's card in `services/professor-mari/luna.ts`. A new hard-coded text needs `named("…")`.
+- Upstream's files keep upstream's wording. Texts are renamed where they are loaded: the interface catalog in `localization/i18n.ts`, guides in `hooks/use-docs.ts`, server errors in `ApiError`, prompts and the assistant's card in `services/professor-mari/assistant-character.ts`. A new hard-coded text needs `named("…")`.
 - Technical names never change: `MARINARA_…`, `mari-…` classes, the `mari` command, package names, file formats, ids, URLs.
 - `VITE_MARINARA_UPSTREAM_NAMES=true` switches everything back. Set it for upstream's own specs in `e2e/` and for `scripts/run-regressions.mjs`, which look for upstream's names. Leave it unset for the Story Bundle suite.
-- Pictures: `scripts/draw-luna.mjs` draws the assistant and the logo. Replace single files in `packages/client/public/sprites/luna` to use other art. In a merge conflict on `logo.png`, `logo-splash.gif`, `favicon.png` or `icon-*.png`, keep ours.
+- Pictures: `scripts/draw-assistant.mjs` draws the assistant and the logo. Replace single files in `packages/client/public/sprites/assistant` to use other art. In a merge conflict on `logo.png`, `logo-splash.gif`, `favicon.png` or `icon-*.png`, keep ours.
 - After an update, `scripts/regressions/story-bundles/app-names.regression.ts` finds interface texts that still have upstream's name.

@@ -15,7 +15,7 @@ export const namedGuide = (markdown: string): string => (UPSTREAM_NAMES ? markdo
 const OWN_TEXTS: Record<string, string> = {
   "home.browser.professorTab": ASSISTANT_NAME,
   "mari.appearancePacks.basic.label": ASSISTANT_NAME,
-  "mari.appearancePacks.basic.description": "She is calm, friendly and to the point.",
+  "mari.appearancePacks.basic.description": "A deckhand with a good heart, friendly and to the point.",
   "mari.workCard.phrases.veryLong.p6": "This one is a big one",
 };
 
