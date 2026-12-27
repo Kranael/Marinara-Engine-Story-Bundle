@@ -34,7 +34,16 @@ type LineAudioProps = {
   volume: number;
 };
 
-function LineAudio({ requests, messageId, chatId, queue, autoPrepare, clearing, volume }: LineAudioProps) {
+function LineAudio({
+  requests,
+  messageId,
+  chatId,
+  queue,
+  autoPrepare,
+  clearing,
+  volume,
+  prominent = false,
+}: LineAudioProps & { prominent?: boolean }) {
   const { t } = useTranslation();
   const takeVersion = useSyncExternalStore(subscribeTTSTakes, getTTSTakesSnapshotVersion, getTTSTakesSnapshotVersion);
   const clips = useMemo(() => {
@@ -108,8 +117,13 @@ function LineAudio({ requests, messageId, chatId, queue, autoPrepare, clearing, 
     <IconButton
       label={label}
       size="icon"
+      variant={prominent ? "primary" : undefined}
       aria-busy={pending || undefined}
-      className="ms-1 inline-flex !h-8 !min-h-8 !w-8 !min-w-8 align-middle pointer-coarse:!h-11 pointer-coarse:!w-11"
+      className={
+        prominent
+          ? "inline-flex !h-9 !min-h-9 !w-9 !min-w-9 shrink-0 align-middle pointer-coarse:!h-11 pointer-coarse:!w-11"
+          : "ms-1 inline-flex !h-8 !min-h-8 !w-8 !min-w-8 align-middle pointer-coarse:!h-11 pointer-coarse:!w-11"
+      }
       disabled={pending || clearing}
       onDoubleClick={(event) => event.stopPropagation()}
       onClick={(event) => {
@@ -131,7 +145,12 @@ function LineAudio({ requests, messageId, chatId, queue, autoPrepare, clearing, 
         }
       }}
     >
-      <Glyph size={14} className={pending ? "motion-safe:animate-spin" : undefined} aria-hidden="true" />
+      <Glyph
+        size={prominent ? 16 : 14}
+        fill={prominent && ready ? "currentColor" : "none"}
+        className={pending ? "motion-safe:animate-spin" : undefined}
+        aria-hidden="true"
+      />
     </IconButton>
   );
 }
@@ -167,7 +186,7 @@ export function RoleplayDialogueAudio({
       fallbackClassName="bg-[var(--secondary)] text-[0.625rem] text-[var(--secondary-foreground)]"
     />
   ) : null;
-  const control = audio && <LineAudio {...audio} />;
+  const control = audio && <LineAudio {...audio} prominent={turn} />;
   if (turn) {
     return (
       <div
@@ -180,8 +199,8 @@ export function RoleplayDialogueAudio({
           <span className="truncate">{speaker ?? t("chat.roleplay.dialogue.unknownSpeaker")}</span>
         </div>
         <div className="mt-1 flex min-w-0 items-center gap-2">
-          <div className="min-w-0 flex-1">{children}</div>
           {control}
+          <div className="min-w-0">{children}</div>
         </div>
       </div>
     );
@@ -189,6 +208,9 @@ export function RoleplayDialogueAudio({
   return (
     <span data-roleplay-dialogue="" className="whitespace-normal">
       {portrait}
+      {speaker && (
+        <span className="me-1 font-semibold text-[var(--marinara-chat-chrome-highlight-text)]">{speaker}:</span>
+      )}
       {children}
       {control}
     </span>

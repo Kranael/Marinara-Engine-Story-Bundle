@@ -154,6 +154,18 @@ for (const [mode, extractor] of [
         await expect(row.locator("[data-roleplay-transcript-turns]")).toHaveCount(0);
         expect(await german.evaluate((node) => node.tagName)).toBe("SPAN");
         expect(await russian.evaluate((node) => node.tagName)).toBe("SPAN");
+        for (const [line, name] of [
+          [german, "Lina"],
+          [russian, "Mira"],
+        ] as const) {
+          const speaker = line.getByText(`${name}:`, { exact: true });
+          await expect(speaker).toBeVisible();
+          const followsPortrait = await speaker.evaluate((element) => {
+            const previous = element.previousElementSibling;
+            return Boolean(previous?.matches("img") || previous?.querySelector("img"));
+          });
+          expect(followsPortrait).toBe(true);
+        }
       }
       await expect(page.locator("[data-roleplay-dialogue]").filter({ hasText: "Text der Spielerfigur." })).toHaveCount(
         0,
@@ -178,7 +190,20 @@ for (const [mode, extractor] of [
       await expect(german.getByRole("button", { name: "Play dialogue" })).toBeEnabled();
       await expect(russian.getByRole("button", { name: "Preparing dialogue audio" })).toBeDisabled();
       releaseSecond();
-      await expect(russian.getByRole("button", { name: "Play dialogue" })).toBeEnabled();
+      const playRussian = russian.getByRole("button", { name: "Play dialogue" });
+      await expect(playRussian).toBeEnabled();
+      if (mode === "individual") {
+        // Play belongs at the left of the sentence, not at the far edge of the card.
+        const box = await playRussian.boundingBox();
+        const text = await russian
+          .getByText(/Я рядом\./)
+          .last()
+          .boundingBox();
+        expect(box).not.toBeNull();
+        expect(text).not.toBeNull();
+        expect(box!.x + box!.width).toBeLessThanOrEqual(text!.x);
+        await expect(playRussian).toHaveClass(/mari-chrome-control--primary/);
+      }
       expect(await played()).toBe(0);
       await russian.getByRole("button", { name: "Play dialogue" }).click();
       await expect.poll(played).toBe(1);
