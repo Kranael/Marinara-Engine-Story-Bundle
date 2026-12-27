@@ -179,9 +179,7 @@ export function RoleplayDialogueAudio({
       crop={avatarCrop}
       size={turn ? "sm" : "xs"}
       loading="lazy"
-      className={
-        turn ? "inline-flex ring-1 ring-[var(--border)]" : "me-1 inline-flex align-middle ring-1 ring-[var(--border)]"
-      }
+      className={turn ? "inline-flex ring-1 ring-[var(--border)]" : "me-1 mt-1 inline-flex ring-1 ring-[var(--border)]"}
       fallback={speaker.slice(0, 1).toUpperCase()}
       fallbackClassName="bg-[var(--secondary)] text-[0.625rem] text-[var(--secondary-foreground)]"
     />
@@ -206,13 +204,20 @@ export function RoleplayDialogueAudio({
     );
   }
   return (
-    <span data-roleplay-dialogue="" className="whitespace-normal">
+    <span
+      data-roleplay-dialogue=""
+      className="inline-grid max-w-full grid-cols-[auto_minmax(0,1fr)] items-start align-middle whitespace-normal"
+    >
       {portrait}
-      {speaker && (
-        <span className="me-1 font-semibold text-[var(--marinara-chat-chrome-highlight-text)]">{speaker}:</span>
-      )}
-      {children}
-      {control}
+      <span className="col-start-2 min-w-0">
+        <span>
+          {children}
+          {control}
+        </span>
+        {speaker && (
+          <span className="block text-xs leading-tight text-[var(--marinara-chat-chrome-panel-muted)]">{speaker}</span>
+        )}
+      </span>
     </span>
   );
 }

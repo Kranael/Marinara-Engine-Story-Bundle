@@ -154,17 +154,17 @@ for (const [mode, extractor] of [
         await expect(row.locator("[data-roleplay-transcript-turns]")).toHaveCount(0);
         expect(await german.evaluate((node) => node.tagName)).toBe("SPAN");
         expect(await russian.evaluate((node) => node.tagName)).toBe("SPAN");
-        for (const [line, name] of [
-          [german, "Lina"],
-          [russian, "Mira"],
+        for (const [line, name, quote] of [
+          [german, "Lina", /Komm kurz rein\./],
+          [russian, "Mira", /Я рядом\./],
         ] as const) {
-          const speaker = line.getByText(`${name}:`, { exact: true });
+          const speaker = line.getByText(name, { exact: true });
           await expect(speaker).toBeVisible();
-          const followsPortrait = await speaker.evaluate((element) => {
-            const previous = element.previousElementSibling;
-            return Boolean(previous?.matches("img") || previous?.querySelector("img"));
-          });
-          expect(followsPortrait).toBe(true);
+          const caption = await speaker.boundingBox();
+          const text = await line.getByText(quote).last().boundingBox();
+          expect(caption).not.toBeNull();
+          expect(text).not.toBeNull();
+          expect(caption!.y).toBeGreaterThanOrEqual(text!.y + text!.height);
         }
       }
       await expect(page.locator("[data-roleplay-dialogue]").filter({ hasText: "Text der Spielerfigur." })).toHaveCount(
