@@ -168,9 +168,12 @@ test.describe("Story Bundle Editor — Positive", () => {
 
   test("a bundle has no persona of its own", async ({ page }) => {
     const { bundle, editor } = await openEditorForBundle(page, "empty.json");
+    const charsTab = new StoryBundleCharactersTabPage(page);
     const api = new StoryBundleAPI(page);
 
-    await expect(editor.charactersTab).toBeVisible();
+    // A phone keeps the tabs in a menu, so open one instead of looking for it.
+    await editor.switchToCharacters();
+    await charsTab.waitFor();
     await expect(editor.personasTab).toHaveCount(0);
 
     await api.delete(bundle.id);
