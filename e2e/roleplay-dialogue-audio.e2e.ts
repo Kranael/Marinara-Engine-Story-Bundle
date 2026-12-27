@@ -160,11 +160,15 @@ for (const [mode, extractor] of [
         ] as const) {
           const speaker = line.getByText(name, { exact: true });
           await expect(speaker).toBeVisible();
-          const caption = await speaker.boundingBox();
+          const header = await speaker.boundingBox();
+          const portrait = await line.getByRole("img", { name, exact: true }).boundingBox();
           const text = await line.getByText(quote).last().boundingBox();
-          expect(caption).not.toBeNull();
+          expect(header).not.toBeNull();
+          expect(portrait).not.toBeNull();
           expect(text).not.toBeNull();
-          expect(caption!.y).toBeGreaterThanOrEqual(text!.y + text!.height);
+          expect(header!.y + header!.height).toBeLessThanOrEqual(text!.y);
+          expect(portrait!.y + portrait!.height).toBeLessThanOrEqual(text!.y);
+          expect(portrait!.x + portrait!.width).toBeLessThanOrEqual(header!.x);
         }
       }
       await expect(page.locator("[data-roleplay-dialogue]").filter({ hasText: "Text der Spielerfigur." })).toHaveCount(
