@@ -161,6 +161,7 @@ export function RoleplayDialogueAudio({
   avatarUrl,
   avatarCrop,
   audio,
+  gloss,
   layout = "inline",
 }: {
   children: ReactNode;
@@ -168,6 +169,7 @@ export function RoleplayDialogueAudio({
   avatarUrl?: string | null;
   avatarCrop?: AvatarCrop | null;
   audio?: LineAudioProps;
+  gloss?: string;
   layout?: "inline" | "turn";
 }) {
   const { t } = useTranslation();
@@ -184,6 +186,19 @@ export function RoleplayDialogueAudio({
     />
   ) : null;
   const control = audio && <LineAudio {...audio} prominent={turn} />;
+  const line = (
+    <>
+      {children}
+      {gloss && (
+        <>
+          {" "}
+          <span data-roleplay-dialogue-gloss="" className="font-normal text-[var(--marinara-chat-chrome-panel-muted)]">
+            {gloss}
+          </span>
+        </>
+      )}
+    </>
+  );
   if (turn) {
     return (
       <div
@@ -197,7 +212,7 @@ export function RoleplayDialogueAudio({
         </div>
         <div className="mt-1 flex min-w-0 items-center gap-2">
           {control}
-          <div className="min-w-0">{children}</div>
+          <div className="min-w-0">{line}</div>
         </div>
       </div>
     );
@@ -211,7 +226,7 @@ export function RoleplayDialogueAudio({
         </span>
       )}
       <span className="min-w-0">
-        {children}
+        {line}
         {control}
       </span>
     </span>

@@ -77,7 +77,11 @@ for (const [mode, extractor] of [
         role: "assistant",
         characterId: characterIds[0],
         content:
-          'Die «Eisprinzessin» Lina öffnet die Tür. <speaker="Lina">"Komm kurz rein."</speaker> **Mira nickt.** <speaker="Mira">«Я рядом.»</speaker> Die Tür fällt leise zu.',
+          'Die «Eisprinzessin» Lina öffnet die Tür. <speaker="Lina">"Komm kurz rein."</speaker> **Mira nickt.** ' +
+          (mode === "individual"
+            ? '<speaker="Mira">«Я рядом.» [Ich bin hier.]</speaker>'
+            : '<speaker="Mira">«Я рядом.»</speaker> [Ich bin hier.]') +
+          " Die Tür fällt leise zu.",
       });
       const expected = [
         { text: "Komm kurz rein.", speaker: "Lina", ...(extractor ? { tone: "quiet" } : {}) },
@@ -127,6 +131,11 @@ for (const [mode, extractor] of [
       const row = page.locator(`[data-message-id="${reply.id}"]`);
       const german = row.locator("[data-roleplay-dialogue]").filter({ hasText: "Komm kurz rein." });
       const russian = row.locator("[data-roleplay-dialogue]").filter({ hasText: "Я рядом." });
+      const gloss = russian.locator("[data-roleplay-dialogue-gloss]");
+      await expect(gloss).toHaveText("[Ich bin hier.]");
+      await expect(row.getByText("[Ich bin hier.]", { exact: true })).toHaveCount(1);
+      await expect(german.locator("[data-roleplay-dialogue-gloss]")).toHaveCount(0);
+      expect(await gloss.evaluate((node) => node.previousElementSibling?.textContent)).toContain("Я рядом.");
       const historyLine = page.locator(`[data-message-id="${history.id}"] [data-roleplay-dialogue]`);
       await expect(german.getByRole("img", { name: "Lina", exact: true })).toBeVisible();
       await expect(russian.getByRole("img", { name: "Mira", exact: true })).toBeVisible();

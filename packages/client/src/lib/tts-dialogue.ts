@@ -12,6 +12,7 @@ import {
   type TTSVoiceAssignment,
 } from "@marinara-engine/shared";
 import { DIALOGUE_QUOTE_CAPTURE_GROUP_PATTERN_SOURCE, stripSurroundingDialogueQuotes } from "./dialogue-quotes";
+import { stripRoleplayQuoteGlosses } from "./roleplay-quote-gloss";
 import { parseMessageExtraRecord } from "./chat-message-extra";
 
 export interface TTSUtterance {
@@ -563,6 +564,7 @@ export function filterTTSText(value: string, options: TTSReadOptions = {}): stri
     if (tags.length === 0) parts.push(filtered.slice(cursor));
     filtered = parts.join(" ");
   }
+  filtered = stripRoleplayQuoteGlosses(filtered);
   const preserveEmotions = options.preserveEmotionIndicators ?? options.roleplaySpeakerExtractorEmotionsEnabled;
   return options.skipBracketedText && !preserveEmotions
     ? filtered.replace(/!?\[[^\]]*\](?:\([^)]*\))?/g, " ")

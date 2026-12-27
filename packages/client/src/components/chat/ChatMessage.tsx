@@ -185,6 +185,7 @@ import { scopeChatMessageCss } from "../../lib/chat-message-css";
 import { currentRemoteImagePolicy, handleRemoteImageClick, useRemoteImagePolicy } from "../../lib/remote-image-policy";
 import type { RemoteImagePolicy } from "../../lib/remote-images";
 import { matchRoleplayDialogueAudio } from "../../lib/roleplay-dialogue-audio";
+import { moveRoleplayQuoteGlossInsideSpeakerTag, roleplayQuoteGloss } from "../../lib/roleplay-quote-gloss";
 import { RoleplayDialogueAudio, useDialogueAudioQueue } from "./RoleplayDialogueAudio";
 import { renderRoleplayTranscriptTurns } from "./roleplay-transcript-turns";
 import {
@@ -1203,7 +1204,7 @@ function RoleplayThinkingDisclosure({
   );
 }
 
-type DecorateQuote = (raw: string, speaker: string | null, node: ReactNode, key: number) => ReactNode;
+type DecorateQuote = (raw: string, speaker: string | null, node: ReactNode, key: number, gloss?: string) => ReactNode;
 
 /**
  * Process speaker tags into ReactNodes with per-character dialogue coloring.
@@ -1229,8 +1230,8 @@ function renderWithSpeakerTags(
       color,
       boldDialogue,
       own,
-      decorateQuote &&
-        ((raw, node, key, looksSpoken) => (speaker || looksSpoken ? decorateQuote(raw, speaker, node, key) : node)),
+      decorateQuote && ((raw, node, key, gloss) => decorateQuote(raw, speaker, node, key, gloss)),
+      speaker !== null,
     );
 
   // #10593: a tag the reply left open runs on into later blocks, and a tag inside code stays text.
@@ -1291,7 +1292,8 @@ function highlightDialogue(
   dialogueColor?: string,
   boldDialogue = true,
   ownDialogueColor = false,
-  decorateQuote?: (raw: string, node: ReactNode, key: number, looksSpoken: boolean) => ReactNode,
+  decorateQuote?: (raw: string, node: ReactNode, key: number, gloss?: string) => ReactNode,
+  taggedSpeaker = false,
 ): ReactNode[] {
   // Step 1: Find protected zones where quotes should NOT trigger dialogue detection.
   // Code spans, images, and links may legitimately contain quotation marks.
@@ -1328,6 +1330,7 @@ function highlightDialogue(
   let key = 0;
 
   for (const q of quotePairs) {
+    if (q.start < lastIndex) continue; // A quote within an already consumed translation stays part of that translation.
     // Non-quoted text before this pair — apply markdown only
     if (q.start > lastIndex) {
       result.push(...applyInlineMarkdown(text.slice(lastIndex, q.start), `m${key}`));
@@ -1352,16 +1355,20 @@ function highlightDialogue(
         {closeQuote}
       </DialogueTag>
     );
+    lastIndex = q.end;
     if (decorateQuote) {
       const lineStart = q.start === 0 ? 0 : text.lastIndexOf("\n", q.start - 1) + 1;
       const leadIn = text.slice(lineStart, q.start).trim();
       // Do not turn a quoted nickname inside narration into a speaker block. Standalone lines, sentence
       // punctuation and quotes introduced by a colon/comma are still dialogue without explicit speaker tags.
       const looksSpoken = !leadIn || /[,:]$/.test(leadIn) || /[.!?…。！？]$/.test(inner.trim());
-      result.push(decorateQuote(raw, quoteNode, key, looksSpoken));
+      const gloss = roleplayQuoteGloss(raw, text.slice(q.end));
+      if (taggedSpeaker || looksSpoken || gloss) {
+        result.push(decorateQuote(raw, quoteNode, key, gloss?.text));
+        lastIndex += gloss?.length ?? 0;
+      } else result.push(quoteNode);
     } else result.push(quoteNode);
     key++;
-    lastIndex = q.end;
   }
 
   // Remaining text after the last quote pair
@@ -1775,7 +1782,8 @@ function renderContent(
   // interfere with paragraph splitting or trigger the HTML path.
   if (!isHtmlPath) {
     const splitSpeakerParts = createSpeakerPartSplitter();
-    const markdownResult = renderMarkdownBlocks(code.restoreSource(normalized), (seg, _kp) =>
+    const markdownSource = decorateQuote ? moveRoleplayQuoteGlossInsideSpeakerTag(normalized) : normalized;
+    const markdownResult = renderMarkdownBlocks(code.restoreSource(markdownSource), (seg, _kp) =>
       renderWithSpeakerTags(
         seg,
         splitSpeakerParts,
@@ -3962,7 +3970,7 @@ export const ChatMessage = memo(function ChatMessage({
   );
 
   const decorateRoleplayQuote = useCallback<DecorateQuote>(
-    (raw, taggedSpeaker, node, key) => {
+    (raw, taggedSpeaker, node, key, gloss) => {
       const quote = raw.slice(1, -1);
       const extracted =
         extractedDialogue && matchRoleplayDialogueAudio(quote, taggedSpeaker, extractedDialogue.requests, ttsConfig);
@@ -3989,6 +3997,7 @@ export const ChatMessage = memo(function ChatMessage({
           speaker={character?.name ?? taggedSpeaker ?? actor?.speaker}
           avatarUrl={expression ?? character?.avatarUrl}
           avatarCrop={expression ? undefined : character?.avatarCrop}
+          gloss={gloss}
           audio={
             requests && (!prepareDialogueAudio || !usesTTSSpeakerExtractor || extractedDialogue)
               ? {
