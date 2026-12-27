@@ -310,6 +310,43 @@ test.describe("Content separation — Professor Mari", () => {
     expect(threads.map((thread) => thread.metadata.contentRating)).toEqual(["sfw"]);
   });
 
+  test("a message sent while her window still loads goes out afterwards", async ({ page }) => {
+    // A closed local port, so nothing reaches a real provider.
+    const local = await createTestConnection(page);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    try {
+      await clearThreads(page);
+      const query = new URLSearchParams({ contentRating: "sfw", connectionId: local.id });
+      const thread = await page.request.post(`/api/chats/internal/professor-mari/restart?${query}`);
+      expect(thread.ok(), await thread.text()).toBe(true);
+      await page.route(/\/api\/chats\/internal\/professor-mari(\?|$)/, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const prompts: unknown[] = [];
+      await page.route("**/api/professor-mari/workspace/prompt", async (route) => {
+        prompts.push(route.request().postDataJSON());
+        await route.abort();
+      });
+      const mari = new MariRatingPage(page);
+      await new BasePage(page).goto();
+      await mari.open();
+      await mari.composer.fill("Hello");
+      await mari.sendButton.click();
+      await expect(mari.composer).toHaveValue("Hello");
+      expect(prompts).toEqual([]);
+
+      release();
+
+      await expect.poll(() => prompts.length).toBe(1);
+      expect(prompts[0]).toMatchObject({ message: "Hello", connectionId: local.id });
+    } finally {
+      release();
+      await deleteTestConnection(page, local);
+    }
+  });
+
   test("the server refuses a message in a chat without a mode", async ({ page }) => {
     const [thread] = (await (await page.request.get("/api/chats/internal/professor-mari/chats")).json()) as Array<{
       id: string;

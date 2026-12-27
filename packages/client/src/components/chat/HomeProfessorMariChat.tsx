@@ -528,6 +528,9 @@ export function HomeProfessorMariChat({
   const [memoryDraft, setMemoryDraft] = useState<MemoryDraftState>({ name: "", description: "", content: "" });
   // True from the first frame behind a cached thread, so nothing routes an arrival before the first load does.
   const [loadingHistory, setLoadingHistory] = useState(cachedThread !== null);
+  // Her connection comes with the thread, so before the first load ends a missing one means nothing yet.
+  const [firstLoadDone, setFirstLoadDone] = useState(false);
+  const [waitingSend, setWaitingSend] = useState<{ text: string; queueLater: boolean } | null>(null);
   const [loadedMessagesChatId, setLoadedMessagesChatId] = useState<string | null>(cachedThread?.chatId ?? null);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -1499,7 +1502,10 @@ export function HomeProfessorMariChat({
           duration: 12_000,
         });
       })
-      .finally(() => setLoadingHistory(false));
+      .finally(() => {
+        setLoadingHistory(false);
+        setFirstLoadDone(true);
+      });
   }, [
     connectionsLoading,
     effectiveConnectionId,
@@ -2767,7 +2773,10 @@ export function HomeProfessorMariChat({
     if (await handleTitleCommand(messageText)) return;
 
     if (!effectiveConnectionId) {
-      setConnectionMenuOpen(true);
+      // Sent right after opening: the text stays in the box and goes out when her thread is there.
+      const composerSend = overrideText === undefined && !overrideRecovery && overrideContext === undefined;
+      if (composerSend && !firstLoadDone) setWaitingSend({ text, queueLater });
+      else setConnectionMenuOpen(true);
       return;
     }
 
@@ -3107,6 +3116,18 @@ export function HomeProfessorMariChat({
     workspaceTimelineActive,
     submitDraftRequest,
   ]);
+
+  const sendWaiting = useEffectEvent((queueLater: boolean) => {
+    void handleSubmit(undefined, undefined, undefined, queueLater);
+  });
+  useEffect(() => {
+    if (!waitingSend) return;
+    const changed = draft.trim() !== waitingSend.text;
+    if (!changed && !firstLoadDone) return;
+    setWaitingSend(null);
+    // Edited while it waited: the box is yours again, and nothing goes out on its own.
+    if (!changed) sendWaiting(waitingSend.queueLater);
+  }, [draft, firstLoadDone, waitingSend]);
 
   // An action card runs the same deterministic navigation as the omnibar rows, with no Mari round-trip.
   const runSuggestionAction = (action: MariSuggestionAction) => {
