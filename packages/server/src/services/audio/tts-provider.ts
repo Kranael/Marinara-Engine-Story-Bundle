@@ -400,7 +400,7 @@ function mergeVoiceOptions(voiceOptions: VoiceOption[]): VoiceOption[] {
 }
 
 export function openAiModelSupportsSpeechInstructions(model: string) {
-  return /^gpt-4o/i.test(model.trim());
+  return /^(?:gpt-4o|alya-rp$)/i.test(model.trim());
 }
 
 function articleForWord(value: string) {
