@@ -10,6 +10,7 @@ import {
   type PanelConfig,
 } from "./panel-config";
 import { cn } from "../../lib/utils";
+import { ShipRoom } from "../story-bundles/ship/ShipRoom";
 import { usePersonalExtensionContributions } from "../../lib/personal-extension-contributions";
 import { PersonalExtensionContributionIcon } from "../extensions/PersonalExtensionContributionIcon";
 import { PersonalExtensionContributionSlot } from "../extensions/PersonalExtensionContributionSlot";
@@ -128,6 +129,8 @@ export function RightPanel() {
           </Button>
         </div>
       </div>
+
+      <ShipRoom panel={panel} />
 
       {/* Content — keep visited panels mounted but hidden to avoid re-animation */}
       <div className="relative min-h-0 flex-1 overflow-hidden">

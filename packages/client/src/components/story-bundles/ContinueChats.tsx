@@ -1,31 +1,19 @@
-import { useMemo, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { normalizeAvatarCrop, readChatRatingPolicy, type StoryBundle } from "@marinara-engine/shared";
-import { useCharacterSummaries } from "../../hooks/use-characters";
-import { useChats, usePrefetchChatMessages } from "../../hooks/use-chats";
-import { useHomeFeed } from "../../hooks/use-home-feed";
-import { avatarPreviewSrc } from "../../lib/avatar-preview";
+import { usePrefetchChatMessages } from "../../hooks/use-chats";
+import type { RecentChat } from "../../hooks/use-recent-chats";
 import { HOME_CHAT_MODE_ACCENTS } from "../../lib/home-chat-mode-style";
-import { formatRelativeContact } from "../../lib/relative-time";
 import { getAvatarCropStyle } from "../../lib/utils";
 import { useChatStore } from "../../stores/chat.store";
 import { ChatModeIcon } from "../chat/ChatModeIcon";
 import { ContentRatingIcon } from "./ContentRatingBadge";
 
 /** The latest chats in one slim row. Nothing at all while there are none. */
-export function ContinueChats({ bundles }: { bundles: readonly StoryBundle[] }) {
+export function ContinueChats({ chats }: { chats: readonly RecentChat[] }) {
   const { t } = useTranslation();
-  const feed = useHomeFeed();
-  const { data: chats } = useChats();
   const setActiveChatId = useChatStore((state) => state.setActiveChatId);
   const prefetchChatMessages = usePrefetchChatMessages();
-  const recent = useMemo(() => feed.data?.recentChats ?? [], [feed.data?.recentChats]);
-  const characterIds = useMemo(
-    () => [...new Set(recent.flatMap(({ chat }) => chat.characterIds.slice(0, 1)))],
-    [recent],
-  );
-  const { data: characters } = useCharacterSummaries(characterIds);
-  if (recent.length === 0) return null;
+  if (chats.length === 0) return null;
 
   return (
     <section aria-labelledby="home-continue-title" data-testid="home-continue">
@@ -33,18 +21,7 @@ export function ContinueChats({ bundles }: { bundles: readonly StoryBundle[] }) 
         {t("storyBundles.home.continue")}
       </h2>
       <div className="flex snap-x gap-2.5 overflow-x-auto pb-1.5">
-        {recent.map(({ chat, latestMessage }) => {
-          const listed = chats?.find((entry) => entry.id === chat.id);
-          const metadata = listed?.metadata as Record<string, unknown> | undefined;
-          const bundle = bundles.find((entry) => entry.id === metadata?.storyBundleId);
-          const character = characters?.find((entry) => entry.id === chat.characterIds[0]);
-          const rating = readChatRatingPolicy(metadata)?.rating;
-          const picture = bundle?.imagePath
-            ? { src: bundle.imagePath, crop: bundle.avatarCrop }
-            : character?.avatarUrl
-              ? { src: avatarPreviewSrc(character.avatarUrl), crop: normalizeAvatarCrop(character.avatarCrop) }
-              : null;
-          const when = latestMessage ? formatRelativeContact(latestMessage.createdAt) : null;
+        {chats.map(({ chat, latestMessage, picture, rating, when }) => {
           return (
             <button
               key={chat.id}

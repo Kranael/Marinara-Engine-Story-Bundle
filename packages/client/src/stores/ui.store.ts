@@ -72,6 +72,7 @@ import {
 } from "../lib/ui-style-overrides";
 import type { ChatWizardDefaults, ChatWizardMode } from "../lib/chat-wizard-defaults";
 import type { MariFieldReview } from "../lib/mari-editor-fields";
+import { UPSTREAM_NAMES } from "../lib/upstream-names";
 import {
   isMariFloatZone,
   normalizeMariFloatRect,
@@ -156,7 +157,9 @@ export type LorebookPanelSort = (typeof LOREBOOK_PANEL_SORT_OPTIONS)[number];
 export type ResourcePanelSort = BasicPanelSort;
 export type ConnectionPanelSort = BasicPanelSort | "custom";
 type FontSize = 12 | 14 | 16 | 17 | 19 | 22 | 26 | 30 | 34;
-export type VisualTheme = "default" | "sillytavern" | "clean";
+export type VisualTheme = "default" | "sillytavern" | "clean" | "ship";
+/** The fork starts as a ship. Upstream's own tests expect upstream's look. */
+const DEFAULT_VISUAL_THEME: VisualTheme = UPSTREAM_NAMES ? "default" : "ship";
 export type ChatWidgetPreset = "default" | "dottore" | "mari";
 export type ChatWidgetShape = "preset" | "rounded" | "square" | "cut-corner" | "arched";
 
@@ -3509,7 +3512,7 @@ export const useUIStore = create<UIState>()(
         gameFullBodySpriteScale: 1.35,
         textStrokeWidth: 0.5,
         textStrokeColor: "#000000",
-        visualTheme: "default" as VisualTheme,
+        visualTheme: DEFAULT_VISUAL_THEME,
         convoGradient: DEFAULT_CONVO_GRADIENT,
         convoNotificationSound: true,
         rpNotificationSound: true,
@@ -4671,7 +4674,7 @@ export const useUIStore = create<UIState>()(
             gameFullBodySpriteScale: 1.35,
             textStrokeWidth: 0.5,
             textStrokeColor: "#000000",
-            visualTheme: "default" as VisualTheme,
+            visualTheme: DEFAULT_VISUAL_THEME,
             convoGradient: DEFAULT_CONVO_GRADIENT,
             weatherEffects: true,
           });

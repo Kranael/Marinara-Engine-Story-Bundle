@@ -1,0 +1,349 @@
+/* Ship: life on deck. Settings → Appearance → Visual Style. The light color scheme is the day; the dark one is evening or
+   night (data-ship-dusk, stores/ship-daytime.store.ts). Colors are variables only, so an update of the Engine cannot
+   break them. The chat gets these colors and nothing else, because people read there for hours. */
+[data-visual-theme="ship"][data-theme] {
+  --ring: var(--primary);
+  --marinara-app-background-paint: var(--background);
+  --marinara-chat-chrome-accent: var(--primary);
+  --marinara-chat-chrome-button-text-base: var(--foreground);
+  --marinara-chat-chrome-accent-gradient: linear-gradient(var(--primary), var(--primary));
+  --marinara-app-accent-gradient: linear-gradient(var(--primary), var(--primary));
+  --marinara-chat-chrome-panel-muted: color-mix(in srgb, var(--marinara-chat-chrome-text) 76%, transparent);
+  --marinara-shell-edge-border: var(--border);
+  --marinara-topbar-border: var(--ship-brass);
+  --marinara-topbar-surface: var(--sidebar);
+  --glass-bg: var(--card);
+  --glass-strong-bg: var(--card);
+  --glow-color-1: transparent;
+  --glow-color-2: transparent;
+  --glow-color-3: transparent;
+  --glow-sm-1: transparent;
+  --glow-sm-2: transparent;
+  --pastel-rose: var(--primary);
+}
+
+[data-visual-theme="ship"][data-theme="dark"] {
+  --background: #121834;
+  --foreground: #f6f2ea;
+  --card: #1b2347f2;
+  --card-foreground: #f6f2ea;
+  --popover: #202a52fa;
+  --popover-foreground: #f6f2ea;
+  --primary: #ffc56e;
+  --primary-foreground: #2b1a08;
+  --secondary: #222b52;
+  --secondary-foreground: #e6e4ee;
+  --marinara-conversation-gradient-from: #121834;
+  --marinara-conversation-gradient-to: #161d3d;
+  --muted: #222b52;
+  --muted-foreground: #b9c1dc;
+  --accent: #2f3a68;
+  --accent-foreground: #f6f2ea;
+  --destructive: #ff8f7a;
+  --border: rgba(160, 176, 230, 0.2);
+  --input: rgba(160, 176, 230, 0.2);
+  --sidebar: #161d3d;
+  --sidebar-foreground: #e6e4ee;
+  --sidebar-border: rgba(160, 176, 230, 0.2);
+  --sidebar-accent: rgba(255, 197, 110, 0.12);
+  --sidebar-accent-foreground: #ffd592;
+  --glow-primary: transparent;
+  --glow-accent: transparent;
+  --ship-wood: #3a2740;
+  --ship-wood-dark: #2a1c34;
+  --ship-brass: #d9a95c;
+}
+
+[data-visual-theme="ship"][data-theme="dark"][data-ship-dusk="night"] {
+  --background: #0a0f24;
+  --foreground: #f6f2ea;
+  --card: #111936f2;
+  --card-foreground: #f6f2ea;
+  --popover: #151e40fa;
+  --popover-foreground: #f6f2ea;
+  --primary: #ffc56e;
+  --primary-foreground: #2b1a08;
+  --secondary: #17203f;
+  --secondary-foreground: #e6e4ee;
+  --marinara-conversation-gradient-from: #0a0f24;
+  --marinara-conversation-gradient-to: #0d132c;
+  --muted: #17203f;
+  --muted-foreground: #a9b4d4;
+  --accent: #222d55;
+  --accent-foreground: #f6f2ea;
+  --destructive: #ff8f7a;
+  --border: rgba(140, 162, 224, 0.17);
+  --input: rgba(140, 162, 224, 0.17);
+  --sidebar: #0d132c;
+  --sidebar-foreground: #e6e4ee;
+  --sidebar-border: rgba(140, 162, 224, 0.17);
+  --sidebar-accent: rgba(255, 197, 110, 0.12);
+  --sidebar-accent-foreground: #ffd592;
+  --glow-primary: transparent;
+  --glow-accent: transparent;
+  --ship-wood: #1d2142;
+  --ship-wood-dark: #141836;
+  --ship-brass: #a98a5c;
+}
+
+[data-visual-theme="ship"][data-theme="light"] {
+  --background: #dcebf2;
+  --foreground: #10273b;
+  --card: #f3f9fcf5;
+  --card-foreground: #10273b;
+  --popover: #f8fcfefa;
+  --popover-foreground: #10273b;
+  --primary: #a83f1b;
+  --primary-foreground: #fff6ec;
+  --secondary: #cbe0ea;
+  --secondary-foreground: #21415a;
+  --marinara-conversation-gradient-from: #dcebf2;
+  --marinara-conversation-gradient-to: #cfe2ec;
+  --muted: #cbe0ea;
+  --muted-foreground: #3d5a72;
+  --accent: #bcd6e3;
+  --accent-foreground: #10273b;
+  --destructive: #a5281c;
+  --border: rgba(30, 84, 118, 0.26);
+  --input: rgba(30, 84, 118, 0.32);
+  --sidebar: #e6f1f6;
+  --sidebar-foreground: #21415a;
+  --sidebar-border: rgba(30, 84, 118, 0.2);
+  --sidebar-accent: rgba(168, 63, 27, 0.1);
+  --sidebar-accent-foreground: #8d3213;
+  --glow-primary: transparent;
+  --glow-accent: transparent;
+  --ship-wood: #b98352;
+  --ship-wood-dark: #9a673e;
+  --ship-brass: #8d5a1f;
+}
+
+[data-visual-theme="ship"] :is(.glow-primary, .glow-sm, .bunny-glow, .pulse-glow, .animate-pulse-ring) {
+  animation: none;
+  box-shadow: none;
+}
+[data-visual-theme="ship"] :is(.gradient-border::before, .btn-glow::after, .mari-workspace-glow-band) {
+  display: none;
+}
+[data-visual-theme="ship"] :is(.retro-scanlines::after, .btn-scanlines::after, .noise-bg::before) {
+  display: none !important;
+}
+
+/* A world without a picture is a plain crate. */
+[data-visual-theme="ship"]
+  :is([data-story-bundle-card-artwork], [data-story-bundle-cover]).mari-panel-gradient--story-bundles {
+  background:
+    linear-gradient(rgb(20 12 24 / 0.25), rgb(20 12 24 / 0.55)),
+    repeating-linear-gradient(0deg, #8a5b41 0 3.1rem, #5a3a2a 3.1rem 3.25rem);
+}
+
+/* Upstream's standard chat background is a black picture. Without it the color of the time of day shows; every other
+   picture stays. */
+[data-visual-theme="ship"] img.mari-background[src$="/backgrounds/file/Black.jpg"],
+[data-visual-theme="ship"]
+  .rpg-chat-area:has(> img.mari-background[src$="/backgrounds/file/Black.jpg"])
+  > .rpg-overlay {
+  visibility: hidden;
+}
+
+/* ── The deck above the shelf of worlds ── */
+.ship-deck {
+  position: relative;
+  height: clamp(17rem, 39vh, 28rem);
+  overflow: hidden;
+  border-bottom: 3px solid var(--ship-brass);
+  background: var(--sidebar);
+}
+.ship-deck > canvas,
+.ship-room > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+.ship-room {
+  height: 6.5rem;
+  flex: none;
+  border-bottom: 2px solid var(--ship-brass);
+}
+.ship-mate {
+  position: absolute;
+  aspect-ratio: 2 / 3;
+  translate: -50% -100%;
+  border-radius: 1rem;
+  cursor: pointer;
+}
+.ship-mate:focus-visible {
+  outline: 2px solid var(--ring);
+}
+.ship-mate img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom;
+}
+/* Four pictures side by side; she blinks now and then and waves when the pointer comes near. */
+.ship-mate-idle {
+  position: absolute;
+  inset: 0;
+  background: url("/sprites/assistant/idle.webp") 0 100% / 400% 100% no-repeat;
+  animation: ship-mate-idle 6s infinite;
+}
+@keyframes ship-mate-idle {
+  0%,
+  88% {
+    background-position-x: 0;
+    animation-timing-function: step-end;
+  }
+  90% {
+    background-position-x: 33.333%;
+    animation-timing-function: step-end;
+  }
+  93% {
+    background-position-x: 66.667%;
+    animation-timing-function: step-end;
+  }
+  96%,
+  100% {
+    background-position-x: 100%;
+    animation-timing-function: step-end;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ship-mate-idle {
+    animation: none;
+  }
+}
+.ship-mate img,
+.ship-mate:is(:hover, :focus-visible) .ship-mate-idle {
+  visibility: hidden;
+}
+.ship-mate:is(:hover, :focus-visible) img {
+  visibility: visible;
+}
+.ship-poster {
+  position: absolute;
+  inset: 1rem auto 1rem clamp(1rem, 3vw, 3rem);
+  display: flex;
+  width: min(47%, 44rem);
+  overflow: hidden;
+  border: 3px solid var(--ship-brass);
+  border-radius: 0.6rem;
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow: 0 18px 40px -18px rgb(0 0 0 / 0.7);
+}
+.ship-poster:not(:has(.ship-cover)) {
+  width: min(47%, 27rem);
+  inset-block: auto;
+  top: 50%;
+  translate: 0 -50%;
+}
+.ship-cover {
+  position: relative;
+  flex: none;
+  height: 100%;
+  aspect-ratio: 2 / 3;
+  max-width: 45%;
+  overflow: hidden;
+}
+.ship-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ship-poster-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 1.1rem 1.4rem;
+}
+.ship-poster h2 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: clamp(1.25rem, 2.1vw, 2rem);
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.ship-poster p {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.ship-poster .ship-world {
+  -webkit-line-clamp: 1;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.ship-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+.ship-go {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.3rem;
+  padding: 0 1.5rem;
+  border-radius: 0.5rem;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 800;
+  cursor: pointer;
+}
+.ship-go:hover {
+  filter: brightness(1.08);
+}
+.ship-go:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+/* On a phone the picture of the deck comes first and the story below it. */
+@media (max-width: 759px) {
+  .ship-deck {
+    display: flex;
+    height: auto;
+    flex-direction: column;
+  }
+  .ship-deck > canvas {
+    height: 14rem;
+    flex: none;
+  }
+  .ship-poster,
+  .ship-poster:not(:has(.ship-cover)) {
+    position: static;
+    width: auto;
+    translate: none;
+    border: 0;
+    border-top: 3px solid var(--ship-brass);
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .ship-cover {
+    width: 7.5rem;
+    height: auto;
+    aspect-ratio: 2 / 3;
+  }
+  .ship-poster-text {
+    padding: 0.9rem 1rem;
+  }
+}

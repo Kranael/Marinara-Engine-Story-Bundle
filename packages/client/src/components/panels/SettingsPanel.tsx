@@ -3500,6 +3500,11 @@ function AppearanceSettings() {
                     label: "Clean",
                     descriptionKey: "settings.appearance.visualStyle.cleanDescription",
                   },
+                  {
+                    id: "ship" as VisualTheme,
+                    label: "Ship",
+                    descriptionKey: "settings.appearance.visualStyle.shipDescription",
+                  },
                 ] as const
               ).map((opt) => (
                 <Button

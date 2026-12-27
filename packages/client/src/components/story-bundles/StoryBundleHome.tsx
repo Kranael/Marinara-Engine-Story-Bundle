@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Plug, Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useChats } from "../../hooks/use-chats";
+import { useRecentChats } from "../../hooks/use-recent-chats";
 import { useStoryBundles } from "../../hooks/use-story-bundles";
 import { useStoryBundleStarts } from "../../hooks/use-story-bundle-starts";
 import {
@@ -15,6 +16,7 @@ import {
 } from "../../lib/story-bundle-browse";
 import { cn } from "../../lib/utils";
 import { useHomeViewStore } from "../../stores/home-view.store";
+import { useShipStyle } from "../../stores/ship-daytime.store";
 import { useUIStore } from "../../stores/ui.store";
 import { ContentRatingIcon } from "./ContentRatingBadge";
 import { ContinueChats } from "./ContinueChats";
@@ -22,6 +24,8 @@ import { HomeViewSwitch } from "./HomeViewSwitch";
 import { StoryBundleCard } from "./StoryBundleCard";
 import { StoryBundleCreateModal } from "./StoryBundleCreateModal";
 import { StoryBundleWorldPage } from "./StoryBundleWorldPage";
+import { DaytimeSwitch } from "./ship/DaytimeSwitch";
+import { DeckStage } from "./ship/DeckStage";
 import { STORY_BUNDLE_CARD_GRID } from "./story-bundle-card-grid";
 
 const SORTS: ReadonlyArray<[StoryBundleSort, string]> = [
@@ -45,6 +49,8 @@ export function StoryBundleHome({
   const setSort = useHomeViewStore((state) => state.setSort);
   const { data: bundles, isLoading } = useStoryBundles();
   const { data: chats } = useChats();
+  const recent = useRecentChats(bundles ?? []);
+  const ship = useShipStyle();
   const starts = useStoryBundleStarts();
   const [search, setSearch] = useState("");
   const [rating, setRating] = useState<StoryBundleRatingFilter>("all");
@@ -89,15 +95,28 @@ export function StoryBundleHome({
       data-component="StoryBundleHome"
       className="min-h-full bg-[radial-gradient(circle_at_12%_0%,color-mix(in_srgb,var(--primary)_12%,transparent),transparent_32%),var(--background)]"
     >
+      {ship && (
+        <DeckStage
+          worlds={bundles?.length ?? 0}
+          last={recent.items[0]}
+          loading={isLoading || recent.isLoading}
+          onConnectModel={onConnectModel}
+          onCreate={() => setCreating(true)}
+        />
+      )}
       <div className="mx-auto flex w-full max-w-[110rem] flex-col gap-5 p-3 sm:p-5">
         <header data-tour="home-hub" className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-xl font-black tracking-tight text-[var(--foreground)] sm:text-2xl">
             {t("storyBundles.home.title")}
           </h1>
-          <HomeViewSwitch />
+          <div className="flex flex-wrap items-center gap-2">
+            {ship && <DaytimeSwitch />}
+            <HomeViewSwitch />
+          </div>
         </header>
 
-        {onConnectModel && (
+        {/* On an empty deck the poster already asks for it. */}
+        {onConnectModel && !(ship && recent.items.length === 0) && (
           <button
             type="button"
             onClick={onConnectModel}
@@ -108,7 +127,7 @@ export function StoryBundleHome({
           </button>
         )}
 
-        <ContinueChats bundles={bundles ?? []} />
+        <ContinueChats chats={ship ? recent.items.slice(1) : recent.items} />
 
         <section aria-label={t("storyBundles.home.title")} className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">

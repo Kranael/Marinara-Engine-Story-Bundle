@@ -19,6 +19,7 @@ This file is the release-notes source of truth for Marinara Engine. Reuse these 
 - **Codex**: lorebook entries you release are underlined in the story text and open on click. Entries stay hidden until you switch on **Codex** in the lorebook editor, one by one or for a selection.
 - A world opens on a page of its own from Home: large art, the ways to play, its scenes, its characters and the stories played so far. A scene starts the roleplay with its opening.
 - **Clean**, a new **Visual Style** in **Settings → Appearance**: neutral greys without effects, in dark and light.
+- **Ship**, a **Visual Style** for the whole app and the standard for new installations. Home is the deck: your last story hangs ready to continue, your worlds are the cargo, and the side panels are rooms below deck. The light color scheme is the day; evening and night are one press away on Home. The chat only takes the colors.
 - **Personas are no longer part of a Story Bundle**: **Who are you?** lists all of them at every start and begins with the one you played last. The Personas tab in the editor is gone; the personas themselves stay.
 
 ## [2.5.4] - 2026-12-20

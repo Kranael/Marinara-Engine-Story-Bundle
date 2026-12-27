@@ -153,6 +153,19 @@ because a click on Game text turns the page.
 flow, and a scene passes its id so the wizard asks for the persona alone. The Clean style is `styles/themes/clean.css`:
 variables and switched-off effects only, chosen through upstream's Visual Style setting.
 
+### Ship style
+
+`components/story-bundles/ship/` holds the style that makes the app a ship, `styles/themes/ship.css` its colors. New
+installations start with it (`DEFAULT_VISUAL_THEME` in `ui.store.ts`), upstream's own tests with upstream's look.
+
+- `deck-scene.ts` and `room-scene.ts` only draw, on a small canvas that CSS scales up. `DeckStage.tsx` and `ShipRoom.tsx`
+  lay the real controls over them. Every part shows something: crates are the worlds, full sails mean a chat to continue.
+- The light color scheme is the day. `stores/ship-daytime.store.ts` only remembers which dark to use, evening or night.
+- Mount points in upstream files: one line in `RightPanel.tsx`, one card in `SettingsPanel.tsx`, the default and the type in
+  `ui.store.ts`, one import in `globals.css`. The deck sits in our own `StoryBundleHome.tsx`.
+- The chat gets colors only. Upstream's standard background `Black.jpg` is hidden so that they show; other pictures stay.
+- `brush.ts` and `skies.ts` come from the user's library, so that ship and harbour share their light.
+
 ### Keeping SFW and NSFW apart
 
 SFW and NSFW never mix. These files hold that part:
