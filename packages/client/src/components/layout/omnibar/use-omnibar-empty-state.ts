@@ -1,4 +1,5 @@
 // The empty omnibar: the one Now row, the Try examples, Continue, and the recent and frecent rows.
+import { named } from "../../../lib/app-names";
 import type { Chat } from "@marinara-engine/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -224,7 +225,7 @@ export function useOmnibarEmptyState({
       rows.push({
         id: `mari-chat:${lastMari.id}`,
         action: { kind: "open-mari-chat", chatId: lastMari.id },
-        title: lastMari.name || t("omnibar.categories.professor", "Professor Mari"),
+        title: named(lastMari.name) || t("omnibar.categories.professor", "Professor Mari"),
         description: t("commandCenter.mariChat", "Professor Mari conversation"),
         category: "chat",
         group: "continue",

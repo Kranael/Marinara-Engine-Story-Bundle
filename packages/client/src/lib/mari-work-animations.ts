@@ -80,7 +80,7 @@ const packPoses = (packId: string) =>
     string
   >;
 
-export const MARI_APPEARANCE_PACKS: readonly MariAppearancePack[] = [
+const UPSTREAM_PACKS: readonly MariAppearancePack[] = [
   {
     id: "basic",
     label: "Classic Mari",
@@ -209,6 +209,21 @@ export const MARI_APPEARANCE_PACKS: readonly MariAppearancePack[] = [
     season: "newyearsday",
   },
 ];
+
+// The same switch as `upstream-names.ts`. Plain Node loads this file in a regression and cannot follow the import.
+const UPSTREAM_NAMES =
+  (import.meta.env?.VITE_MARINARA_UPSTREAM_NAMES ??
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+      ?.VITE_MARINARA_UPSTREAM_NAMES) === "true";
+
+/** The fork's assistant has one look of her own. Her files have the names and sizes of upstream's Basic pack. */
+export const MARI_APPEARANCE_PACKS: readonly MariAppearancePack[] = UPSTREAM_NAMES
+  ? UPSTREAM_PACKS
+  : [ownPack(UPSTREAM_PACKS[0]!)];
+
+function ownPack(pack: MariAppearancePack): MariAppearancePack {
+  return JSON.parse(JSON.stringify(pack).replaceAll("/sprites/mari/basic/", "/sprites/luna/"));
+}
 
 /**
  * Loading tiers apply only to the selected pack.

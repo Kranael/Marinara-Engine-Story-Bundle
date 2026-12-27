@@ -6,6 +6,7 @@
  *
  * `preview` stays a thunk everywhere: it is only invoked for the focused row.
  */
+import { named } from "./app-names";
 import {
   normalizeTextForMatch,
   type Chat,
@@ -764,7 +765,7 @@ export function buildOmnibarMariChatResults({
     .map((chat) => ({
       id: `mari-chat:${chat.id}`,
       action: { kind: "open-mari-chat", chatId: chat.id } as const,
-      title: chat.name || t("omnibar.categories.professor", "Professor Mari"),
+      title: named(chat.name ?? "") || t("omnibar.categories.professor", "Professor Mari"),
       description: t("commandCenter.mariChat", "Professor Mari conversation"),
       category: "chat" as const,
       group: "chats" as const,

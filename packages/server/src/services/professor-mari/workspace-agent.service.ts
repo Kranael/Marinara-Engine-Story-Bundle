@@ -37,6 +37,7 @@ import { recoverSuggestionSuffix, suggestionSuffixIndex } from "./suggestion-suf
 import { renderMariMemoryPrompt } from "./mari-instructions-prompt.js";
 import { renderMariSkillsPrompt } from "./mari-skills-prompt.js";
 import { singleSpeakerTools, singleSpeakerPrompt } from "./mari-single-speaker.js";
+import { named } from "../../lib/app-names.js";
 import { hasMariPreset, mariHistoryReply, mariSpeech, quickMariSpeech } from "./mari-voice.js";
 import { mariGuideAnswer, type MariVoiceDecision } from "./mari-work-result.js";
 import { createMariWorkspaceContextStorage } from "../storage/mari-workspace-context.storage.js";
@@ -1093,7 +1094,7 @@ export function buildMariSystemPrompt(
   agentCatalogBlock: string = PROFESSOR_MARI_AGENT_CATALOG_KNOWLEDGE,
   mariPresetId?: string,
 ): string {
-  return `${workspaceInstructions(agentCatalogBlock)}\n\n${singleSpeakerPrompt(mariPresetId)}`;
+  return `${named(workspaceInstructions(agentCatalogBlock))}\n\n${singleSpeakerPrompt(mariPresetId)}`;
 }
 
 export const MARI_SYSTEM_PROMPT = buildMariSystemPrompt();
@@ -3843,10 +3844,11 @@ export class ProfessorMariWorkspaceService {
           "You have no tools, attachments, chat history, or ability to change data in this mode. Never claim that you opened, created, edited, repaired, or applied anything.",
           "Keep the answer under 300 words. If the request needs creation, execution, attachments, or multiple steps, explain that Full Mari is the right next step and prepare a short follow-up the user can review.",
         ];
+    systemParts.splice(0, systemParts.length, ...systemParts.map(named));
     if (context) systemParts.push(`Selected workspace context (bounded):\n${context}`);
     if (unasked) {
       systemParts.push(
-        `Real Settings labels, grouped by tab (use the exact label if you name one):\n${QUICK_ANSWER_SETTINGS_LABELS}`,
+        `Real Settings labels, grouped by tab (use the exact label if you name one):\n${named(QUICK_ANSWER_SETTINGS_LABELS)}`,
       );
       if (docsGroundingBlock) {
         systemParts.push(

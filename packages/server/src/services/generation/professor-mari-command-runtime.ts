@@ -1,3 +1,4 @@
+import { named } from "../../lib/app-names.js";
 import {
   PROFESSOR_MARI_ID,
   normalizeTextForMatch,
@@ -548,7 +549,7 @@ async function createPreset(command: CreatePresetCommand, args: Parameters<typeo
         description: command.description ?? "",
         wrapFormat: resolveAssistantPresetWrapFormat(command.wrapFormat),
         isDefault: false,
-        author: command.author ?? "Professor Mari",
+        author: command.author ?? named("Professor Mari"),
       });
       if (!created) return null;
 

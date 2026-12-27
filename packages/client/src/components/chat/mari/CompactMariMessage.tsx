@@ -1,4 +1,5 @@
 // One message in Mari's transcript, with its reply actions, referenced records and the outcome of her run.
+import { named } from "../../../lib/app-names";
 import { type ReactNode, memo, useEffect, useMemo, useState } from "react";
 import { Check, Copy, ChevronRight, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -512,7 +513,7 @@ export const CompactMariMessage = memo(function CompactMariMessage({
   runStartedAtMs?: number | null;
 }) {
   const { t: localizeUi } = useUiTranslation();
-  const content = message.content ?? "";
+  const content = message.role === "user" ? (message.content ?? "") : named(message.content ?? "");
   const attachments = getProfessorMariAttachments(message);
   const actionResults = getMessageWorkspaceActionResults(message);
   const [isEditing, setIsEditing] = useState(false);

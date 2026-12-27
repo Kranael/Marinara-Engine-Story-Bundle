@@ -1,4 +1,5 @@
 // How one of Mari's tool calls reads in her timeline: its title, detail and tone, from the raw call.
+import { named } from "../../../lib/app-names";
 import {
   compactMariTraceStatus,
   isDryRunOutput,
@@ -792,7 +793,7 @@ function extractMariGenericCommand(command: string) {
 }
 
 function mariGenericTitle(info: NonNullable<ReturnType<typeof extractMariGenericCommand>>) {
-  if (info.group === "help") return "Opening Prof. Mari CLI help";
+  if (info.group === "help") return named("Opening Prof. Mari CLI help");
   if (info.group === "storage") return "Checking reserved storage command";
   if (info.action === "help") return `Opening mari ${info.group} help`;
   return `Running mari ${info.group} ${info.action}`;
@@ -824,8 +825,8 @@ function getSkillReadPresentation(tool: WorkspaceToolCall): ToolPresentation | n
   const professorMariSkill = normalized.includes("/.mari-workspace/skills/");
   const skillName = skillNameFromPath(path);
   return {
-    eyebrow: professorMariSkill ? "Prof. Mari skill" : "Skill",
-    title: professorMariSkill ? "Loading Professor Mari skill" : `Loading ${skillName}`,
+    eyebrow: professorMariSkill ? named("Prof. Mari skill") : "Skill",
+    title: professorMariSkill ? named("Loading Professor Mari skill") : `Loading ${skillName}`,
     detail: professorMariSkill ? skillName : null,
     tone: "skill",
   };
@@ -930,7 +931,7 @@ export function inferToolPresentation(tool: WorkspaceToolCall): ToolPresentation
   }
   if (command && mariGeneric) {
     return {
-      eyebrow: "Prof. Mari CLI",
+      eyebrow: named("Prof. Mari CLI"),
       title: mariGenericTitle(mariGeneric),
       detail: mariGenericDetail(mariGeneric),
       tone: "shell",

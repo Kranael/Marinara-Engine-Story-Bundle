@@ -1,3 +1,4 @@
+import { UPSTREAM_NAMES } from "../../lib/upstream-names";
 import { useEffect, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { AdvancedMemoryStatus } from "@marinara-engine/shared";
@@ -50,6 +51,7 @@ export function AdvancedMemoryProgress({
           <span
             aria-hidden="true"
             className="mari-memory-wheel block w-36"
+            style={UPSTREAM_NAMES ? undefined : { backgroundImage: "url(/sprites/luna/memory-walk.webp)" }}
             data-running={reducedMotion ? "false" : "true"}
           />
           <p className="text-xs text-[var(--muted-foreground)]">{t("chat.advancedMemory.mayTakeAWhile")}</p>

@@ -1,5 +1,6 @@
 // Canonical Search and Professor Mari settings, reached from Settings, Search and Mari.
 
+import { UPSTREAM_NAMES } from "../../../lib/upstream-names";
 import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronLeft, Lock, Settings2 } from "lucide-react";
@@ -874,26 +875,31 @@ export function OmnibarSettingsSheet({
           />
         </Section>
 
-        <Section title={t("omnibar.settings.around.heading", "Around the app")}>
-          <SettingRow
-            controlId="mini-mari"
-            label={t("settings.controls.miniMari.label")}
-            description={t("settings.controls.miniMari.help")}
-            checked={miniMariEnabled}
-            onChange={setMiniMariEnabled}
-          />
-        </Section>
+        {/* Both show upstream's character. The fork's assistant has one look and pays no surprise visits. */}
+        {UPSTREAM_NAMES && (
+          <>
+            <Section title={t("omnibar.settings.around.heading", "Around the app")}>
+              <SettingRow
+                controlId="mini-mari"
+                label={t("settings.controls.miniMari.label")}
+                description={t("settings.controls.miniMari.help")}
+                checked={miniMariEnabled}
+                onChange={setMiniMariEnabled}
+              />
+            </Section>
 
-        <Section
-          bare
-          title={t("omnibar.settings.appearance.heading", "Professor Mari")}
-          description={t(
-            "omnibar.settings.appearance.description",
-            "Pick how Mari looks and talks in her chat, Search, Home and the top bar.",
-          )}
-        >
-          <MariPresets />
-        </Section>
+            <Section
+              bare
+              title={t("omnibar.settings.appearance.heading", "Professor Mari")}
+              description={t(
+                "omnibar.settings.appearance.description",
+                "Pick how Mari looks and talks in her chat, Search, Home and the top bar.",
+              )}
+            >
+              <MariPresets />
+            </Section>
+          </>
+        )}
       </div>
     </div>
   );

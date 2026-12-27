@@ -3,6 +3,7 @@ import { initReactI18next } from "react-i18next";
 import { APP_LANGUAGE_OPTIONS, loadLocaleResource, resolveSupportedLocale } from "./locale-loader";
 import { DEFAULT_APP_LANGUAGE, type AppLanguage, type LocaleMetadata } from "./locale-types";
 import { i18n } from "./engine-i18n";
+import { namedMessages } from "../lib/app-names";
 
 const loadedMetadata = new Map<string, LocaleMetadata>();
 const englishMessageKeys = new Map<string, string[]>();
@@ -35,7 +36,8 @@ async function ensureLocaleResource(locale: AppLanguage) {
 
   const resource = await loadLocaleResource(locale);
   if (!resource) return false;
-  i18n.addResourceBundle(locale, "translation", resource.messages, true, true);
+  const messages = namedMessages(resource.messages);
+  i18n.addResourceBundle(locale, "translation", messages, true, true);
   loadedMetadata.set(locale, resource.metadata);
 
   if (locale === DEFAULT_APP_LANGUAGE) {
@@ -44,6 +46,8 @@ async function ensureLocaleResource(locale: AppLanguage) {
       const keys = englishMessageKeys.get(message) ?? [];
       keys.push(key);
       englishMessageKeys.set(message, keys);
+      // A label that was translated once already carries the fork's names.
+      if (!englishMessageKeys.has(messages[key]!)) englishMessageKeys.set(messages[key]!, keys);
     }
   }
   return true;

@@ -1,11 +1,12 @@
 /**
- * Professor Mari's mode above her composer.
+ * The assistant's mode above her composer.
  *
  * Data test IDs:
  *   mari-rating-choice, mari-rating-sfw / mari-rating-nsfw
  *   mari-rating-mode, mari-rating-hidden, mari-rating-conflict
  */
 import type { Locator, Page } from "@playwright/test";
+import { ASSISTANT_NAME } from "../../../packages/shared/src/constants/app-name.js";
 import { pressGlobalSearchShortcut } from "../../../e2e/topbar-navigation.js";
 
 export class MariRatingPage {
@@ -24,7 +25,7 @@ export class MariRatingPage {
     this.page = page;
     this.pane = page.locator('[data-component="GlobalOmnibar.Mari"]');
     this.composer = this.pane.locator("textarea.mari-workspace-composer__input");
-    this.sendButton = this.pane.getByRole("button", { name: "Send to Professor Mari" });
+    this.sendButton = this.pane.getByRole("button", { name: `Send to ${ASSISTANT_NAME}` });
     this.choice = this.pane.getByTestId("mari-rating-choice");
     this.sfwButton = this.pane.getByTestId("mari-rating-sfw");
     this.nsfwButton = this.pane.getByTestId("mari-rating-nsfw");

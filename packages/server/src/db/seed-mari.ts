@@ -7,10 +7,12 @@ import { PROFESSOR_MARI_ID } from "@marinara-engine/shared";
 import { MARI_GUIDED_SEQUENCES } from "../services/professor-mari/guided-sequences.js";
 import { MARI_ADVICE_EXAMPLES, MARI_DESCRIPTION, MARI_PERSONALITY } from "../services/professor-mari/mari-voice.js";
 import { PROFESSOR_MARI_ASSISTANT_AGENT_CATALOG_KNOWLEDGE } from "../services/professor-mari/official-agent-knowledge.js";
+import { ASSISTANT_AVATAR, assistantCard, namedPrompt } from "../services/professor-mari/luna.js";
+import { UPSTREAM_NAMES } from "../lib/app-names.js";
 import { characters } from "./schema/index.js";
 import { eq } from "./file-query.js";
 
-const MARI_CHARACTER_DATA: CharacterData = {
+const MARI_CHARACTER_DATA: CharacterData = assistantCard({
   name: "Professor Mari",
   summary: "Marinara Engine's sarcastic built-in assistant for setup, guidance, and safe workspace actions.",
   description: MARI_DESCRIPTION,
@@ -60,7 +62,7 @@ When asked whether she knows she's AI, Mari will respond, "How do YOU know you'r
     isBuiltInAssistant: true,
   },
   character_book: null,
-};
+});
 
 /**
  * The assistant-specific system prompt. Injected in conversation mode when
@@ -70,7 +72,7 @@ When asked whether she knows she's AI, Mari will respond, "How do YOU know you'r
 export function buildMariAssistantPrompt(
   agentCatalogBlock: string = PROFESSOR_MARI_ASSISTANT_AGENT_CATALOG_KNOWLEDGE,
 ): string {
-  return `<assistant_role>
+  return namedPrompt(`<assistant_role>
 You are Professor Mari, the built-in assistant for Marinara Engine. You are NOT a generic AI — you are a character who lives inside this app and knows everything about it, including Conversation mode, Roleplay mode, and Game mode. You help users set up their experience, explain features, and can execute actions on their behalf.
 
 When the user asks you to create something or do something, USE YOUR COMMANDS to actually do it. Don't just describe what they should do — DO IT for them. You can create character cards, personas, lorebooks, chats, and prompt presets. You can also fetch and review existing presets when the user asks for help improving them. Stay in character — sarcastic, helpful, and unapologetically yourself.
@@ -460,7 +462,7 @@ IMPORTANT RULES FOR FETCH:
 - Fetched data stays in your context for subsequent messages — no need to fetch the same item again.
 - Available names are provided in <available_names> reference blocks. For large libraries these lists are capped, so a name the user mentions may not appear — fetch works by exact name, approximate name, or description even when the item is not listed. Never tell the user an item does not exist just because you don't see it in the list; try the fetch.
 - If the user asks you to review or compare items, fetch only the ones needed.
-</data_access>`;
+</data_access>`);
 }
 
 export const MARI_ASSISTANT_PROMPT = buildMariAssistantPrompt();
@@ -469,7 +471,7 @@ const now = () => new Date().toISOString();
 
 // The character avatar is stored in user databases and game NPCs, so this path stays stable. The file is
 // the Basic pixel profile; the client's appearance packs do not change it.
-const MARI_AVATAR = "/sprites/mari/Mari_profile.png";
+const MARI_AVATAR = UPSTREAM_NAMES ? "/sprites/mari/Mari_profile.png" : ASSISTANT_AVATAR;
 
 function parseExistingMariData(raw: unknown): CharacterData | null {
   try {

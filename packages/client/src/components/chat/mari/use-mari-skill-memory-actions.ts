@@ -1,3 +1,4 @@
+import { named } from "../../../lib/app-names";
 import {
   MariInstructionDetail,
   MariWorkspaceStatus,
@@ -207,7 +208,7 @@ export function useMariSkillMemoryActions({
   const handleNewMemory = useCallback(() => {
     void createMemory({
       name: "New memory",
-      content: "Describe a preference or instruction for Professor Mari.",
+      content: named("Describe a preference or instruction for Professor Mari."),
     }).catch((error) => {
       console.error("[Professor Mari] Failed to create memory", error);
       toast.error(localizeUi("ui.chat.homeprofessormarichat.professorMariCouldNotAddThatMemory"));

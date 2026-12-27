@@ -1,4 +1,5 @@
 // Professor Mari's chat: constants, stored connection, attachments, message extras and failure kinds.
+import { named } from "../../../lib/app-names";
 import { type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, ClipboardList, FastForward, Hand, ShieldOff, type LucideIcon } from "lucide-react";
@@ -96,7 +97,7 @@ export const MARI_PERMISSIONS_MODE_FACT_KEYS: Record<MariPermissionsMode, string
   bypass: "ui.chat.homeprofessormarichat.modeFact.bypass",
 };
 
-export const NEW_SKILL_CONTENT = `# Custom Professor Mari Skill
+export const NEW_SKILL_CONTENT = named(`# Custom Professor Mari Skill
 
 Use this skill when the request matches a workflow you want Professor Mari to follow.
 
@@ -105,7 +106,7 @@ Use this skill when the request matches a workflow you want Professor Mari to fo
 - Add the trigger conditions.
 - Add the steps Professor Mari should follow.
 - Add any checks or evidence she should collect before saying the work is done.
-`;
+`);
 
 export type ProfessorMariAttachment = {
   type: string;
@@ -254,7 +255,7 @@ export function getProfessorMariAttachments(message: Message): ProfessorMariAtta
 }
 
 /** The name every Mari chat is created with, before it earns a real one. */
-export const PROFESSOR_MARI_DEFAULT_CHAT_NAME = "Professor Mari";
+export const PROFESSOR_MARI_DEFAULT_CHAT_NAME = named("Professor Mari");
 const PROFESSOR_MARI_AUTO_TITLE_MAX = 48;
 
 /**

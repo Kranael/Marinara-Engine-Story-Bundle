@@ -1,10 +1,11 @@
 // React Query: In-app documentation (docs/*.md)
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api-client";
+import { named, namedGuide } from "../lib/app-names";
 import { useDocsLanguage } from "./use-docs-language";
 
 export const docHeadingSlug = (text: string) =>
-  text
+  named(text)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}_\-\s]/gu, "")
     .replace(/\s/gu, "-");
@@ -75,7 +76,10 @@ export function useDocsIndex(enabled = true) {
   const { lang, ready } = useActiveDocsLang(enabled);
   return useQuery({
     queryKey: docsKeys.index(lang),
-    queryFn: () => api.get<DocsIndex>(`/docs?lang=${encodeURIComponent(lang)}`),
+    queryFn: async () => {
+      const index = await api.get<DocsIndex>(`/docs?lang=${encodeURIComponent(lang)}`);
+      return { ...index, docs: index.docs.map((doc) => ({ ...doc, title: named(doc.title) })) };
+    },
     enabled: enabled && ready,
     staleTime: Infinity,
   });
@@ -86,8 +90,12 @@ export function useDocContent(path: string | null, languageOverride?: string) {
   const lang = languageOverride ?? activeLanguage;
   return useQuery({
     queryKey: docsKeys.content(lang, path ?? ""),
-    queryFn: () =>
-      api.get<DocContent>(`/docs/content?path=${encodeURIComponent(path ?? "")}&lang=${encodeURIComponent(lang)}`),
+    queryFn: async () => {
+      const doc = await api.get<DocContent>(
+        `/docs/content?path=${encodeURIComponent(path ?? "")}&lang=${encodeURIComponent(lang)}`,
+      );
+      return { ...doc, title: named(doc.title), content: namedGuide(doc.content) };
+    },
     enabled: !!path && (ready || languageOverride !== undefined),
     staleTime: Infinity,
   });
@@ -99,8 +107,17 @@ export function useDocsSearch(query: string) {
   const { lang, ready } = useActiveDocsLang(trimmed.length >= 2);
   return useQuery({
     queryKey: docsKeys.search(lang, trimmed),
-    queryFn: () =>
-      api.get<DocsSearchResponse>(`/docs/search?q=${encodeURIComponent(trimmed)}&lang=${encodeURIComponent(lang)}`),
+    queryFn: async () => {
+      const found = await api.get<DocsSearchResponse>(
+        `/docs/search?q=${encodeURIComponent(trimmed)}&lang=${encodeURIComponent(lang)}`,
+      );
+      const results = found.results.map((result) => ({
+        ...result,
+        title: named(result.title),
+        snippets: result.snippets.map((snippet) => ({ ...snippet, text: named(snippet.text) })),
+      }));
+      return { ...found, results };
+    },
     enabled: trimmed.length >= 2 && ready,
     staleTime: Infinity,
     // Carry the previous results across TERM changes only — queryKey[2] is the

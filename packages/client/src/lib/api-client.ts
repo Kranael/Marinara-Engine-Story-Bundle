@@ -1,4 +1,5 @@
 import { CSRF_HEADER, CSRF_HEADER_VALUE, isJsonRecord } from "@marinara-engine/shared";
+import { named } from "./app-names";
 import { toast } from "sonner";
 import { i18n } from "../localization/i18n";
 import { saveExportFile, showExportError, type ExportSaveStatus } from "./file-download";
@@ -85,7 +86,7 @@ export class ApiError extends Error {
     message: string,
     public payload?: unknown,
   ) {
-    super(message);
+    super(named(message));
     this.name = "ApiError";
   }
 }

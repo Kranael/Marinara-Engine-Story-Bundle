@@ -1,3 +1,5 @@
+import { named } from "../../lib/app-names";
+import { UPSTREAM_NAMES } from "../../lib/upstream-names";
 import { useEffect, useState } from "react";
 import { ExternalLink, type LucideIcon } from "lucide-react";
 import { APP_VERSION } from "@marinara-engine/shared";
@@ -406,8 +408,8 @@ const RELEASE_ANNOUNCEMENTS: Record<string, ReleaseAnnouncement> = {
 };
 
 const FALLBACK_ANNOUNCEMENT: ReleaseAnnouncement = {
-  headline: "Marinara Engine has been updated.",
-  intro: "Marinara Engine has been updated! Read the release notes for everything included in this version.",
+  headline: named("Marinara Engine has been updated."),
+  intro: named("Marinara Engine has been updated! Read the release notes for everything included in this version."),
   highlights: [],
 };
 
@@ -432,7 +434,8 @@ export function WhatsNewModal({
   const hasCompletedOnboarding = useUIStore((state) => state.hasCompletedOnboarding);
   const whatsNewRequested = useUIStore((state) => state.whatsNewRequested);
   const [open, setOpen] = useState(false);
-  const announcement = RELEASE_ANNOUNCEMENTS[APP_VERSION] ?? FALLBACK_ANNOUNCEMENT;
+  // The release letters are written by upstream's character about herself, so the fork keeps to the short notice.
+  const announcement = (UPSTREAM_NAMES && RELEASE_ANNOUNCEMENTS[APP_VERSION]) || FALLBACK_ANNOUNCEMENT;
   const releaseUrl = `${RELEASES_URL}/tag/v${encodeURIComponent(APP_VERSION)}`;
   const releaseCopy = (copy: ReleaseCopy) => (typeof copy === "string" ? copy : localizeUi(copy.key));
 
@@ -485,7 +488,7 @@ export function WhatsNewModal({
             className="absolute left-1/2 top-1/2 h-32 w-64 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--marinara-chat-chrome-accent)] opacity-10 blur-3xl"
           />
           <img
-            src="/illustrations/professor-mari-whats-new.webp"
+            src={UPSTREAM_NAMES ? "/illustrations/professor-mari-whats-new.webp" : "/sprites/luna/whats-new.webp"}
             alt={localizeUi("ui.modals.whatsnewmodal.professorMariWinkingAndWaving")}
             className="relative mx-auto h-44 w-auto max-w-full object-contain object-bottom drop-shadow-[0_12px_24px_rgba(0,0,0,0.28)] sm:h-52"
           />

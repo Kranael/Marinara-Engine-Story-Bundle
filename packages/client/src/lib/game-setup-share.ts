@@ -1,3 +1,4 @@
+import { named } from "./app-names";
 import { isJsonRecord, partialInput } from "@marinara-engine/shared";
 import { filterAudioGenerationConnections, matchesAudioGenerationConnectionId } from "./connection-filters";
 import {
@@ -524,7 +525,7 @@ export function parseGameSetupShareFileJson(text: string): GameSetupShareFile {
     throw new Error("Choose a reusable Game Mode setup JSON file, not the readable text summary.");
   }
   if (!isJsonRecord(value) || value.format !== GAME_SETUP_SHARE_FORMAT) {
-    throw new Error("This is not a Marinara Game Mode setup file.");
+    throw new Error(named("This is not a Marinara Game Mode setup file."));
   }
   if (value.version !== GAME_SETUP_SHARE_VERSION) {
     throw new Error(`This Game Mode setup file uses unsupported version ${String(value.version ?? "unknown")}.`);

@@ -1,4 +1,5 @@
 import { useCallback, type ReactNode } from "react";
+import { namedLabel } from "../lib/app-names";
 import { findEnglishMessageKey } from "./i18n";
 import { useEngineTranslation } from "./use-engine-translation";
 
@@ -12,7 +13,7 @@ export function useLocalizedUiText() {
   return useCallback(
     (englishText: string): string => {
       const key = findEnglishMessageKey(englishText, i18n.resolvedLanguage ?? i18n.language);
-      return key ? t(key) : englishText;
+      return key ? t(key) : namedLabel(englishText);
     },
     [i18n.language, i18n.resolvedLanguage, t],
   );

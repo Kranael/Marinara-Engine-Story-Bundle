@@ -1,4 +1,5 @@
 // Professor Mari's Home threads: internal conversation chats the chat list hides, one of them active at a time.
+import { named } from "../../lib/app-names.js";
 import { logger } from "../../lib/logger.js";
 import { getMariDbService } from "../mari-db/mari-db.service.js";
 import { deletePendingForChat } from "./workspace-pending-store.js";
@@ -117,7 +118,7 @@ export async function openProfessorMariChat(
   }
 
   const created = await storage.create({
-    name: "Professor Mari",
+    name: named("Professor Mari"),
     mode: "conversation",
     characterIds: [PROFESSOR_MARI_ID],
     groupId: null,
@@ -180,7 +181,7 @@ export async function restartProfessorMariChat(storage: ChatsStorage, query: Pro
   if (active && activeMessageCount > 0) {
     const metadata = parseChatMetadata(active.metadata);
     const currentName = typeof active.name === "string" && active.name.trim() ? active.name.trim() : "";
-    const shouldRename = currentName === "Professor Mari";
+    const shouldRename = ["Professor Mari", named("Professor Mari")].includes(currentName);
     await storage.update(active.id, {
       name: shouldRename ? formatProfessorMariStashName() : active.name,
       characterIds: [PROFESSOR_MARI_ID],
@@ -207,7 +208,7 @@ export async function restartProfessorMariChat(storage: ChatsStorage, query: Pro
   }
 
   const created = await storage.create({
-    name: name || "Professor Mari",
+    name: name || named("Professor Mari"),
     mode: "conversation",
     characterIds: [PROFESSOR_MARI_ID],
     groupId: null,

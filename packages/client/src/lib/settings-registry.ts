@@ -14,6 +14,7 @@
  * list to update. `omnibar-settings.test.ts` fails if a row ever points at an
  * id this file does not define.
  */
+import { UPSTREAM_NAMES } from "./upstream-names";
 import {
   SETTINGS_SECTION_BY_ID,
   SETTINGS_SECTIONS,
@@ -115,7 +116,7 @@ export type SettingsSearchResult =
   | { type: "section"; section: SettingsSectionMeta }
   | { type: "control"; control: SettingsSearchableControlMeta; section: SettingsSectionMeta };
 
-export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMeta[] = [
+const UPSTREAM_CONTROLS: readonly SettingsSearchableControlMeta[] = [
   {
     id: "google-fonts",
     sectionId: "text-scale",
@@ -2061,6 +2062,13 @@ export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMet
     kind: "Button group",
   },
 ] as const;
+
+/** These two belong to upstream's character and are not shown for the fork's assistant. */
+const CHARACTER_CONTROLS = ["mini-mari", "mari-appearance-pack"];
+
+export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMeta[] = UPSTREAM_NAMES
+  ? UPSTREAM_CONTROLS
+  : UPSTREAM_CONTROLS.filter(({ id }) => !CHARACTER_CONTROLS.includes(id));
 
 export function searchSettings(
   query: string,

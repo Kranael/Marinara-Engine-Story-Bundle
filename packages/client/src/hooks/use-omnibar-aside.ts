@@ -1,3 +1,4 @@
+import { named } from "../lib/app-names";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   LOCAL_SIDECAR_CONNECTION_ID,
@@ -169,7 +170,7 @@ export function useOmnibarAside(params: {
                 ? new QuickAnswerFailure("provider", failure)
                 : new QuickAnswerFailure(
                     failure.kind ?? "provider",
-                    failure.message ?? "Professor Mari could not answer.",
+                    named(failure.message ?? "Professor Mari could not answer."),
                   );
             }
           }
@@ -177,7 +178,7 @@ export function useOmnibarAside(params: {
           // intermediary omitted the optional terminal event.
           if (!controller.signal.aborted) {
             // No words at all is a failed answer, not a finished one: never leave it "thinking" or cache it.
-            if (!answer) throw new QuickAnswerFailure("empty", "Professor Mari could not answer.");
+            if (!answer) throw new QuickAnswerFailure("empty", named("Professor Mari could not answer."));
             streamText.cancel();
             omnibarAsideAnswerCache.set(
               connectionId,

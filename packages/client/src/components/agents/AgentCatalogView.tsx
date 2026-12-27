@@ -1,3 +1,4 @@
+import { named } from "../../lib/app-names";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   Check,
@@ -74,10 +75,10 @@ type BulkActionProgress = {
 function catalogErrorDescription(error: unknown) {
   const offlineSuffix = "Installed agents remain available offline.";
   if (error instanceof ApiError) {
-    return `Marinara Engine returned HTTP ${error.status}: ${error.message}. ${offlineSuffix}`;
+    return `${named("Marinara Engine")} returned HTTP ${error.status}: ${error.message}. ${offlineSuffix}`;
   }
   if (error instanceof Error && error.message) return `${error.message}. ${offlineSuffix}`;
-  return `Marinara Engine could not load the official catalog. ${offlineSuffix}`;
+  return `${named("Marinara Engine")} could not load the official catalog. ${offlineSuffix}`;
 }
 
 /** The Agent Organizer: browse, install, update and remove downloadable agents. */

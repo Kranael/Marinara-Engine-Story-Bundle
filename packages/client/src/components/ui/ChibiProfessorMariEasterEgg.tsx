@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { useUIStore } from "../../stores/ui.store";
+import { UPSTREAM_NAMES } from "../../lib/upstream-names";
 import { translate } from "../../localization/i18n";
 
 const CHIBI_PROFESSOR_MARI_IMAGE = "/sprites/mari/chibi-professor-mari.webp";
@@ -137,7 +138,8 @@ function showChibiProfessorMariToast() {
 }
 
 export function ChibiProfessorMariEasterEgg() {
-  const enabled = useUIStore((s) => s.chibiProfessorMariEnabled);
+  // The surprise visit shows and quotes upstream's character.
+  const enabled = useUIStore((s) => s.chibiProfessorMariEnabled) && UPSTREAM_NAMES;
 
   useEffect(() => {
     if (!enabled) return;

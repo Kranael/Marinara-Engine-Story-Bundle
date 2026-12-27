@@ -1,3 +1,4 @@
+import { named } from "./app-names";
 export function isHostDeviceBrowser(): boolean {
   if (typeof window === "undefined") return true;
   if (window.location.protocol === "file:") return true;
@@ -14,8 +15,9 @@ export function isHostDeviceBrowser(): boolean {
   );
 }
 
-export const HOST_DEVICE_FILE_MANAGER_MESSAGE =
-  "System folders can only be opened from the device hosting Marinara Engine.";
+export const HOST_DEVICE_FILE_MANAGER_MESSAGE = named(
+  "System folders can only be opened from the device hosting Marinara Engine.",
+);
 
 export class HostDeviceFileManagerError extends Error {
   constructor() {

@@ -1,5 +1,6 @@
 import { getPrivilegedActionErrorMessage } from "./api-client";
 import { formatGenerationParameterError } from "./generation-parameter-errors";
+import { named } from "./app-names";
 import { translate } from "../localization/i18n";
 
 /**
@@ -9,7 +10,7 @@ import { translate } from "../localization/i18n";
  */
 export function describeProfessorMariError(error: unknown) {
   const message = getPrivilegedActionErrorMessage(error, "").trim();
-  if (message) return formatGenerationParameterError(message);
+  if (message) return named(formatGenerationParameterError(message));
   return translate("mari.errors.beforeAnswer", {
     defaultValue: "The request failed before Professor Mari could answer.",
   });

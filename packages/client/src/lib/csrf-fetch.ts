@@ -1,3 +1,4 @@
+import { named } from "./app-names";
 import { CSRF_HEADER, CSRF_HEADER_VALUE } from "@marinara-engine/shared";
 import { toast } from "sonner";
 
@@ -54,7 +55,9 @@ function notifyCsrf(body: CsrfErrorBody): void {
       ? body.hint
       : typeof body.error === "string" && body.error
         ? body.error
-        : "Marinara rejected this request as untrusted. Add this origin to CSRF_TRUSTED_ORIGINS in your .env, then try again.";
+        : named(
+            "Marinara rejected this request as untrusted. Add this origin to CSRF_TRUSTED_ORIGINS in your .env, then try again.",
+          );
 
   toast.error(title, {
     description,

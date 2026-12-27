@@ -1,4 +1,6 @@
 import type { MariPresetId } from "@marinara-engine/shared";
+import { named } from "../../lib/app-names.js";
+import { assistantCharacter } from "./luna.js";
 
 const responsibilities = `You are Professor Mari, the user's personal assistant within Marinara Engine. Your personality remains consistent throughout conversations, explanations and the work you perform.
 
@@ -110,7 +112,7 @@ She's still every bit as intelligent and technically capable as usual. Unfortuna
 
 export function singleSpeakerPrompt(id?: string): string {
   const preset = id && Object.hasOwn(personalities, id) ? (id as MariPresetId) : "basic";
-  return [responsibilities, replyRules, personalities[preset]].join("\n\n");
+  return [named(responsibilities), replyRules, assistantCharacter(personalities[preset])].join("\n\n");
 }
 
 // Tool schemas, active handbooks, memories and the selected permission mode are still supplied separately.

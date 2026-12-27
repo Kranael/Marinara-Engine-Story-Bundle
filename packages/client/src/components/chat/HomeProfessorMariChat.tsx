@@ -1,3 +1,4 @@
+import { named } from "../../lib/app-names";
 import { useReducedAmbientEffects } from "../../hooks/use-reduced-ambient-effects";
 import { MariStorySprite } from "./MariStorySprite";
 import {
@@ -1597,7 +1598,7 @@ export function HomeProfessorMariChat({
   useEffect(() => {
     void loadSkills().catch((error) => {
       console.error("[Professor Mari] Failed to load skills", error);
-      setSkillsDiagnostics(["Professor Mari skills unavailable"]);
+      setSkillsDiagnostics([named("Professor Mari skills unavailable")]);
       reportWorkspaceToolsIssue(error);
     });
   }, [loadSkills, reportWorkspaceToolsIssue]);
@@ -1680,8 +1681,8 @@ export function HomeProfessorMariChat({
     const uiState = useUIStore.getState();
     const notification = {
       allowWhenFocused: uiState.notificationsWhenFocused,
-      characterName: "Professor Mari",
-      title: "Professor Mari needs your approval",
+      characterName: named("Professor Mari"),
+      title: named("Professor Mari needs your approval"),
       tag: "marinara-mari-approval",
     };
     void showLocalMessageNotification({ ...notification, enabled: uiState.generationBrowserNotifications });
@@ -2853,7 +2854,7 @@ export function HomeProfessorMariChat({
         // Place the question at the top once, in the same commit the message lands in.
         setTurnStartMessageId(localMessage.id);
       }
-      if (messagesRef.current.length === 0 && (chat.name ?? "") === PROFESSOR_MARI_DEFAULT_CHAT_NAME) {
+      if (messagesRef.current.length === 0 && named(chat.name ?? "") === PROFESSOR_MARI_DEFAULT_CHAT_NAME) {
         const autoTitle = buildProfessorMariAutoTitle(messageText);
         if (autoTitle) {
           // Best effort: a failed rename must never block the message.

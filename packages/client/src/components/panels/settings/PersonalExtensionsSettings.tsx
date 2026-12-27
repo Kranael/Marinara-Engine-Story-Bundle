@@ -1,3 +1,4 @@
+import { named } from "../../../lib/app-names";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -99,7 +100,7 @@ function shortHash(hash: string) {
 }
 
 function sourceLabel(source: PersonalExtensionListItem["source"], t: TFunction) {
-  if (source === "professor_mari") return "Professor Mari";
+  if (source === "professor_mari") return named("Professor Mari");
   if (source === "profile_import") return "Profile import";
   if (source === "legacy") return "Recovered legacy";
   return t("settings.externalExtensions.source");

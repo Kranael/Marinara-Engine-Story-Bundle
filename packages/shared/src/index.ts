@@ -16,6 +16,7 @@ export * from "./utils/wardrobe-json.js";
 export * from "./utils/wardrobe-sprites.js";
 export * from "./utils/local-server-address.js";
 export * from "./utils/content-rating.js";
+export * from "./constants/app-name.js";
 export * from "./constants/chat-language.js";
 export * from "./constants/content-frames.js";
 export * from "./constants/speaker-colors.js";

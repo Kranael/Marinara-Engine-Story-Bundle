@@ -1,6 +1,7 @@
 // Sidecar Store — Client state for the local
 // runtime + model manager across GGUF and MLX
 
+import { named } from "../lib/app-names";
 import { create } from "zustand";
 import type {
   SidecarConfig,
@@ -24,8 +25,9 @@ import { api } from "../lib/api-client.js";
 import { consumeSidecarDownloadStream } from "../lib/sidecar-download-stream.js";
 import { readStoredText, writeStoredText } from "../lib/stored-settings";
 
-export const GEMMA_RESTART_MESSAGE =
-  "Gemma downloaded. Completely restart Marinara Engine before using the local model.";
+export const GEMMA_RESTART_MESSAGE = named(
+  "Gemma downloaded. Completely restart Marinara Engine before using the local model.",
+);
 
 export interface SidecarTestMessageResult {
   success: boolean;
