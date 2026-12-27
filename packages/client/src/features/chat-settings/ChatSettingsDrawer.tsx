@@ -1748,7 +1748,7 @@ export function ChatSettingsDrawer({
         className={cn(windowProps.className, "mari-chat-settings-popover mari-chat-settings-drawer")}
         bodyRef={panelRef}
         onRequestClose={() => requestClose()}
-        rootAttributes={{ "data-testid": "chat-settings-drawer" }}
+        rootAttributes={{ ...windowProps.rootAttributes, "data-testid": "chat-settings-drawer" }}
       >
         {/* Desktop-only: drag-and-drop hint (sidebar drag is disabled on mobile overlays) */}
         {metadata.chatSettingsHintDismissed !== true && (

@@ -84,7 +84,7 @@ export function GamePartySection({
   const playerName = player ? (player.library === "persona" ? player.card.name : charName(player.card)) : null;
   return (
     <ChatSettingsSection
-      id="game-characters"
+      id="game-party"
       label={localizeUi("ui.chat.chatsettingsdrawer.party")}
       icon={<Shield size="0.875rem" />}
       count={chatCharacterCount + (playerId ? 1 : 0)}

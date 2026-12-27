@@ -70,7 +70,7 @@ export const CHAT_SETTINGS_CATALOG: readonly ChatSettingsCatalogEntry[] = [
     description: "ui.chat.chatsettingsdrawer.colorCharacterNamesInTextDescription",
   },
   { section: "characters", label: "ui.chat.chatsettingsdrawer.cardTheming" },
-  { section: "game-characters", label: "ui.chat.chatsettingsdrawer.cardTheming" },
+  { section: "game-party", label: "ui.chat.chatsettingsdrawer.cardTheming" },
   {
     section: "roleplay-group-chat",
     label: "ui.chat.chatsettingsdrawer.colorDialogues",

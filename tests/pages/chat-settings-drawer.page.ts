@@ -25,7 +25,7 @@ export class ChatSettingsDrawerPage {
 
   /** Expand the Game Mode "Characters" section (Persona / Party Characters / World Characters), collapsed by default. */
   async openCharactersSection(): Promise<void> {
-    const header = this.root.getByTestId("chat-settings-section-game-characters");
+    const header = this.root.getByTestId("chat-settings-section-game-party");
     if ((await header.getAttribute("aria-expanded")) !== "true") {
       await header.click();
     }
