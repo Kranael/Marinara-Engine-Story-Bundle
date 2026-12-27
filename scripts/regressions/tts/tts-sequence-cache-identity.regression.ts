@@ -127,6 +127,12 @@ try {
     "connection-a",
   );
   check(sent.length === beforePrepare + 1, "a prepared line plays, and prepares again, from the cache");
+  const alias = { ...lineOptions, cacheKey: "inline-roleplay-line", cacheAliases: ["prepared-line"] };
+  check(await ttsService.hasCachedAudio(alias, "connection-a"), "an inline quote is ready if its text alias is cached");
+  check(
+    !(await ttsService.hasCachedAudio(alias, "connection-b")),
+    "alias readiness still respects the voice connection",
+  );
   await ttsService.prepareAudio("Unkeyed line.", lineOptions);
   await ttsService.prepareAudio("   ", { ...lineOptions, cacheKey: "blank-line" });
   check(sent.length === beforePrepare + 1, "a line without a cacheKey or text is skipped");

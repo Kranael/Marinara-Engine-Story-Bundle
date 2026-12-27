@@ -1,0 +1,170 @@
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { LoaderCircle, Play, Square, Volume2 } from "lucide-react";
+import { toast } from "sonner";
+import type { AvatarCrop } from "@marinara-engine/shared";
+import { applyActiveTTSTakes, getTTSTakesSnapshotVersion, subscribeTTSTakes } from "../../lib/tts-audio-takes";
+import type { CachedTTSVoiceRequest } from "../../lib/tts-dialogue";
+import { ttsService } from "../../lib/tts-service";
+import { Avatar } from "../ui/Avatar";
+import { IconButton } from "../ui/Button";
+
+export type DialogueAudioQueue = (prepare: () => Promise<void>) => Promise<void>;
+
+/** Each new reply prepares its lines in order rather than opening a request per quote at once. */
+export function useDialogueAudioQueue(): DialogueAudioQueue {
+  const tail = useRef(Promise.resolve());
+  return useMemo(
+    () => (prepare) => {
+      const next = tail.current.then(prepare);
+      tail.current = next.catch(() => {});
+      return next;
+    },
+    [],
+  );
+}
+
+type LineAudioProps = {
+  requests: CachedTTSVoiceRequest[];
+  messageId: string;
+  chatId: string;
+  queue: DialogueAudioQueue;
+  autoPrepare: boolean;
+  clearing: boolean;
+  volume: number;
+};
+
+function LineAudio({ requests, messageId, chatId, queue, autoPrepare, clearing, volume }: LineAudioProps) {
+  const { t } = useTranslation();
+  const takeVersion = useSyncExternalStore(subscribeTTSTakes, getTTSTakesSnapshotVersion, getTTSTakesSnapshotVersion);
+  const clips = useMemo(() => {
+    // The active take is external state; read it again when the version changes.
+    void takeVersion;
+    return applyActiveTTSTakes(requests);
+  }, [requests, takeVersion]);
+  const id = `${messageId}:line:${clips[0]!.cacheKey}`;
+  const [readyId, setReadyId] = useState<string>();
+  const [requestedId, setRequestedId] = useState<string>();
+  const [active, setActive] = useState(() => ttsService.getActiveId() === id);
+  const [preparedId, setPreparedId] = useState<string>();
+  const ready = readyId === id && !clearing;
+
+  useEffect(() => {
+    const update = () => setActive(ttsService.getActiveId() === id && ttsService.getState() !== "error");
+    update();
+    return ttsService.subscribe(update);
+  }, [id]);
+
+  useEffect(() => {
+    if (clearing) {
+      setReadyId(undefined);
+      setPreparedId(id);
+      return;
+    }
+    let mounted = true;
+    const check = () => {
+      void Promise.all(clips.map((clip) => ttsService.hasCachedAudio(clip)))
+        .then((available) => {
+          if (mounted && available.every(Boolean)) setReadyId(id);
+        })
+        .catch(() => {});
+    };
+    check();
+    const unsubscribe = ttsService.subscribeBlobReady(check);
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, [clearing, clips, id]);
+
+  useEffect(() => {
+    if (!autoPrepare || clearing || preparedId === id) return;
+    const controller = new AbortController();
+    void queue(async () => {
+      for (const clip of clips) {
+        if (controller.signal.aborted) return;
+        await ttsService.prepareAudio(clip.text, { ...clip, signal: controller.signal });
+      }
+      if (!controller.signal.aborted) setReadyId(id);
+    })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setPreparedId(id);
+      });
+    return () => controller.abort();
+  }, [autoPrepare, clearing, clips, id, preparedId, queue]);
+
+  const pending = !ready && ((autoPrepare && preparedId !== id) || requestedId === id);
+  const label = active
+    ? t("chat.roleplay.dialogue.stop")
+    : ready
+      ? t("chat.roleplay.dialogue.play")
+      : pending
+        ? t("chat.roleplay.dialogue.preparing")
+        : t("chat.roleplay.dialogue.generate");
+  const Glyph = active ? Square : ready ? Play : pending ? LoaderCircle : Volume2;
+
+  return (
+    <IconButton
+      label={label}
+      size="icon"
+      aria-busy={pending || undefined}
+      className="ms-1 inline-flex !h-8 !min-h-8 !w-8 !min-w-8 align-middle pointer-coarse:!h-11 pointer-coarse:!w-11"
+      disabled={pending || clearing}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (active) {
+          if (ttsService.getActiveId() === id) ttsService.stop();
+        } else if (ready) {
+          void ttsService.speakSequence(clips, id, { chatId, volume, throwOnError: true }).catch(() => {
+            toast.error(t("chat.roleplay.dialogue.failed"));
+          });
+        } else {
+          setRequestedId(id);
+          void queue(async () => {
+            for (const clip of clips) await ttsService.prepareAudio(clip.text, clip);
+          })
+            .then(() => setReadyId(id))
+            .catch(() => toast.error(t("chat.roleplay.dialogue.failed")))
+            .finally(() => setRequestedId(undefined));
+        }
+      }}
+    >
+      <Glyph size={14} className={pending ? "motion-safe:animate-spin" : undefined} aria-hidden="true" />
+    </IconButton>
+  );
+}
+
+export function RoleplayDialogueAudio({
+  children,
+  speaker,
+  avatarUrl,
+  avatarCrop,
+  audio,
+}: {
+  children: ReactNode;
+  speaker?: string;
+  avatarUrl?: string | null;
+  avatarCrop?: AvatarCrop | null;
+  audio?: LineAudioProps;
+}) {
+  return (
+    <span data-roleplay-dialogue="" className="whitespace-normal">
+      {speaker && (
+        <Avatar
+          alt={speaker}
+          src={avatarUrl}
+          crop={avatarCrop}
+          size="xs"
+          loading="lazy"
+          className="me-1 inline-flex align-middle ring-1 ring-[var(--border)]"
+          fallback={speaker.slice(0, 1).toUpperCase()}
+          fallbackClassName="bg-[var(--secondary)] text-[0.625rem] text-[var(--secondary-foreground)]"
+        />
+      )}
+      {children}
+      {audio && <LineAudio {...audio} />}
+    </span>
+  );
+}

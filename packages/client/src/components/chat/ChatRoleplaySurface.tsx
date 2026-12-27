@@ -87,6 +87,7 @@ import { usePresetFull, usePresets } from "../../hooks/use-presets";
 import { useInstalledCapabilityPackages } from "../../hooks/use-capability-packages";
 import { CapabilityElement } from "../capabilities/CapabilityElement";
 import { ChatMessage } from "./ChatMessage";
+import { getTTSAutoplayRevision } from "../../lib/tts-autoplay";
 import { StoryPhoneScope } from "./StoryPhoneScope";
 import { ChatInput } from "./ChatInput";
 import { CyoaChoices } from "./CyoaChoices";
@@ -770,6 +771,7 @@ function RoleplayDrawerLoading({ label }: { label: string }) {
 /** Props for the full roleplay surface, including scene lifecycle and fork controls. */
 type RoleplaySurfaceProps = {
   activeChatId: string;
+  dialogueAudioRevisions?: ReadonlyMap<string, string>;
   chat: ChatData | null | undefined;
   /** The linked chat's name, when this chat is linked to another. */
   connectedChatName: string | undefined;
@@ -926,6 +928,7 @@ export function ChatRoleplaySurface(props: RoleplaySurfaceProps) {
 
 function RoleplayContent({
   activeChatId,
+  dialogueAudioRevisions,
   chat,
   connectedChatName,
   chatMeta,
@@ -2222,6 +2225,10 @@ function RoleplayContent({
                         <ChatMessage
                           message={msg}
                           followSpeechParagraphs={visualNovel}
+                          prepareDialogueAudio={Boolean(
+                            dialogueAudioRevisions?.has(msg.id) &&
+                            dialogueAudioRevisions.get(msg.id) === getTTSAutoplayRevision(msg),
+                          )}
                           isStreaming={false}
                           onDelete={onDelete}
                           onRegenerate={onRegenerate}

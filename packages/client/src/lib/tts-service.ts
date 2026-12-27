@@ -520,12 +520,15 @@ class TTSService {
 
   /** Check whether a clip for this request is currently stored in the audio cache. */
   async hasCachedAudio(
-    request: Pick<TTSSpeakRequest, "cacheKey" | "voice" | "speaker" | "tone" | "narrator">,
+    request: Pick<TTSSpeakRequest, "cacheKey" | "cacheAliases" | "voice" | "speaker" | "tone" | "narrator">,
     audioConnectionId?: string,
   ): Promise<boolean> {
     if (!request.cacheKey) return false;
-    const key = ttsRequestCacheKey(request.cacheKey, speechCacheIdentity({ ...request, audioConnectionId }));
-    return (await getCachedTTSAudioBlob(key)) !== null;
+    const identity = speechCacheIdentity({ ...request, audioConnectionId });
+    for (const key of [request.cacheKey, ...(request.cacheAliases ?? [])]) {
+      if (await getCachedTTSAudioBlob(ttsRequestCacheKey(key, identity))) return true;
+    }
+    return false;
   }
 
   /**

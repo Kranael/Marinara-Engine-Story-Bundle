@@ -3801,6 +3801,25 @@ const LocalChatArea = memo(function LocalChatArea({
   chatModeRef.current = chatMode;
   const prevIsStreamingRef = useRef(false);
   const ttsGenerationRef = useRef<TTSGenerationSnapshot | null>(null);
+  const [dialogueAudioReady, setDialogueAudioReady] = useState<{ chatId: string; revisions: Map<string, string> }>();
+  const prepareFinalizedDialogue = useCallback(
+    (chatId: string, message: TTSAutoplayMessage, earlier: readonly TTSAutoplayMessage[] = []) => {
+      if (
+        chatModeRef.current !== "roleplay" ||
+        !ttsConfigRef.current?.enabled ||
+        (message.role !== "assistant" && message.role !== "narrator")
+      )
+        return;
+      const revisions = new Map(
+        [...earlier, message].flatMap((part) => {
+          const revision = getTTSAutoplayRevision(part);
+          return revision ? [[part.id, revision] as const] : [];
+        }),
+      );
+      setDialogueAudioReady({ chatId, revisions });
+    },
+    [],
+  );
   const startedTTSAutoplayRevisionsRef = useRef(new Set<string>());
   const ttsAutoplayTailRef = useRef<Promise<void>>(Promise.resolve());
   const ttsAutoplayEpochRef = useRef(0);
@@ -4081,11 +4100,12 @@ const LocalChatArea = memo(function LocalChatArea({
     const handleMessageReady = (event: Event) => {
       const detail = (event as CustomEvent<TTSAutoplayMessageReadyDetail>).detail;
       if (!detail || detail.chatId !== activeChatId) return;
+      prepareFinalizedDialogue(detail.chatId, detail.message, detail.earlierMessages);
       void speakTTSAutoplayMessage(detail.message, detail.chatId, ttsGenerationRef.current, detail.earlierMessages);
     };
     window.addEventListener(TTS_AUTOPLAY_MESSAGE_READY_EVENT, handleMessageReady);
     return () => window.removeEventListener(TTS_AUTOPLAY_MESSAGE_READY_EVENT, handleMessageReady);
-  }, [activeChatId, speakTTSAutoplayMessage]);
+  }, [activeChatId, prepareFinalizedDialogue, speakTTSAutoplayMessage]);
   useEffect(() => {
     const wasStreaming = prevIsStreamingRef.current;
     prevIsStreamingRef.current = isStreaming;
@@ -4117,8 +4137,10 @@ const LocalChatArea = memo(function LocalChatArea({
       })
     )
       return;
-    void speakTTSAutoplayMessage(lastMsg, activeChatId, generation, findSplitReplyEarlierParts(msgs, lastMsg));
-  }, [activeChatId, isStreaming, speakTTSAutoplayMessage]);
+    const earlier = findSplitReplyEarlierParts(msgs, lastMsg);
+    prepareFinalizedDialogue(activeChatId, lastMsg, earlier);
+    void speakTTSAutoplayMessage(lastMsg, activeChatId, generation, earlier);
+  }, [activeChatId, isStreaming, prepareFinalizedDialogue, speakTTSAutoplayMessage]);
 
   const newestMsgId = msgData?.pages[0]?.[msgData.pages[0].length - 1]?.id;
   const newestMsgSwipeIndex = msgData?.pages[0]?.[msgData.pages[0].length - 1]?.activeSwipeIndex;
@@ -4633,6 +4655,9 @@ const LocalChatArea = memo(function LocalChatArea({
         <ChatContextQuickPickersProvider chat={chat} chatMode={chatMode} chatCharIds={chatCharIds}>
           <ChatRoleplaySurface
             activeChatId={activeChatId}
+            dialogueAudioRevisions={
+              dialogueAudioReady?.chatId === activeChatId ? dialogueAudioReady.revisions : undefined
+            }
             chat={chat}
             connectedChatName={connectedChatName}
             chatMeta={chatMeta}

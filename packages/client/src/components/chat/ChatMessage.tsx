@@ -184,6 +184,8 @@ import { convertChatHtmlNewlines } from "../../lib/chat-html-newlines";
 import { scopeChatMessageCss } from "../../lib/chat-message-css";
 import { currentRemoteImagePolicy, handleRemoteImageClick, useRemoteImagePolicy } from "../../lib/remote-image-policy";
 import type { RemoteImagePolicy } from "../../lib/remote-images";
+import { matchRoleplayDialogueAudio } from "../../lib/roleplay-dialogue-audio";
+import { RoleplayDialogueAudio, useDialogueAudioQueue } from "./RoleplayDialogueAudio";
 import {
   HTML_TAG_RE,
   containsChatHtml,
@@ -1047,6 +1049,7 @@ interface ChatMessageProps {
   onCloneSceneFromHere?: (messageId: string) => void;
   isCloneSceneFromHereDisabled?: boolean;
   isLastAssistantMessage?: boolean;
+  prepareDialogueAudio?: boolean;
   characterMap?: CharacterMap;
   chatMode?: string;
   isGrouped?: boolean;
@@ -1199,6 +1202,8 @@ function RoleplayThinkingDisclosure({
   );
 }
 
+type DecorateQuote = (raw: string, speaker: string | null, node: ReactNode, key: number) => ReactNode;
+
 /**
  * Process speaker tags into ReactNodes with per-character dialogue coloring.
  * Non-speaker text gets the default dialogueColor. `splitParts` comes from createSpeakerPartSplitter, one per reply.
@@ -1210,9 +1215,21 @@ function renderWithSpeakerTags(
   speakerColorMap: Map<string, string> | undefined,
   boldDialogue = true,
   ownDialogueColor = false,
+  decorateQuote?: DecorateQuote,
 ): ReactNode[] {
-  const renderLine = (line: string, color = defaultDialogueColor, own = ownDialogueColor) =>
-    highlightDialogue(line, color, boldDialogue, own);
+  const renderLine = (
+    line: string,
+    color = defaultDialogueColor,
+    own = ownDialogueColor,
+    speaker: string | null = null,
+  ) =>
+    highlightDialogue(
+      line,
+      color,
+      boldDialogue,
+      own,
+      decorateQuote && ((raw, node, key) => decorateQuote(raw, speaker, node, key)),
+    );
 
   // #10593: a tag the reply left open runs on into later blocks, and a tag inside code stays text.
   const parts = splitParts(text);
@@ -1226,7 +1243,14 @@ function renderWithSpeakerTags(
     const speakerColor = speakerTagColor(speakerColorMap, part.speaker);
     // Render the dialogue content (without the tags) using the speaker's color
     return (
-      <span key={`s${index}`}>{speakerColor ? renderLine(part.text, speakerColor, true) : renderLine(part.text)}</span>
+      <span key={`s${index}`}>
+        {renderLine(
+          part.text,
+          speakerColor ?? defaultDialogueColor,
+          speakerColor ? true : ownDialogueColor,
+          part.speaker,
+        )}
+      </span>
     );
   });
 }
@@ -1265,6 +1289,7 @@ function highlightDialogue(
   dialogueColor?: string,
   boldDialogue = true,
   ownDialogueColor = false,
+  decorateQuote?: (raw: string, node: ReactNode, key: number) => ReactNode,
 ): ReactNode[] {
   // Step 1: Find protected zones where quotes should NOT trigger dialogue detection.
   // Code spans, images, and links may legitimately contain quotation marks.
@@ -1314,18 +1339,19 @@ function highlightDialogue(
 
     // Apply markdown inside the quoted text, then wrap in a dialogue span/strong.
     const innerNodes = applyInlineMarkdown(inner, `mq${key}`);
-    result.push(
+    const quoteNode = (
       <DialogueTag
-        key={`d${key++}`}
+        key={`d${key}`}
         style={dialogueColor ? { color: dialogueColor } : undefined}
         className={!dialogueColor ? "text-black dark:text-white" : ownDialogueColor ? CHARACTER_COLOR_CLASS : undefined}
       >
         {openQuote}
         {innerNodes}
         {closeQuote}
-      </DialogueTag>,
+      </DialogueTag>
     );
-
+    result.push(decorateQuote ? decorateQuote(raw, quoteNode, key) : quoteNode);
+    key++;
     lastIndex = q.end;
   }
 
@@ -1718,6 +1744,7 @@ function renderContent(
   textShadow?: string,
   ownDialogueColor = false,
   remoteImages: RemoteImagePolicy = currentRemoteImagePolicy(),
+  decorateQuote?: DecorateQuote,
 ): ReactNode {
   // Portable card://self/gallery refs resolve to the speaking character before
   // any rendering, covering both the markdown branch and the embedded-HTML
@@ -1740,7 +1767,15 @@ function renderContent(
   if (!isHtmlPath) {
     const splitSpeakerParts = createSpeakerPartSplitter();
     const markdownResult = renderMarkdownBlocks(code.restoreSource(normalized), (seg, _kp) =>
-      renderWithSpeakerTags(seg, splitSpeakerParts, dialogueColor, speakerColorMap, boldDialogue, ownDialogueColor),
+      renderWithSpeakerTags(
+        seg,
+        splitSpeakerParts,
+        dialogueColor,
+        speakerColorMap,
+        boldDialogue,
+        ownDialogueColor,
+        decorateQuote,
+      ),
     );
     if (nameColorMap && nameColorMap.size > 0) {
       return colorNamesInNodes(markdownResult, nameColorMap, textShadow);
@@ -2011,6 +2046,7 @@ export const ChatMessage = memo(function ChatMessage({
   onCloneSceneFromHere,
   isCloneSceneFromHereDisabled,
   isLastAssistantMessage,
+  prepareDialogueAudio = false,
   characterMap,
   chatMode,
   isGrouped,
@@ -2884,6 +2920,37 @@ export const ChatMessage = memo(function ChatMessage({
     mappedUserPersona,
     message.role,
   ]);
+  const showDialogueAvatars =
+    isRoleplay && !isStreaming && !visualNovel && (message.role === "assistant" || message.role === "narrator");
+  const dialogueFallbackId = message.characterId ?? (chatCharacterIds?.length === 1 ? chatCharacterIds[0] : undefined);
+  const dialogueQueue = useDialogueAudioQueue();
+  const inlineDialogueRequests = useMemo(() => {
+    if (!showDialogueAvatars || !ttsConfig?.enabled) return [];
+    const speaker = dialogueFallbackId ? characterMap?.get(dialogueFallbackId)?.name : undefined;
+    return withTTSVoiceRequestCacheKeys(
+      buildTTSVoiceRequests(
+        spokenContent,
+        { ...ttsConfig, dialogueOnly: true },
+        speaker,
+        dialogueFallbackId,
+        resolveTTSCharacterId,
+        ttsPersona,
+        ambiguousTTSSpeaker,
+      ),
+      ttsConfig,
+      message.id,
+    );
+  }, [
+    showDialogueAvatars,
+    ttsConfig,
+    dialogueFallbackId,
+    characterMap,
+    spokenContent,
+    resolveTTSCharacterId,
+    ttsPersona,
+    ambiguousTTSSpeaker,
+    message.id,
+  ]);
   const buildBaseTTSRequestsWithOrigins = useCallback(
     (
       segments: readonly TTSRoleplaySpeakerSegment[],
@@ -2959,6 +3026,49 @@ export const ChatMessage = memo(function ChatMessage({
     },
     [fetchExtractedTTSVoiceRequests, keyBaseTTSVoiceRequests],
   );
+  const [dialogueExtraction, setDialogueExtraction] = useState<{
+    source: typeof buildExtractedBaseTTSVoiceRequests;
+    revisionReady: boolean;
+    requests: CachedTTSVoiceRequest[];
+  }>();
+  useEffect(() => {
+    if (!inlineDialogueRequests.length || !usesTTSSpeakerExtractor) return;
+    let cancelled = false;
+    // Reuse the optional speaker extractor's answer, including its tone and audio takes. On history load, only read
+    // the kept script; do not make a model call for old messages. The finalized turn can share a call with Autoplay.
+    void buildExtractedBaseTTSVoiceRequests(!prepareDialogueAudio).then(
+      ({ requests }) => {
+        if (!cancelled)
+          setDialogueExtraction({
+            source: buildExtractedBaseTTSVoiceRequests,
+            revisionReady: prepareDialogueAudio,
+            requests,
+          });
+      },
+      () => {
+        if (!cancelled)
+          setDialogueExtraction({
+            source: buildExtractedBaseTTSVoiceRequests,
+            revisionReady: prepareDialogueAudio,
+            requests: [],
+          });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    buildExtractedBaseTTSVoiceRequests,
+    inlineDialogueRequests.length,
+    prepareDialogueAudio,
+    usesTTSSpeakerExtractor,
+  ]);
+  const extractedDialogue =
+    usesTTSSpeakerExtractor &&
+    dialogueExtraction?.source === buildExtractedBaseTTSVoiceRequests &&
+    dialogueExtraction.revisionReady === prepareDialogueAudio
+      ? dialogueExtraction
+      : undefined;
   const buildExtractedTTSVoiceRequests = useCallback(
     async (cachedOnly = false) => {
       const { requests, speakersCacheKey } = await fetchExtractedTTSVoiceRequests(cachedOnly);
@@ -3148,7 +3258,7 @@ export const ChatMessage = memo(function ChatMessage({
     void (async () => {
       try {
         const extracted = usesTTSSpeakerExtractor ? await buildExtractedBaseTTSVoiceRequests(true) : null;
-        const allBaseRequests = [...baseTTSVoiceRequests, ...(extracted?.requests ?? [])];
+        const allBaseRequests = [...baseTTSVoiceRequests, ...inlineDialogueRequests, ...(extracted?.requests ?? [])];
         await ttsService.clearCachedAudio([
           ...collectAllTakeCacheRequests(allBaseRequests),
           ...(extracted?.speakersCacheKey ? [{ cacheKey: extracted.speakersCacheKey }] : []),
@@ -3166,6 +3276,7 @@ export const ChatMessage = memo(function ChatMessage({
     baseTTSVoiceRequests,
     buildExtractedBaseTTSVoiceRequests,
     clearingTTS,
+    inlineDialogueRequests,
     hasTTSContent,
     localizeUi,
     message.id,
@@ -3841,6 +3952,69 @@ export const ChatMessage = memo(function ChatMessage({
     ],
   );
 
+  const decorateRoleplayQuote = useCallback<DecorateQuote>(
+    (raw, taggedSpeaker, node, key) => {
+      const quote = raw.slice(1, -1);
+      const extracted =
+        extractedDialogue && matchRoleplayDialogueAudio(quote, taggedSpeaker, extractedDialogue.requests, ttsConfig);
+      const dialogue = matchRoleplayDialogueAudio(quote, taggedSpeaker, inlineDialogueRequests, ttsConfig);
+      const actor = (extracted ?? dialogue)?.[0];
+      const requests =
+        extracted ??
+        (dialogue &&
+          (matchRoleplayDialogueAudio(
+            quote,
+            taggedSpeaker ?? actor?.speaker ?? null,
+            baseTTSVoiceRequests,
+            ttsConfig,
+          ) ??
+            dialogue));
+      const characterId = taggedSpeaker
+        ? resolveTTSCharacterId(taggedSpeaker)
+        : (actor?.characterId ?? dialogueFallbackId);
+      const character = characterId ? characterMap?.get(characterId) : undefined;
+      const expression = characterId ? expressionAvatarResolver?.(message, characterId) : undefined;
+      return (
+        <RoleplayDialogueAudio
+          key={`dialogue${key}`}
+          speaker={character?.name ?? taggedSpeaker ?? actor?.speaker}
+          avatarUrl={expression ?? character?.avatarUrl}
+          avatarCrop={expression ? undefined : character?.avatarCrop}
+          audio={
+            requests && (!prepareDialogueAudio || !usesTTSSpeakerExtractor || extractedDialogue)
+              ? {
+                  requests,
+                  messageId: message.id,
+                  chatId: message.chatId,
+                  queue: dialogueQueue,
+                  autoPrepare: prepareDialogueAudio,
+                  clearing: clearingTTS,
+                  volume: ttsLinePlaybackVolume,
+                }
+              : undefined
+          }
+        >
+          {node}
+        </RoleplayDialogueAudio>
+      );
+    },
+    [
+      baseTTSVoiceRequests,
+      characterMap,
+      clearingTTS,
+      dialogueFallbackId,
+      dialogueQueue,
+      expressionAvatarResolver,
+      extractedDialogue,
+      inlineDialogueRequests,
+      message,
+      prepareDialogueAudio,
+      resolveTTSCharacterId,
+      ttsConfig,
+      ttsLinePlaybackVolume,
+      usesTTSSpeakerExtractor,
+    ],
+  );
   const renderedContent = useMemo(() => {
     const renderPart = (part: string) =>
       renderContent(
@@ -3856,6 +4030,7 @@ export const ChatMessage = memo(function ChatMessage({
         textShadowStr,
         ownDialogueColor,
         remoteImages,
+        showDialogueAvatars ? decorateRoleplayQuote : undefined,
       );
     let markerPrefix = "\uE000";
     while (text.includes(markerPrefix)) markerPrefix = "\uE000" + markerPrefix;
@@ -3877,6 +4052,8 @@ export const ChatMessage = memo(function ChatMessage({
       </>
     );
   }, [
+    decorateRoleplayQuote,
+    showDialogueAvatars,
     inlineRoleplayCommands,
     renderInlineRoleplayCommand,
     extra.replyTo,
