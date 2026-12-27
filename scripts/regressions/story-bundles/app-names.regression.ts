@@ -10,8 +10,8 @@ delete process.env[UPSTREAM_NAMES_VARIABLE];
 const NAMES = /\bmarinara\b|\bmari\b|dottore/iu;
 
 // ── The rule ──
-assert.equal(withAppNames("Professor Mari's chat in Marinara Engine"), "Mira's chat in Seadawn");
-assert.equal(withAppNames("Ask Prof. Mari. Marinara's guides."), "Ask Mira. Seadawn's guides.");
+assert.equal(withAppNames("Professor Mari's chat in Marinara Engine"), "Mira's chat in Fabledawn");
+assert.equal(withAppNames("Ask Prof. Mari. Marinara's guides."), "Ask Mira. Fabledawn's guides.");
 for (const technical of [
   "https://github.com/Pasta-Devs/Marinara-Engine/releases",
   "MARINARA_LITE",
@@ -27,7 +27,7 @@ assert.equal(
   withAppNamesInGuide(
     "[Phone](../FAQ.md#open-marinara-engine-on-a-phone) [Sheet](a.md#marinaras-combat) [Sum](#summaries)",
   ),
-  "[Phone](../FAQ.md#open-seadawn-on-a-phone) [Sheet](a.md#seadawns-combat) [Sum](#summaries)",
+  "[Phone](../FAQ.md#open-fabledawn-on-a-phone) [Sheet](a.md#fabledawns-combat) [Sum](#summaries)",
 );
 
 // ── The interface: what is left after renaming is a link, a file name or a variable ──
@@ -58,12 +58,12 @@ const { buildMariSystemPrompt } =
 const { buildMariAssistantPrompt } = await import("../../../packages/server/src/db/seed-mari.js");
 for (const preset of ["basic", "dottore", "raccoon", undefined]) {
   const identity = singleSpeakerPrompt(preset);
-  assert.match(identity, /^You are Mira, the user's personal assistant within Seadawn\./u);
+  assert.match(identity, /^You are Mira, the user's personal assistant within Fabledawn\./u);
   assert.doesNotMatch(identity, /Dottore|Polish|raccoon/iu, "nothing of upstream's character is left");
 }
 for (const prompt of [buildMariSystemPrompt("catalog"), buildMariAssistantPrompt("catalog")]) {
   assert.match(prompt, /You are Mira/u);
-  assert.match(prompt, /They mean Seadawn and you/u, "she knows what the guides mean by the other names");
+  assert.match(prompt, /They mean Fabledawn and you/u, "she knows what the guides mean by the other names");
 }
 assert.ok(buildMariSystemPrompt("catalog").includes("`mari images look <ref>`"), "commands keep their names");
 

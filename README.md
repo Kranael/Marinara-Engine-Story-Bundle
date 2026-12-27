@@ -1,4 +1,4 @@
-# Seadawn
+# Fabledawn
 
 A private fork of [Marinara Engine](https://github.com/Pasta-Devs/Marinara-Engine) by Pasta-Devs, built around whole worlds: characters, lorebooks, presets and opening scenes in one Story Bundle. It is independent, and neither affiliated with nor supported by Pasta-Devs. The code is under the [AGPL-3.0](LICENSE), as the original is. The name is a working title and stands in `packages/shared/src/constants/app-name.ts`.
 
