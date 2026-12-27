@@ -133,7 +133,7 @@ for (const [mode, extractor] of [
       await expect(german.locator("img")).toHaveJSProperty("naturalWidth", 16);
       await expect(russian.locator("img")).toHaveJSProperty("naturalWidth", 16);
       const rootFontSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
-      const portraitSize = rootFontSize * (mode === "individual" ? 1.5 : 1.25) * 1.25;
+      const portraitSize = rootFontSize * (mode === "individual" ? 2.8125 : 2.34375);
       for (const quote of [german, russian]) {
         const box = await quote.locator("img").boundingBox();
         expect(box?.width).toBeCloseTo(portraitSize, 1);
