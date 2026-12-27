@@ -56,7 +56,9 @@ for (const [mode, extractor] of [
         });
         expect(uploaded.ok(), await uploaded.text()).toBe(true);
       }
-      const player = await request.post("/api/characters/personas", { data: { name: "Kranael" } });
+      const player = await request.post("/api/characters/personas", {
+        data: { name: "Kranael", dialogueColor: "#7bc5ff" },
+      });
       expect(player.ok()).toBe(true);
       personaId = ((await player.json()) as { id: string }).id;
       const chat = await createChat(request, {
@@ -152,8 +154,9 @@ for (const [mode, extractor] of [
       await expect(row.getByText("[Ich bin hier.]", { exact: true })).toHaveCount(1);
       await expect(german.locator("[data-roleplay-dialogue-gloss]")).toHaveCount(0);
       expect(await gloss.evaluate((node) => node.previousElementSibling?.textContent)).toContain("Я рядом.");
-      expect(await gloss.evaluate((node) => getComputedStyle(node).color)).toBe(
-        await gloss.evaluate((node) => getComputedStyle(node.previousElementSibling!).color),
+      await expect(gloss).toHaveCSS("color", "rgb(123, 197, 255)");
+      expect(await gloss.evaluate((node) => getComputedStyle(node.previousElementSibling!).color)).not.toBe(
+        "rgb(123, 197, 255)",
       );
       for (const text of ["Das mache ich selbst.", "Nicht mein Problem."]) {
         const mutedSpeaker = row.locator("[data-roleplay-dialogue]").filter({ hasText: text });

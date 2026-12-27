@@ -1204,13 +1204,7 @@ function RoleplayThinkingDisclosure({
   );
 }
 
-type DecorateQuote = (
-  raw: string,
-  speaker: string | null,
-  node: ReactNode,
-  key: number,
-  gloss?: ReactNode,
-) => ReactNode;
+type DecorateQuote = (raw: string, speaker: string | null, node: ReactNode, key: number, gloss?: string) => ReactNode;
 
 /**
  * Process speaker tags into ReactNodes with per-character dialogue coloring.
@@ -1298,7 +1292,7 @@ function highlightDialogue(
   dialogueColor?: string,
   boldDialogue = true,
   ownDialogueColor = false,
-  decorateQuote?: (raw: string, node: ReactNode, key: number, gloss?: ReactNode) => ReactNode,
+  decorateQuote?: (raw: string, node: ReactNode, key: number, gloss?: string) => ReactNode,
   taggedSpeaker = false,
 ): ReactNode[] {
   // Step 1: Find protected zones where quotes should NOT trigger dialogue detection.
@@ -1372,18 +1366,7 @@ function highlightDialogue(
       const looksSpoken = !leadIn || /[,:]$/.test(leadIn) || /[.!?…。！？]$/.test(inner.trim());
       const gloss = roleplayQuoteGloss(raw, text.slice(q.end));
       if (taggedSpeaker || looksSpoken || gloss) {
-        result.push(
-          decorateQuote(
-            raw,
-            quoteNode,
-            key,
-            gloss && (
-              <span data-roleplay-dialogue-gloss="" style={dialogueStyle} className={cn(dialogueClass, "font-medium")}>
-                {gloss.text}
-              </span>
-            ),
-          ),
-        );
+        result.push(decorateQuote(raw, quoteNode, key, gloss?.text));
         lastIndex += gloss?.length ?? 0;
       } else result.push(quoteNode);
     } else result.push(quoteNode);
@@ -3415,6 +3398,9 @@ export const ChatMessage = memo(function ChatMessage({
     speakerColors,
     theme,
   ]);
+  const ownPersonaDialogueColor =
+    personaInfo?.dialogueColor || (personaInfo?.name && speakerTagColor(speakerColorMap, personaInfo.name));
+  const glossColor = ownPersonaDialogueColor || fallbackDialogueColor;
 
   // Merged group chat: cycling avatars + cycling name color
   // References affect only this reply's avatars, never the group roster or speakers.
@@ -4023,7 +4009,17 @@ export const ChatMessage = memo(function ChatMessage({
           speaker={character?.name ?? taggedSpeaker ?? actor?.speaker}
           avatarUrl={expression ?? character?.avatarUrl}
           avatarCrop={expression ? undefined : character?.avatarCrop}
-          gloss={gloss}
+          gloss={
+            gloss && (
+              <span
+                data-roleplay-dialogue-gloss=""
+                style={{ color: glossColor }}
+                className={cn(ownPersonaDialogueColor && CHARACTER_COLOR_CLASS, "font-medium")}
+              >
+                {gloss}
+              </span>
+            )
+          }
           audio={
             requests && (!prepareDialogueAudio || !usesTTSSpeakerExtractor || extractedDialogue)
               ? {
@@ -4050,8 +4046,10 @@ export const ChatMessage = memo(function ChatMessage({
       dialogueQueue,
       expressionAvatarResolver,
       extractedDialogue,
+      glossColor,
       inlineDialogueRequests,
       message,
+      ownPersonaDialogueColor,
       prepareDialogueAudio,
       resolveTTSCharacterId,
       ttsConfig,
