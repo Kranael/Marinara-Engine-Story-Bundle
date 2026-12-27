@@ -177,9 +177,8 @@ export function RoleplayDialogueAudio({
       alt={speaker}
       src={avatarUrl}
       crop={avatarCrop}
-      size={turn ? "sm" : "xs"}
       loading="lazy"
-      className="inline-flex ring-1 ring-[var(--border)]"
+      className={`inline-flex ring-1 ring-[var(--border)] ${turn ? "size-[1.875rem]" : "size-[1.5625rem]"}`}
       fallback={speaker.slice(0, 1).toUpperCase()}
       fallbackClassName="bg-[var(--secondary)] text-[0.625rem] text-[var(--secondary-foreground)]"
     />
