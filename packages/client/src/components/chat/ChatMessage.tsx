@@ -186,6 +186,7 @@ import { currentRemoteImagePolicy, handleRemoteImageClick, useRemoteImagePolicy 
 import type { RemoteImagePolicy } from "../../lib/remote-images";
 import { matchRoleplayDialogueAudio } from "../../lib/roleplay-dialogue-audio";
 import { RoleplayDialogueAudio, useDialogueAudioQueue } from "./RoleplayDialogueAudio";
+import { renderRoleplayTranscriptTurns } from "./roleplay-transcript-turns";
 import {
   HTML_TAG_RE,
   containsChatHtml,
@@ -1228,7 +1229,8 @@ function renderWithSpeakerTags(
       color,
       boldDialogue,
       own,
-      decorateQuote && ((raw, node, key) => decorateQuote(raw, speaker, node, key)),
+      decorateQuote &&
+        ((raw, node, key, looksSpoken) => (speaker || looksSpoken ? decorateQuote(raw, speaker, node, key) : node)),
     );
 
   // #10593: a tag the reply left open runs on into later blocks, and a tag inside code stays text.
@@ -1289,7 +1291,7 @@ function highlightDialogue(
   dialogueColor?: string,
   boldDialogue = true,
   ownDialogueColor = false,
-  decorateQuote?: (raw: string, node: ReactNode, key: number) => ReactNode,
+  decorateQuote?: (raw: string, node: ReactNode, key: number, looksSpoken: boolean) => ReactNode,
 ): ReactNode[] {
   // Step 1: Find protected zones where quotes should NOT trigger dialogue detection.
   // Code spans, images, and links may legitimately contain quotation marks.
@@ -1350,7 +1352,14 @@ function highlightDialogue(
         {closeQuote}
       </DialogueTag>
     );
-    result.push(decorateQuote ? decorateQuote(raw, quoteNode, key) : quoteNode);
+    if (decorateQuote) {
+      const lineStart = q.start === 0 ? 0 : text.lastIndexOf("\n", q.start - 1) + 1;
+      const leadIn = text.slice(lineStart, q.start).trim();
+      // Do not turn a quoted nickname inside narration into a speaker block. Standalone lines, sentence
+      // punctuation and quotes introduced by a colon/comma are still dialogue without explicit speaker tags.
+      const looksSpoken = !leadIn || /[,:]$/.test(leadIn) || /[.!?…。！？]$/.test(inner.trim());
+      result.push(decorateQuote(raw, quoteNode, key, looksSpoken));
+    } else result.push(quoteNode);
     key++;
     lastIndex = q.end;
   }
@@ -4015,7 +4024,8 @@ export const ChatMessage = memo(function ChatMessage({
       usesTTSSpeakerExtractor,
     ],
   );
-  const renderedContent = useMemo(() => {
+  const useSeparateTranscriptTurns = showDialogueAvatars && !isNarrator && groupChatMode !== "merged";
+  const { content: renderedContent, separated: hasSeparateTranscriptTurns } = useMemo(() => {
     const renderPart = (part: string) =>
       renderContent(
         part,
@@ -4045,15 +4055,23 @@ export const ChatMessage = memo(function ChatMessage({
       markedText = markedText.slice(0, roll.offset) + marker + markedText.slice(roll.offset);
     }
     const prose = replaceRoleplayCommandMarkers(renderPart(markedText), slots);
-    return (
-      <>
-        {isUser && <MessageReplyPreview reply={extra.replyTo} />}
-        {prose}
-      </>
-    );
+    const turns = useSeparateTranscriptTurns
+      ? renderRoleplayTranscriptTurns(prose, localizeUi("ui.chat.chatmessage.narrator"))
+      : null;
+    return {
+      separated: turns !== null,
+      content: (
+        <>
+          {isUser && <MessageReplyPreview reply={extra.replyTo} />}
+          {turns ?? prose}
+        </>
+      ),
+    };
   }, [
     decorateRoleplayQuote,
     showDialogueAvatars,
+    useSeparateTranscriptTurns,
+    localizeUi,
     inlineRoleplayCommands,
     renderInlineRoleplayCommand,
     extra.replyTo,
@@ -4205,6 +4223,11 @@ export const ChatMessage = memo(function ChatMessage({
   // into the swipe picked meanwhile (#8636). Switch once it is done.
   const showSwipeControls = !isStreaming && (hasSwipes || canCreateNextSwipe);
 
+  const isHiddenExpanded =
+    isHiddenFromAI && (!collapseHiddenMessages || manuallyExpandedHidden || editing || !!isStreaming);
+  const isHiddenCollapsed = isHiddenFromAI && collapseHiddenMessages && !isHiddenExpanded;
+  const showSeparateTranscriptTurns =
+    hasSeparateTranscriptTurns && !editing && !isHiddenCollapsed && !showTranslationOnly && !diceReplacesContent;
   const hideRoleplayAvatars = isRoleplay && roleplayAvatarStyle === "none";
   const useCompactRectangleAvatar = isRoleplay && roleplayAvatarStyle === "rectangles";
   const compactAvatarFrameClass = useCompactRectangleAvatar
@@ -4232,8 +4255,10 @@ export const ChatMessage = memo(function ChatMessage({
   const compactAvatarIconSize = useCompactRectangleAvatar
     ? `${Math.max(1, Math.min(1.75, 1.125 * roleplayAvatarScale))}rem`
     : `${Math.max(0.875, Math.min(1.5, roleplayAvatarScale))}rem`;
-  const showRoleplayAvatarPanel = isRoleplay && roleplayAvatarStyle === "panel" && !isGrouped;
-  const showCompactRoleplayAvatar = isRoleplay && !isGrouped && !hideRoleplayAvatars && !showRoleplayAvatarPanel;
+  const showRoleplayAvatarPanel =
+    isRoleplay && roleplayAvatarStyle === "panel" && !isGrouped && !showSeparateTranscriptTurns;
+  const showCompactRoleplayAvatar =
+    isRoleplay && !isGrouped && !hideRoleplayAvatars && !showRoleplayAvatarPanel && !showSeparateTranscriptTurns;
   // Name-color borders sit over the merged avatars without changing their size, place or cycle.
   // Side by side in the Glued Side Panel's square frame, each avatar gets a full outline of its own
   // share, laid out like the images. The compact frame clips round instead (`.rpg-avatar-glow`'s 50%
@@ -4314,9 +4339,6 @@ export const ChatMessage = memo(function ChatMessage({
       </div>
     ) : null
   ) : null;
-  const isHiddenExpanded =
-    isHiddenFromAI && (!collapseHiddenMessages || manuallyExpandedHidden || editing || !!isStreaming);
-  const isHiddenCollapsed = isHiddenFromAI && collapseHiddenMessages && !isHiddenExpanded;
   const hiddenFromAIRecipientNames = aiVisibilityCharacters
     .filter((character) => hiddenFromAICharacterIds.includes(character.id))
     .map((character) => character.name);
@@ -5148,7 +5170,8 @@ export const ChatMessage = memo(function ChatMessage({
             "mari-message mari-roleplay-message-row group mb-4 flex justify-center gap-3 px-2",
             isUser ? "mari-message-user flex-row-reverse" : "mari-message-assistant",
             useCompactRectangleAvatar && "mari-roleplay-message-row--rect-avatar",
-            (hideRoleplayAvatars || showRoleplayAvatarPanel) && "mari-roleplay-message-row--wide",
+            (hideRoleplayAvatars || showRoleplayAvatarPanel || showSeparateTranscriptTurns) &&
+              "mari-roleplay-message-row--wide",
             multiSelectMode && isSelected && cn("rounded-lg", MESSAGE_SELECTION_SURFACE_CLASS),
           )}
           data-message-id={message.id}
@@ -5274,7 +5297,7 @@ export const ChatMessage = memo(function ChatMessage({
           )}
 
           {/* Spacer if grouped (no avatar) */}
-          {isGrouped && !hideRoleplayAvatars && (
+          {isGrouped && !hideRoleplayAvatars && !showSeparateTranscriptTurns && (
             <div className={cn("mari-roleplay-avatar-spacer flex-shrink-0", compactAvatarSpacerClass)} />
           )}
 
@@ -5290,19 +5313,21 @@ export const ChatMessage = memo(function ChatMessage({
             {!isGrouped && (
               <div className={cn("flex items-baseline gap-2 px-1", isUser && "flex-row-reverse")}>
                 {hiddenFromAIHeader}
-                <span
-                  className={cn(
-                    "mari-message-name text-[0.75rem] font-bold tracking-tight",
-                    !msgNameColor && !isMergedGroup && (isUser ? "text-neutral-300" : "rpg-char-name"),
-                  )}
-                  style={!isMergedGroup ? solidNameColorStyle(msgNameColor) : undefined}
-                >
-                  {isMergedGroup ? (
-                    mergedNameElement
-                  ) : (
-                    <NameColorText color={msgNameColor}>{displayName}</NameColorText>
-                  )}
-                </span>
+                {!showSeparateTranscriptTurns && (
+                  <span
+                    className={cn(
+                      "mari-message-name text-[0.75rem] font-bold tracking-tight",
+                      !msgNameColor && !isMergedGroup && (isUser ? "text-neutral-300" : "rpg-char-name"),
+                    )}
+                    style={!isMergedGroup ? solidNameColorStyle(msgNameColor) : undefined}
+                  >
+                    {isMergedGroup ? (
+                      mergedNameElement
+                    ) : (
+                      <NameColorText color={msgNameColor}>{displayName}</NameColorText>
+                    )}
+                  </span>
+                )}
                 {showTimestamps && (
                   <span className="mari-message-timestamp text-[0.625rem] text-white/30">
                     {formatTime(message.createdAt)}
@@ -5314,7 +5339,7 @@ export const ChatMessage = memo(function ChatMessage({
                   </span>
                 )}
                 {fallbackMarker}
-                {(showRoleplayAvatarPanel || hideRoleplayAvatars) &&
+                {(showRoleplayAvatarPanel || hideRoleplayAvatars || showSeparateTranscriptTurns) &&
                   (showActions || showMessageNumbers) &&
                   messageIndex != null && (
                     <span className="text-[0.5625rem] font-medium text-[var(--marinara-chat-chrome-text)] select-none">
@@ -5337,11 +5362,13 @@ export const ChatMessage = memo(function ChatMessage({
               data-context-menu-message-target
               data-roleplay-bubble-transparent={roleplayBubbleBg === "transparent" ? "true" : undefined}
               className={cn(
-                "mari-message-bubble mari-rp-bubble mari-chat-style-surface relative overflow-hidden rounded-2xl shadow-lg shadow-black/20",
+                showSeparateTranscriptTurns
+                  ? "relative min-w-0"
+                  : "mari-message-bubble mari-rp-bubble mari-chat-style-surface relative overflow-hidden rounded-2xl shadow-lg shadow-black/20",
                 roleplayAvatarsScrollable && showRoleplayAvatarPanel && "mari-rp-bubble--scrollable-avatar-panel",
                 isUser
                   ? "rounded-tr-sm text-neutral-100 ring-1 ring-white/10"
-                  : "rounded-tl-sm text-white/90 ring-1 ring-white/8",
+                  : !showSeparateTranscriptTurns && "rounded-tl-sm text-white/90 ring-1 ring-white/8",
                 isGrouped && (isUser ? "rounded-tr-2xl" : "rounded-tl-2xl"),
                 isStreaming && "rpg-streaming",
                 (isConversationStart || conversationStartForCharacterIds.length > 0) && MESSAGE_CHROME_RING_CLASS,
@@ -5470,7 +5497,7 @@ export const ChatMessage = memo(function ChatMessage({
                   {roleplayBubbleContent && <div className="min-w-0 flex-1 px-3 py-3">{roleplayBubbleContent}</div>}
                 </div>
               ) : roleplayBubbleContent ? (
-                <div className="px-4 py-3">{roleplayBubbleContent}</div>
+                <div className={showSeparateTranscriptTurns ? "min-w-0" : "px-4 py-3"}>{roleplayBubbleContent}</div>
               ) : null}
             </div>
 

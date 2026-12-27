@@ -20,8 +20,12 @@ function silentWave() {
   return wav;
 }
 
-for (const extractor of [false, true]) {
-  test(`Roleplay lines show portraits and play independently (${extractor ? "speaker extractor" : "plain dialogue"})`, async ({
+for (const [mode, extractor] of [
+  ["merged", false],
+  ["merged", true],
+  ["individual", false],
+] as const) {
+  test(`Roleplay dialogue plays independently (${mode}${extractor ? " with speaker extractor" : ""})`, async ({
     page,
     request,
   }) => {
@@ -51,7 +55,12 @@ for (const extractor of [false, true]) {
         });
         expect(uploaded.ok(), await uploaded.text()).toBe(true);
       }
-      const chat = await createChat(request, { name: "Dialogue audio", mode: "roleplay", characterIds });
+      const chat = await createChat(request, {
+        name: "Dialogue audio",
+        mode: "roleplay",
+        characterIds,
+        metadata: { groupChatMode: mode },
+      });
       chatId = chat.id;
       const addMessage = async (data: Record<string, unknown>) => {
         const created = await request.post(`/api/chats/${chat.id}/messages`, { data });
@@ -68,7 +77,7 @@ for (const extractor of [false, true]) {
         role: "assistant",
         characterId: characterIds[0],
         content:
-          'Lina öffnet die Tür. <speaker="Lina">"Komm kurz rein."</speaker> Mira nickt. <speaker="Mira">«Я рядом.»</speaker>',
+          'Die «Eisprinzessin» Lina öffnet die Tür. <speaker="Lina">"Komm kurz rein."</speaker> **Mira nickt.** <speaker="Mira">«Я рядом.»</speaker> Die Tür fällt leise zu.',
       });
       const expected = [
         { text: "Komm kurz rein.", speaker: "Lina", ...(extractor ? { tone: "quiet" } : {}) },
@@ -127,6 +136,25 @@ for (const extractor of [false, true]) {
         await russian.locator("img").getAttribute("src"),
       );
       await expect(row).toContainText("Lina öffnet die Tür.");
+      await expect(row.locator("[data-roleplay-dialogue]")).toHaveCount(2);
+      await expect(row.locator("strong").filter({ hasText: "Mira nickt." })).toBeVisible();
+      if (mode === "individual") {
+        const turns = row.locator("[data-roleplay-turn]");
+        await expect(turns).toHaveCount(5);
+        expect(
+          await turns.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-roleplay-turn"))),
+        ).toEqual(["narration", "dialogue", "narration", "dialogue", "narration"]);
+        await expect(turns.nth(0)).toContainText("Eisprinzessin");
+        await expect(turns.nth(2)).toContainText("Mira nickt.");
+        await expect(turns.nth(4)).toContainText("Die Tür fällt leise zu.");
+        await expect(turns.nth(0).getByText("Narrator", { exact: true })).toBeVisible();
+        await expect(german.getByText("Lina", { exact: true })).toBeVisible();
+        await expect(russian.getByText("Mira", { exact: true })).toBeVisible();
+      } else {
+        await expect(row.locator("[data-roleplay-transcript-turns]")).toHaveCount(0);
+        expect(await german.evaluate((node) => node.tagName)).toBe("SPAN");
+        expect(await russian.evaluate((node) => node.tagName)).toBe("SPAN");
+      }
       await expect(page.locator("[data-roleplay-dialogue]").filter({ hasText: "Text der Spielerfigur." })).toHaveCount(
         0,
       );

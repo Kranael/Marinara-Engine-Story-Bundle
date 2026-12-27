@@ -1291,6 +1291,7 @@
   "chat.roleplay.dialogue.play": "Play dialogue",
   "chat.roleplay.dialogue.preparing": "Preparing dialogue audio",
   "chat.roleplay.dialogue.stop": "Stop dialogue",
+  "chat.roleplay.dialogue.unknownSpeaker": "Unknown speaker",
   "chat.roleplayVn.changeAnytime": "Change this anytime in Settings → Appearance → Roleplay.",
   "chat.roleplayVn.classic": "Classic",
   "chat.roleplayVn.currentParagraph": "Current paragraph",

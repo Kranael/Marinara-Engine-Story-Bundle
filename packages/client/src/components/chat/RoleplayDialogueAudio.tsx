@@ -142,29 +142,55 @@ export function RoleplayDialogueAudio({
   avatarUrl,
   avatarCrop,
   audio,
+  layout = "inline",
 }: {
   children: ReactNode;
   speaker?: string;
   avatarUrl?: string | null;
   avatarCrop?: AvatarCrop | null;
   audio?: LineAudioProps;
+  layout?: "inline" | "turn";
 }) {
+  const { t } = useTranslation();
+  const turn = layout === "turn";
+  const portrait = speaker ? (
+    <Avatar
+      alt={speaker}
+      src={avatarUrl}
+      crop={avatarCrop}
+      size={turn ? "sm" : "xs"}
+      loading="lazy"
+      className={
+        turn ? "inline-flex ring-1 ring-[var(--border)]" : "me-1 inline-flex align-middle ring-1 ring-[var(--border)]"
+      }
+      fallback={speaker.slice(0, 1).toUpperCase()}
+      fallbackClassName="bg-[var(--secondary)] text-[0.625rem] text-[var(--secondary-foreground)]"
+    />
+  ) : null;
+  const control = audio && <LineAudio {...audio} />;
+  if (turn) {
+    return (
+      <div
+        data-roleplay-dialogue=""
+        data-roleplay-turn="dialogue"
+        className="min-w-0 rounded-xl border border-[var(--marinara-chat-chrome-button-border-active)] bg-[var(--marinara-chat-chrome-panel-bg)] px-3 py-2.5"
+      >
+        <div className="flex min-w-0 items-center gap-2 text-[0.75rem] font-semibold text-[var(--marinara-chat-chrome-highlight-text)]">
+          {portrait}
+          <span className="truncate">{speaker ?? t("chat.roleplay.dialogue.unknownSpeaker")}</span>
+        </div>
+        <div className="mt-1 flex min-w-0 items-center gap-2">
+          <div className="min-w-0 flex-1">{children}</div>
+          {control}
+        </div>
+      </div>
+    );
+  }
   return (
     <span data-roleplay-dialogue="" className="whitespace-normal">
-      {speaker && (
-        <Avatar
-          alt={speaker}
-          src={avatarUrl}
-          crop={avatarCrop}
-          size="xs"
-          loading="lazy"
-          className="me-1 inline-flex align-middle ring-1 ring-[var(--border)]"
-          fallback={speaker.slice(0, 1).toUpperCase()}
-          fallbackClassName="bg-[var(--secondary)] text-[0.625rem] text-[var(--secondary-foreground)]"
-        />
-      )}
+      {portrait}
       {children}
-      {audio && <LineAudio {...audio} />}
+      {control}
     </span>
   );
 }
